@@ -1,0 +1,5 @@
+{
+  "name": "clef-watch",
+  "version": "1.0.0",
+  "description": "Live progress of Codex, Antigravity, and Claude worker sessions (0-token): /clef-watch, AbovePrompt running badge, right-click menu, and automatic session tracking."
+}

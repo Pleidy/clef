@@ -1,0 +1,9 @@
+# Clef .gitignore
+.DS_Store
+desktop/build/
+*.log
+*.tmp
+*.zip
+.env
+.env.*
+node_modules/

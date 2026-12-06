@@ -1,0 +1,1346 @@
+#!/usr/bin/env node
+/**
+ * Unified 0-token Live Monitor HTTP server for Clef.
+ *
+ * Endpoints:
+ *   GET  /                     index.html
+ *   GET  /styles.css, /app.js  static assets
+ *   GET  /api/health           liveness check
+ *   GET  /api/status           lightweight { running, waitingHigh, total } for clef-watch mod
+ *   GET  /api/sessions         lightweight summary list (no `turns` payload) + ETag
+ *   GET  /api/session          single-session full detail (lossless Codex rollout + incremental events) + ETag
+ *   POST /api/interrupt        interrupt a running worker by sessionId
+ */
+
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import("node:sqlite"));
+} catch {
+  DatabaseSync = null;
+}
+
+const LEGACY_RUNS_FILE = join(homedir(), ".cache", "codex-bridge", "claude-runs.jsonl");
+const LEGACY_CODEX_DB = join(homedir(), ".codex", "state_5.sqlite");
+let legacyCache = { mtimeMs: 0, size: 0, dbMtimeMs: 0, items: [] };
+import { BRIDGE_CODEX_HOME, parseCodexRolloutIncremental, takeoverCommand as codexTakeover } from "../adapters/codex.mjs";
+import { takeoverCommand as claudeTakeover } from "../adapters/claude.mjs";
+import { takeoverCommand as agyTakeover } from "../adapters/antigravity.mjs";
+import { PROVIDER_CATALOG } from "../adapters/index.mjs";
+import { modelCatalog } from "../core/models.mjs";
+import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
+import { PERMISSION_MODES } from "../core/permissions.mjs";
+import { resolveSessionOptions } from "../core/runner.mjs";
+import { APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { interruptSession, startWorkerSession } from "../core/runner.mjs";
+import { nativeSessions } from "../core/native-sessions.mjs";
+import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
+import { cliAuth } from "../core/cli-auth.mjs";
+import { updater } from "../core/updater.mjs";
+import { normalizeUsage } from "../core/usage.mjs";
+import {
+  BATCHES_DIR,
+  batchPath,
+  deleteBridgeSession,
+  eventsPath,
+  findSessionByNativeId,
+  getSessionMeta,
+  hideLegacySession,
+  isPidAlive,
+  logPath,
+  parseBridgeEventsIncremental,
+  projectName,
+  readHiddenLegacySet,
+  readJsonSafe,
+  readLiveState,
+  readMasterAssociation,
+  readSessionsIndex,
+  readSettings,
+  truncateText,
+  writeSettings,
+} from "../core/store.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
+const HOST = "127.0.0.1";
+const THINKING_GAP_MS = 10_000;
+const BRIDGE_TOKEN = randomBytes(24).toString("hex");
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+
+const CALLER_LABEL = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  cli: "CLI",
+  desktop: "Desktop",
+};
+
+const PROVIDER_LABEL = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  claude: "Claude",
+};
+
+function takeoverFor(provider, nativeId, cwd, legacy = false) {
+  if (!nativeId) return "";
+  if (provider === "codex") {
+    return codexTakeover(nativeId, cwd, legacy);
+  }
+  if (provider === "claude") return claudeTakeover(nativeId, cwd);
+  if (provider === "antigravity") return agyTakeover(nativeId, cwd);
+  return "";
+}
+
+function queryLegacyCodexDb(ids) {
+  if (!ids.length || !existsSync(LEGACY_CODEX_DB)) return new Map();
+  const placeholders = ids.map(() => "?").join(",");
+  const sql = `SELECT id, name, title, cwd, model, reasoning_effort, created_at, updated_at, archived, tokens_used
+               FROM threads WHERE id IN (${placeholders}) AND archived = 0`;
+  let rows = [];
+  if (DatabaseSync) {
+    let db;
+    try {
+      db = new DatabaseSync(LEGACY_CODEX_DB, { readOnly: true });
+      rows = db.prepare(sql).all(...ids);
+    } catch {
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  } else {
+    try {
+      let bound = sql;
+      for (const id of ids) bound = bound.replace("?", `'${String(id).replaceAll("'", "''")}'`);
+      const out = execFileSync("/usr/bin/sqlite3", ["-readonly", "-json", LEGACY_CODEX_DB, bound], {
+        encoding: "utf8",
+        timeout: 3000,
+      }).trim();
+      rows = out ? JSON.parse(out) : [];
+    } catch {}
+  }
+  const map = new Map();
+  for (const r of rows) map.set(r.id, r);
+  return map;
+}
+
+/**
+ * Read-only historical sessions spawned by the legacy Claude codex-bridge
+ * (~/.cache/codex-bridge/claude-runs.jsonl), cached by file mtime/size.
+ */
+function loadLegacyCodexMetas() {
+  if (!existsSync(LEGACY_RUNS_FILE)) return [];
+  let stRuns, stDb;
+  try {
+    stRuns = statSync(LEGACY_RUNS_FILE);
+    stDb = existsSync(LEGACY_CODEX_DB) ? statSync(LEGACY_CODEX_DB) : { mtimeMs: 0 };
+  } catch {
+    return [];
+  }
+  if (legacyCache.mtimeMs === stRuns.mtimeMs && legacyCache.size === stRuns.size && legacyCache.dbMtimeMs === stDb.mtimeMs) {
+    const hidden = readHiddenLegacySet();
+    return legacyCache.items.filter((x) => !hidden.has(x.sessionId));
+  }
+
+  const byId = new Map();
+  try {
+    for (const line of readFileSync(LEGACY_RUNS_FILE, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const o = JSON.parse(line);
+        if (!o?.id) continue;
+        const prev = byId.get(o.id) || { id: o.id, at: 0, claudeSessionId: "", claudeTitle: "" };
+        byId.set(o.id, {
+          id: o.id,
+          at: Math.max(prev.at, Number(o.at) || 0),
+          claudeSessionId: o.claudeSessionId || prev.claudeSessionId,
+          claudeTitle: o.claudeTitle || prev.claudeTitle,
+        });
+      } catch {}
+    }
+  } catch {}
+
+  const ids = [...byId.keys()];
+  const dbRows = queryLegacyCodexDb(ids);
+  const items = [];
+  for (const [id, rec] of byId.entries()) {
+    const row = dbRows.get(id);
+    if (!row) continue; // skip archived or deleted legacy sessions
+    const cleanFallbackTitle = truncateText(String(row.title || "").replace(/\s+/g, " ").trim(), 68);
+    items.push({
+      sessionId: id,
+      nativeSessionId: id,
+      provider: "codex",
+      masterCaller: "claude",
+      masterSessionId: rec.claudeSessionId || "",
+      masterTitle: rec.claudeTitle || "",
+      title: row.name || cleanFallbackTitle || `Codex ${id.slice(0, 8)}`,
+      cwd: row.cwd || "",
+      model: row.model || null,
+      effort: row.reasoning_effort || null,
+      sandbox: "workspace-write",
+      status: "completed",
+      legacy: true,
+      tokens_used: row.tokens_used,
+      createdAtMs: row.created_at ? row.created_at * 1000 : rec.at,
+      updatedAtMs: Math.max(row.updated_at ? row.updated_at * 1000 : 0, rec.at),
+    });
+  }
+
+  legacyCache = { mtimeMs: stRuns.mtimeMs, size: stRuns.size, dbMtimeMs: stDb.mtimeMs, items };
+  const hidden = readHiddenLegacySet();
+  return items.filter((x) => !hidden.has(x.sessionId));
+}
+
+function isEmptyReasoning(step) {
+  return Boolean(step && step.kind === "reasoning" && step.status !== "running" && !(step.detail || "").trim());
+}
+
+function computeSmartRunningStep(live, turns, now) {
+  const lastTurn = turns[turns.length - 1] || null;
+  const steps = lastTurn?.steps || [];
+
+  let latestNonEmpty = null;
+  let latestTool = null;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const st = steps[i];
+    if (!st || isEmptyReasoning(st) || st.kind === "userReply") continue;
+    if (!latestNonEmpty) latestNonEmpty = st;
+    if (st.kind !== "agentMessage" && st.kind !== "reasoning") {
+      latestTool = st;
+      break;
+    }
+  }
+
+  // If a tool is actively running right now
+  if (latestTool && latestTool.status === "running") {
+    return {
+      kind: latestTool.kind,
+      label: latestTool.label,
+      startedAtMs: latestTool.startedAtMs || live?.turnStartedAtMs || now,
+    };
+  }
+
+  // If a tool finished very recently (<10s)
+  if (latestTool && latestTool.completedAtMs && now - latestTool.completedAtMs < THINKING_GAP_MS) {
+    return {
+      kind: latestTool.kind,
+      label: latestTool.label,
+      durationMs: latestTool.durationMs ?? null,
+      startedAtMs: latestTool.completedAtMs,
+    };
+  }
+
+  const cs = live?.currentStep;
+  if (cs && cs.kind !== "thinking" && cs.kind !== "reasoning" && cs.startedAtMs && now - cs.startedAtMs < THINKING_GAP_MS) {
+    return cs;
+  }
+
+  const thinkingSinceMs =
+    latestNonEmpty?.completedAtMs ||
+    cs?.startedAtMs ||
+    lastTurn?.startedAtMs ||
+    live?.turnStartedAtMs ||
+    now;
+
+  return {
+    kind: "thinking",
+    label: "思考中",
+    startedAtMs: thinkingSinceMs,
+    lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
+  };
+}
+
+function collectMasterSessionIds(masterSessionId) {
+  const idSet = new Set();
+  if (!masterSessionId) return idSet;
+  const tracked = readMasterAssociation(masterSessionId);
+  if (tracked) {
+    for (const sid of tracked.sessionIds || []) idSet.add(sid);
+    for (const bid of tracked.batchIds || []) {
+      const b = readJsonSafe(batchPath(bid), null);
+      for (const t of b?.tasks || []) {
+        if (t.sessionId) idSet.add(t.sessionId);
+      }
+    }
+  }
+  const idx = readSessionsIndex();
+  for (const s of Object.values(idx.sessions || {})) {
+    if (s.masterSessionId === masterSessionId) idSet.add(s.sessionId);
+  }
+  return idSet;
+}
+
+function loadSessionTimeline(meta, live) {
+  const sid = meta.sessionId;
+  const provider = meta.provider || live?.provider || "codex";
+
+  // Lossless Codex native rollout reader (also captures manual `codex resume` turns!)
+  if (provider === "codex" && meta.nativeSessionId) {
+    const rollout = parseCodexRolloutIncremental(meta.nativeSessionId);
+    if (rollout.turns.length || rollout.usage) {
+      return { ...rollout, source: "codex-rollout" };
+    }
+  }
+  const evs = parseBridgeEventsIncremental(eventsPath(sid), provider);
+  return { ...evs, source: "bridge-events" };
+}
+
+function buildSessionRecord(meta, { includeDetail = false } = {}) {
+  const now = Date.now();
+  const sid = meta.sessionId;
+  const live = readLiveState(sid);
+  const provider = meta.provider || live?.provider || "codex";
+  const masterCaller = meta.masterCaller || live?.masterCaller || "cli";
+
+  let status = live?.status || meta.status || "completed";
+  if (
+    meta.status === "starting" &&
+    meta.activeTurnId &&
+    live?.turnId &&
+    meta.activeTurnId !== live.turnId &&
+    now - (meta.turnStartedAtMs || meta.updatedAtMs || 0) < 30_000
+  ) {
+    status = "starting";
+  }
+  if (status === "running" || status === "starting") {
+    const deadPid = live?.pid && !isPidAlive(live.pid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
+    const neverStarted = status === "starting" && !live && now - (meta.updatedAtMs || 0) > 15_000;
+    if (deadPid || neverStarted) status = "failed";
+  }
+
+  // Only parse timeline on detail view, active/recently updated sessions, or older bridge sessions lacking cached meta.usage
+  const isFresh = status === "running" || status === "starting" || now - (meta.updatedAtMs || 0) < 30 * 60 * 1000;
+  const needBackfillUsage = !meta.legacy && !meta.usage && (provider === "codex" || provider === "claude");
+  const timeline = includeDetail || isFresh || needBackfillUsage
+    ? loadSessionTimeline(meta, live)
+    : { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0 };
+
+  const lastTurn = timeline.turns[timeline.turns.length - 1] || null;
+
+  // If user manually resumed a Codex session in terminal (active within last 15 min), reflect running state
+  const rolloutActiveMs = lastTurn?.lastActivityAtMs || lastTurn?.startedAtMs || 0;
+  if (
+    provider === "codex" &&
+    lastTurn &&
+    lastTurn.status === "running" &&
+    status === "completed" &&
+    rolloutActiveMs > 0 &&
+    now - rolloutActiveMs < 15 * 60 * 1000
+  ) {
+    status = "running";
+  }
+
+  let currentStep = null;
+  if (status === "running" || status === "starting") {
+    currentStep = computeSmartRunningStep(live, timeline.turns, now);
+  } else if (status === "waiting_input") {
+    const q = live?.questionInfo || meta.questionInfo || lastTurn?.questionInfo;
+    currentStep = {
+      kind: "waiting_input",
+      riskLevel: q?.riskLevel || "high",
+      label: q?.riskLevel === "normal" ? "待主会话确认" : "待用户确认（高风险）",
+      detail: truncateText(q?.question || "", 200),
+    };
+  } else if (status === "failed") {
+    currentStep = { kind: "error", label: "执行失败", detail: truncateText(live?.error || meta.error || "", 200) };
+  } else if (status === "interrupted") {
+    currentStep = { kind: "interrupted", label: "已中断" };
+  } else {
+    const finalMsg = live?.finalMessage || lastTurn?.finalMessage || meta.lastFinalMessage || "";
+    currentStep = {
+      kind: "done",
+      label: timeline.totalTurns ? `已完成（共 ${timeline.totalTurns} 轮）` : "已完成",
+      detail: truncateText(finalMsg, 220),
+    };
+  }
+
+  const questionInfo = status === "waiting_input" ? live?.questionInfo || meta.questionInfo || lastTurn?.questionInfo || null : null;
+  const deniedActions = live?.deniedActions || lastTurn?.deniedActions || [];
+  const cwd = meta.cwd || live?.cwd || "";
+  const nativeSessionId = meta.nativeSessionId || live?.nativeSessionId || null;
+
+  const totalTurns = timeline.totalTurns || Number(meta.totalTurns) || 0;
+  const totalCommands = timeline.totalCommands || Number(meta.totalCommands) || 0;
+  const totalFilesChanged = timeline.totalFilesChanged || Number(meta.totalFilesChanged) || 0;
+  const lastPreview = truncateText(
+    live?.finalMessage || lastTurn?.finalMessage || lastTurn?.latestMessage || meta.lastFinalMessage || "",
+    160
+  );
+
+  const resolvedSandbox = meta.sandbox || live?.sandbox || null;
+  const isReadOnly = Boolean(
+    meta.readOnly || resolvedSandbox === "read-only" || resolvedSandbox === "plan"
+  );
+
+  const summary = {
+    sessionId: sid,
+    nativeSessionId,
+    provider,
+    providerLabel: PROVIDER_LABEL[provider] || provider,
+    masterCaller,
+    masterCallerLabel: CALLER_LABEL[masterCaller] || masterCaller,
+    masterSessionId: meta.masterSessionId || live?.masterSessionId || "",
+    masterTitle: meta.masterTitle || live?.masterTitle || "",
+    title: meta.title || live?.title || sid.slice(0, 8),
+    cwd,
+    project: projectName(cwd),
+    model: meta.model || live?.model || null,
+    effort: meta.effort || live?.effort || null,
+    sandbox: resolvedSandbox,
+    readOnly: isReadOnly,
+    permissionMode: meta.permissionMode || live?.permissionMode || (isReadOnly ? "read-only" : "auto"),
+    taskMode: meta.taskMode || live?.taskMode || "build",
+    customProviderId: meta.customProviderId || live?.customProviderId || "",
+    forkedFromId: meta.forkedFromId || null,
+    batchId: meta.batchId || live?.batchId || null,
+    legacy: Boolean(meta.legacy),
+    source: "bridge",
+    readonlyNative: false,
+    sessionRole: meta.sessionRole || live?.sessionRole || "worker",
+    status,
+    currentStep,
+    questionInfo,
+    lastPreview,
+    deniedCount: deniedActions.length || meta.deniedActionsCount || 0,
+    turnStartedAtMs: live?.turnStartedAtMs || lastTurn?.startedAtMs || meta.turnStartedAtMs || null,
+    lastDurationMs: live?.durationMs || lastTurn?.durationMs || meta.lastDurationMs || null,
+    totalTurns,
+    totalCommands,
+    totalFilesChanged,
+    usage: timeline.usage || meta.usage || (meta.legacy ? normalizeUsage("codex", meta.tokens_used) : null),
+    fileSize: timeline.fileSize || 0,
+    lastTurnStepsCount: lastTurn?.steps?.length || 0,
+    error: status === "failed" ? live?.error || meta.error || null : null,
+    takeoverCommand: takeoverFor(provider, nativeSessionId, cwd, Boolean(meta.legacy)),
+    createdAtMs: meta.createdAtMs || meta.updatedAtMs || now,
+    updatedAtMs: Math.max(meta.updatedAtMs || 0, live?.updatedAtMs || 0, lastTurn?.lastActivityAtMs || 0) || now,
+  };
+
+  if (!includeDetail) return summary;
+
+  return {
+    ...summary,
+    deniedActions,
+    turns: timeline.turns,
+  };
+}
+
+const active = (s) => ["running", "starting", "waiting_input"].includes(s.status);
+function activeRowFilter(sessions) {
+  const activeMasters = new Set(sessions.filter(active).map((s) => s.masterSessionId).filter(Boolean));
+  return (s) => active(s) || Boolean(s.masterSessionId && activeMasters.has(s.masterSessionId));
+}
+
+export function buildSessionsList({ masterSessionId = "", scope = "all", provider = "all", caller = "all", statusFilter = "all", source = "all" } = {}) {
+  const idx = readSessionsIndex();
+  const seenIds = new Set();
+  let metas = Object.values(idx.sessions || {});
+  for (const meta of metas) {
+    seenIds.add(meta.sessionId);
+    if (meta.nativeSessionId) seenIds.add(meta.nativeSessionId);
+  }
+  for (const meta of loadLegacyCodexMetas()) {
+    if (seenIds.has(meta.sessionId) || seenIds.has(meta.nativeSessionId)) continue;
+    metas.push(meta);
+    seenIds.add(meta.sessionId);
+    if (meta.nativeSessionId) seenIds.add(meta.nativeSessionId);
+  }
+  const allBridge = metas.map((m) => buildSessionRecord(m));
+  const byId = new Map(allBridge.flatMap((s) => [[s.sessionId, s], ...(s.nativeSessionId ? [[s.nativeSessionId, s]] : [])]));
+  const owners = new Map(), chains = new Map();
+  for (const session of allBridge) {
+    if (!session.masterSessionId) continue;
+    const chain = chains.get(session.masterSessionId) || [];
+    chain.push(session); chains.set(session.masterSessionId, chain);
+  }
+  for (const [id, chain] of chains) {
+    const root = byId.get(id);
+    const caller = chain.find((s) => ["codex", "claude", "antigravity"].includes(s.masterCaller))?.masterCaller;
+    owners.set(id, root?.provider || caller || chain[0].provider);
+  }
+  for (const session of allBridge) session.chainOwner = owners.get(session.masterSessionId) ||
+    (["codex", "claude", "antigravity"].includes(session.masterCaller) ? session.masterCaller : session.provider);
+  const isActiveRow = activeRowFilter(allBridge);
+  const running = (s) => !s.readonlyNative && ["running", "starting"].includes(s.status);
+  const waitingHigh = (s) => !s.readonlyNative && s.status === "waiting_input" && s.questionInfo?.riskLevel === "high";
+  // Desktop badges/notifications always see all bridge tasks, independent of UI filters.
+  const desktop = {
+    running: allBridge.filter(running).length,
+    waitingHigh: allBridge.filter(waitingHigh).length,
+    sessions: allBridge.map((s) => ({ sessionId: s.sessionId, title: s.title, status: s.status, riskLevel: s.questionInfo?.riskLevel || null })),
+  };
+  let bridge = source === "native" ? [] : allBridge;
+  if (scope === "current" && masterSessionId) {
+    const allowed = collectMasterSessionIds(masterSessionId);
+    bridge = bridge.filter((m) => allowed.has(m.sessionId) || m.masterSessionId === masterSessionId);
+  }
+  if (provider !== "all") bridge = bridge.filter((m) => m.chainOwner === provider);
+  if (caller !== "all") bridge = bridge.filter((m) => m.masterCaller === caller);
+
+  const includeNative = source !== "bridge" && !(scope === "current" && masterSessionId) && (caller === "all" || caller === "native");
+  const native = includeNative ? nativeSessions.list({ excludeIds: seenIds, provider, limitPerProvider: 30 }) : { sessions: [], counts: { codex: 0, claude: 0 } };
+  const nativeCount = provider === "all" ? native.counts.codex + native.counts.claude : native.counts[provider] || 0;
+  const counts = {
+    all: bridge.length + nativeCount,
+    active: bridge.filter(isActiveRow).length,
+    history: bridge.filter((s) => !isActiveRow(s)).length + nativeCount,
+  };
+  let sessions = [...bridge, ...native.sessions];
+  if (statusFilter === "running" || statusFilter === "active") sessions = sessions.filter(isActiveRow);
+  else if (statusFilter === "history") sessions = sessions.filter((s) => !isActiveRow(s));
+  sessions.sort((a, b) => {
+    const score = (s) => waitingHigh(s) ? 3 : running(s) ? 2 : s.status === "waiting_input" ? 1 : 0;
+    return score(b) - score(a) || (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+  });
+  // Bridge + legacy stay intact; native providers each have their own 30-record bucket.
+  const runningCount = sessions.filter(running).length;
+  const waitingHighCount = sessions.filter(waitingHigh).length;
+  const sig = sessions.map((s) => [s.sessionId, s.source, s.status, s.title, s.provider, s.chainOwner, s.updatedAtMs, s.totalTurns,
+    s.fileSize, s.lastTurnStepsCount, s.currentStep?.kind, s.currentStep?.label, s.currentStep?.lastActionLabel, s.deniedCount].join(":" )).join("|");
+  const etag = createHash("sha256").update(JSON.stringify([masterSessionId, scope, source, provider, caller, statusFilter, counts, desktop, sig])).digest("hex");
+  return { masterSessionId: masterSessionId || null, scope, source, provider, caller, statusFilter, counts,
+    sourceCounts: { bridge: bridge.length, native: nativeCount }, runningCount, waitingHighCount, desktop,
+    totalCount: sessions.length, sessions, etag };
+}
+
+function inspectWorktreeDiff(task) {
+  if (!task?.worktree || !existsSync(task.worktree)) return null;
+  let shortstat = "";
+  let files = [];
+  try {
+    shortstat = execFileSync("git", ["-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3000,
+    }).trim();
+  } catch {}
+  try {
+    const raw = execFileSync("git", ["-C", task.worktree, "status", "--short"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3000,
+    }).trim();
+    files = raw ? raw.split("\n").slice(0, 40) : [];
+  } catch {}
+  return { shortstat, files };
+}
+
+function buildBatchInfo(batchId) {
+  if (!batchId) return null;
+  const b = readJsonSafe(batchPath(batchId), null);
+  if (!b || !Array.isArray(b.tasks)) return null;
+  const tasks = b.tasks.map((t) => {
+    const live = t.sessionId ? readLiveState(t.sessionId) : null;
+    const diff = inspectWorktreeDiff(t);
+    return {
+      index: t.index,
+      label: t.label,
+      provider: t.provider,
+      sessionId: t.sessionId,
+      state: live?.status || t.state,
+      branch: t.branch,
+      worktree: t.worktree,
+      base: t.base,
+      durationMs: live?.durationMs || t.durationMs || null,
+      diff,
+    };
+  });
+  const branches = tasks.map((t) => t.branch).filter(Boolean);
+  return {
+    id: b.id,
+    createdAtMs: b.createdAtMs,
+    maxParallel: b.maxParallel,
+    doneCount: tasks.filter((t) => t.state === "done" || t.state === "completed").length,
+    totalCount: tasks.length,
+    mergeCommand: branches.length ? `git merge ${branches.join(" ")}` : "",
+    tasks,
+  };
+}
+
+export async function buildSingleDetail(inputId) {
+  let meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
+  if (!meta) {
+    meta = loadLegacyCodexMetas().find((m) => m.sessionId === inputId) || null;
+  }
+  const session = meta ? buildSessionRecord(meta, { includeDetail: true }) : await nativeSessions.detail(inputId);
+  if (!session) return null;
+  if (session.batchId) {
+    session.batchInfo = buildBatchInfo(session.batchId);
+  }
+  const lastTurn = session.turns[session.turns.length - 1] || null;
+  const lastStep = lastTurn?.steps?.[lastTurn.steps.length - 1] || null;
+  const etag = [
+    session.sessionId,
+    session.title,
+    session.status,
+    session.updatedAtMs,
+    session.fileSize,
+    session.totalTurns,
+    lastTurn?.turnId || "",
+    lastTurn?.status || "",
+    lastTurn?.steps?.length || 0,
+    (lastTurn?.finalMessage || "").length,
+    (lastTurn?.latestMessage || "").length,
+    lastStep?.id || "",
+    lastStep?.status || "",
+    (lastStep?.outputPreview || "").length,
+    session.deniedCount,
+    session.batchInfo ? `${session.batchInfo.doneCount}/${session.batchInfo.totalCount}` : "",
+    session.currentStep?.kind || "",
+    session.currentStep?.label || "",
+    session.currentStep?.lastActionLabel || "",
+    session.currentStep?.startedAtMs || "",
+  ].join("|");
+  return { sessionId: session.sessionId, session, etag };
+}
+
+const MODEL_NAME_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
+
+function validateDirectoryPath(raw, { allowEmpty = false } = {}) {
+  if (typeof raw !== "string" || raw.includes("\0")) throw new Error("工作目录必须是有效路径");
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (allowEmpty) return "";
+    throw new Error("工作目录必须是已存在的绝对路径");
+  }
+  if (!isAbsolute(trimmed)) throw new Error("工作目录必须是已存在的绝对路径");
+  try {
+    if (!statSync(trimmed).isDirectory()) throw new Error();
+  } catch {
+    throw new Error("工作目录不存在或不是目录");
+  }
+  return trimmed;
+}
+
+function objectFields(value, allowed, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((k) => !allowed.includes(k))) throw new Error(`${label} 包含非法字段`);
+}
+function validateModel(model) {
+  if (typeof model !== "string" || (model && !MODEL_NAME_RE.test(model))) throw new Error("模型名称格式无效");
+  return model;
+}
+function validateEffort(effort, provider) {
+  const supported = provider === "codex" ? ["", "none", "minimal", ...PROVIDER_CATALOG.codex.efforts] : PROVIDER_CATALOG[provider]?.efforts || [""];
+  if (typeof effort !== "string" || !supported.includes(effort)) throw new Error("无效的思考强度");
+  return effort;
+}
+function validateProfile(cfg, provider, extra = []) {
+  objectFields(cfg, ["plan", "build", "model", "effort", "readOnly", "permissionMode", "defaultCwd", "allowMasterOrchestration", ...extra], "服务商配置");
+  const out = {};
+  for (const mode of ["plan", "build"]) if (cfg[mode] !== undefined) {
+    objectFields(cfg[mode], ["model", "effort"], mode);
+    out[mode] = {};
+    if (cfg[mode].model !== undefined) out[mode].model = validateModel(cfg[mode].model);
+    if (cfg[mode].effort !== undefined) out[mode].effort = validateEffort(cfg[mode].effort, provider);
+  }
+  if (cfg.model !== undefined) out.model = validateModel(cfg.model);
+  if (cfg.effort !== undefined) out.effort = validateEffort(cfg.effort, provider);
+  if (cfg.permissionMode !== undefined) {
+    if (!(extra.includes("id") && cfg.permissionMode === "") && !PERMISSION_MODES.includes(cfg.permissionMode)) throw new Error("无效的 permissionMode");
+    out.permissionMode = cfg.permissionMode;
+  }
+  for (const key of ["readOnly", "allowMasterOrchestration"]) if (cfg[key] !== undefined) {
+    if (!(extra.includes("id") && key === "allowMasterOrchestration" && cfg[key] === null) && typeof cfg[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
+    out[key] = cfg[key];
+  }
+  if (cfg.defaultCwd !== undefined) out.defaultCwd = validateDirectoryPath(cfg.defaultCwd, { allowEmpty: true });
+  return out;
+}
+
+export function validateSettingsUpdate(body) {
+  objectFields(body, ["defaultProvider", "providers", "customProviders", "updater"], "设置");
+  const out = {};
+  if (body.updater !== undefined) {
+    objectFields(body.updater, ["autoCheck", "autoInstall"], "更新设置");
+    out.updater = {};
+    for (const k of ["autoCheck", "autoInstall"]) {
+      if (body.updater[k] !== undefined) {
+        if (typeof body.updater[k] !== "boolean") throw new Error(`updater.${k} 必须是布尔值`);
+        out.updater[k] = body.updater[k];
+      }
+    }
+  }
+  if (body.defaultProvider !== undefined) {
+    if (!["codex", "claude", "antigravity"].includes(body.defaultProvider)) throw new Error("无效的默认服务商");
+    out.defaultProvider = body.defaultProvider;
+  }
+  if (body.providers !== undefined) {
+    objectFields(body.providers, ["codex", "claude", "antigravity"], "providers");
+    out.providers = {};
+    for (const [key, cfg] of Object.entries(body.providers)) {
+      const next = validateProfile(cfg, key, key === "claude" ? ["authMode", "proxyGuard"] : []);
+      if (key === "claude") {
+        if (cfg.authMode !== undefined) {
+          if (!["native_env", "oauth"].includes(cfg.authMode)) throw new Error("无效的 Claude authMode");
+          next.authMode = cfg.authMode;
+        }
+        if (cfg.proxyGuard !== undefined) next.proxyGuard = validateProxyGuard(cfg.proxyGuard);
+      }
+      out.providers[key] = next;
+    }
+  }
+  if (body.customProviders !== undefined) {
+    if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
+    const ids = new Set();
+    out.customProviders = body.customProviders.map((cfg) => {
+      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models"];
+      const driver = cfg?.protocol === "openai" ? "codex" : "claude";
+      const next = validateProfile(cfg, driver, extra);
+      if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || ["codex", "claude", "antigravity"].includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
+      if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
+      if (typeof cfg.name !== "string" || !cfg.name.trim() || cfg.name.length > 80) throw new Error("服务商名称必须为 1–80 字符");
+      if (!["anthropic", "openai"].includes(cfg.protocol)) throw new Error("协议必须是 anthropic 或 openai");
+      next.name = cfg.name.trim(); next.protocol = cfg.protocol; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
+      if (cfg.apiKey !== undefined) {
+        if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
+        next.apiKey = cfg.apiKey;
+      }
+      if (cfg.models !== undefined) {
+        if (!Array.isArray(cfg.models) || cfg.models.length > 1000) throw new Error("models 必须为模型名称数组");
+        next.models = cfg.models.map(validateModel);
+      }
+      return next;
+    });
+  }
+  return out;
+}
+
+export function validateStartRequest(body, settings = readSettings()) {
+  objectFields(body, ["provider", "customProviderId", "taskMode", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
+  if (!["codex", "claude", "antigravity"].includes(body.provider)) throw new Error("无效的执行端");
+  if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
+  if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
+  if (body.model !== undefined) validateModel(body.model);
+  if (body.effort !== undefined) validateEffort(body.effort, body.provider);
+  const resolved = resolveSessionOptions(body, { settings });
+  const profile = body.customProviderId ? { ...settings.providers[body.provider], ...settings.customProviders.find((p) => p.id === body.customProviderId) } : settings.providers[body.provider];
+  const asMaster = body.asMaster !== undefined ? body.asMaster : profile.allowMasterOrchestration !== false;
+  if (typeof asMaster !== "boolean") throw new Error("asMaster 必须是布尔值");
+  return { ...body, provider: resolved.provider, prompt: body.prompt.trim(), cwd: validateDirectoryPath(body.cwd, { allowEmpty: false }),
+    title: (body.title || "").trim(), asMaster,
+    // Default resolution remains exclusively in runner; omitted model/effort stay omitted.
+  };
+}
+
+function readJsonBody(req, maxBytes = 128 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total > maxBytes) {
+        reject(new Error("payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8").trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function readTailFile(filePath, maxBytes = 24 * 1024) {
+  if (!filePath || !existsSync(filePath)) return { exists: false, content: "", sizeBytes: 0 };
+  try {
+    const st = statSync(filePath);
+    const start = Math.max(0, st.size - maxBytes);
+    const len = st.size - start;
+    const buf = Buffer.allocUnsafe(len);
+    const fd = openSync(filePath, "r");
+    try {
+      readSync(fd, buf, 0, len, start);
+    } finally {
+      closeSync(fd);
+    }
+    let text = buf.toString("utf8");
+    if (start > 0) {
+      const nl = text.indexOf("\n");
+      if (nl >= 0) text = `…（已省略前 ${Math.round(start / 1024)} KB）\n` + text.slice(nl + 1);
+    }
+    return { exists: true, content: text, sizeBytes: st.size };
+  } catch {
+    return { exists: false, content: "", sizeBytes: 0 };
+  }
+}
+
+const SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "frame-ancestors 'none'",
+};
+
+const IMAGE_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+};
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+
+function cleanLocalPath(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, "");
+    try { s = decodeURIComponent(s); } catch {}
+  }
+  return s;
+}
+
+function collectReferencedImagePaths(timeline, cwd) {
+  const out = new Set();
+  const addPath = (raw) => {
+    const p = cleanLocalPath(raw);
+    if (!p || /^https?:\/\//i.test(p) || p.startsWith("data:")) return;
+    const abs = isAbsolute(p) ? p : cwd ? resolve(cwd, p) : "";
+    if (!abs) return;
+    out.add(abs);
+    try { out.add(realpathSync(abs)); } catch {}
+  };
+  for (const p of timeline?.referencedImages || []) addPath(p);
+  const scanMd = (txt) => {
+    if (!txt) return;
+    const re = /!\[[^\]]*\]\(([^)\s]+)\)/g;
+    let m;
+    while ((m = re.exec(txt))) addPath(m[1]);
+  };
+  for (const t of timeline?.turns || []) {
+    for (const im of t.userImages || []) if (im?.path) addPath(im.path);
+    scanMd(t.userMessage);
+    scanMd(t.finalMessage);
+    scanMd(t.latestMessage);
+    for (const st of t.steps || []) {
+      if (st?.imagePath) addPath(st.imagePath);
+      if (st?.kind === "agentMessage") scanMd(st.detail);
+    }
+  }
+  return out;
+}
+
+async function resolveAllowedSessionImage(sessionId, rawPath) {
+  let meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
+  if (!meta) meta = loadLegacyCodexMetas().find((m) => m.sessionId === sessionId) || null;
+  if (!meta) meta = nativeSessions.find(sessionId)?.meta || null;
+  if (!meta) return { status: 404, error: "session not found" };
+
+  const cleaned = cleanLocalPath(rawPath);
+  if (!cleaned) return { status: 400, error: "missing path" };
+
+  const live = readLiveState(meta.sessionId);
+  const cwd = meta.cwd || live?.cwd || "";
+  const candidate = isAbsolute(cleaned) ? cleaned : cwd ? resolve(cwd, cleaned) : "";
+  if (!candidate) return { status: 400, error: "cannot resolve relative path" };
+
+  const ext = extname(candidate).toLowerCase();
+  const mime = IMAGE_MIME[ext];
+  if (!mime) return { status: 403, error: "仅允许访问常见图片格式" };
+
+  let realTarget;
+  try {
+    realTarget = realpathSync(candidate);
+  } catch {
+    return { status: 404, error: "图片文件不存在或已清理" };
+  }
+
+  const realMime = IMAGE_MIME[extname(realTarget).toLowerCase()];
+  if (!realMime) return { status: 403, error: "目标文件不是允许的图片格式" };
+
+  let st;
+  try {
+    st = statSync(realTarget);
+  } catch {
+    return { status: 404, error: "图片文件不可读" };
+  }
+  if (!st.isFile()) return { status: 403, error: "目标不是普通文件" };
+  if (st.size > MAX_IMAGE_BYTES) return { status: 413, error: "图片体积超过 25 MB 限制" };
+
+  let allowed = false;
+  if (cwd) {
+    try {
+      const realCwd = realpathSync(cwd);
+      if (realTarget === realCwd || realTarget.startsWith(realCwd + sep)) allowed = true;
+    } catch {}
+  }
+  if (!allowed) {
+    const timeline = meta.readonlyNative ? await nativeSessions.detail(meta.sessionId) : loadSessionTimeline(meta, live);
+    const refs = collectReferencedImagePaths(timeline, cwd);
+    if (refs.has(realTarget) || refs.has(candidate)) allowed = true;
+  }
+  if (!allowed) return { status: 403, error: "禁止访问会话范围外的本地文件" };
+
+  return { status: 200, filePath: realTarget, mime };
+}
+
+function sendJson(res, obj, status = 200) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    ...SECURITY_HEADERS,
+  });
+  res.end(body);
+}
+
+function sendStatic(res, file, contentType, transform = null) {
+  try {
+    let body = readFileSync(join(__dirname, file), "utf8");
+    if (transform) body = transform(body);
+    res.writeHead(200, { "Content-Type": contentType, ...SECURITY_HEADERS });
+    res.end(body);
+  } catch {
+    res.writeHead(404);
+    res.end("Not Found");
+  }
+}
+
+function isAllowedHost(req) {
+  const host = String(req.headers.host || "").trim().toLowerCase();
+  return ALLOWED_HOSTS.has(host);
+}
+
+function safeTokenMatch(provided) {
+  const a = Buffer.from(String(provided || ""), "utf8");
+  const b = Buffer.from(BRIDGE_TOKEN, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function verifyMutationAuth(req, res, { requireJson = false } = {}) {
+  const origin = String(req.headers.origin || "").trim().toLowerCase();
+  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    sendJson(res, { ok: false, error: "拒绝跨站来源请求 (Origin mismatch)", code: "forbidden_origin" }, 403);
+    return false;
+  }
+  const fetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    sendJson(res, { ok: false, error: "拒绝跨站请求 (Sec-Fetch-Site)", code: "forbidden_site" }, 403);
+    return false;
+  }
+  if (!safeTokenMatch(req.headers["x-bridge-token"])) {
+    sendJson(
+      res,
+      { ok: false, error: "鉴权令牌无效或服务已重启，请按 Cmd+R 刷新页面后重试", code: "invalid_token" },
+      403
+    );
+    return false;
+  }
+  if (requireJson) {
+    const ct = String(req.headers["content-type"] || "").toLowerCase();
+    if (!ct.startsWith("application/json")) {
+      sendJson(res, { ok: false, error: "仅接受 application/json 请求", code: "invalid_content_type" }, 415);
+      return false;
+    }
+  }
+  return true;
+}
+
+export const server = createServer(async (req, res) => {
+  try {
+  // Block DNS rebinding on every endpoint by strictly checking Host header
+  if (!isAllowedHost(req)) {
+    return sendJson(res, { ok: false, error: "拒绝非法 Host 请求头" }, 403);
+  }
+
+  const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
+  const p = url.pathname;
+
+  if (req.method === "GET" && (p === "/" || p === "/index.html")) {
+    return sendStatic(res, "index.html", "text/html; charset=utf-8", (html) =>
+      html.replace("</head>", `  <meta name="bridge-token" content="${BRIDGE_TOKEN}" />\n</head>`)
+    );
+  }
+  if (req.method === "GET" && p === "/styles.css") {
+    return sendStatic(res, "styles.css", "text/css; charset=utf-8");
+  }
+  if (req.method === "GET" && p === "/app.js") {
+    return sendStatic(res, "app.js", "application/javascript; charset=utf-8");
+  }
+  if (req.method === "GET" && (p === "/favicon.png" || p === "/favicon.ico")) {
+    try {
+      const buf = readFileSync(join(__dirname, "favicon.png"));
+      res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400", ...SECURITY_HEADERS });
+      return res.end(buf);
+    } catch {
+      res.writeHead(404);
+      return res.end("Not Found");
+    }
+  }
+  if (req.method === "GET" && p === "/api/health") {
+    return sendJson(res, { ok: true, pid: process.pid, port: PORT });
+  }
+  if (req.method === "GET" && p === "/api/status") {
+    const masterSessionId = url.searchParams.get("masterSessionId") || "";
+    const snap = buildSessionsList({
+      masterSessionId,
+      scope: masterSessionId ? "current" : "all",
+      source: "bridge",
+    });
+    const list = Array.isArray(snap.sessions) ? snap.sessions : [];
+    const pickPriority = (s) => {
+      if (s.status === "waiting_input" && s.riskLevel === "high") return 0;
+      if (s.status === "running" || s.status === "starting") return 1;
+      if (s.status === "waiting_input") return 2;
+      return 3;
+    };
+    const sorted = [...list].sort(
+      (a, b) => pickPriority(a) - pickPriority(b) || (b.updatedAtMs || 0) - (a.updatedAtMs || 0)
+    );
+    const top = sorted[0] || null;
+    return sendJson(res, {
+      running: snap.runningCount,
+      waitingHigh: snap.waitingHighCount,
+      total: snap.totalCount,
+      latestSessionId: top?.sessionId || "",
+      latestTitle: top?.title || "",
+      latestStatus: top?.status || "",
+      latestProvider: top?.provider || "",
+      sessions: sorted.slice(0, 5).map((s) => ({
+        sessionId: s.sessionId,
+        title: s.title || "",
+        status: s.status || "",
+        provider: s.provider || "",
+        riskLevel: s.riskLevel || "",
+      })),
+    });
+  }
+  if (req.method === "GET" && p === "/api/sessions") {
+    const masterSessionId = url.searchParams.get("masterSessionId") || "";
+    const scope = url.searchParams.get("scope") || (masterSessionId ? "current" : "all");
+    const provider = url.searchParams.get("provider") || "all";
+    const caller = url.searchParams.get("caller") || "all";
+    const statusFilter = url.searchParams.get("status") || "all";
+    const etag = url.searchParams.get("etag") || "";
+    const source = url.searchParams.get("source") || "all";
+    if (!["all", "bridge", "native"].includes(source)) return sendJson(res, { error: "无效的 source" }, 400);
+    const snap = buildSessionsList({ masterSessionId, scope, provider, caller, statusFilter, source });
+    if (etag && etag === snap.etag) {
+      return sendJson(res, { unchanged: true, etag: snap.etag });
+    }
+    return sendJson(res, snap);
+  }
+  if (req.method === "GET" && p === "/api/session") {
+    const id = (url.searchParams.get("id") || "").trim();
+    const etag = url.searchParams.get("etag") || "";
+    if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const det = await buildSingleDetail(id);
+    if (!det) return sendJson(res, { error: "not found" }, 404);
+    if (etag && etag === det.etag) {
+      return sendJson(res, { sessionId: det.sessionId, unchanged: true, etag: det.etag });
+    }
+    return sendJson(res, det);
+  }
+  if (req.method === "GET" && p === "/api/native-image") {
+    const fetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return sendJson(res, { error: "拒绝跨站加载本地图片" }, 403);
+    const id = url.searchParams.get("sessionId") || "";
+    const uuid = url.searchParams.get("uuid") || "";
+    const idx = url.searchParams.get("idx") || "";
+    const image = await nativeSessions.readImage(id, uuid, idx);
+    if (image.status !== 200) return sendJson(res, { ok: false, error: image.error }, image.status);
+    res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": image.mime, "Content-Length": image.body.length, "Cache-Control": "private, max-age=300" });
+    return res.end(image.body);
+  }
+  if (req.method === "GET" && p === "/api/image") {
+    const fetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      return sendJson(res, { ok: false, error: "拒绝跨站加载本地图片" }, 403);
+    }
+    const sid = (url.searchParams.get("sessionId") || "").trim();
+    const imgPath = (url.searchParams.get("path") || "").trim();
+    if (!sid || !imgPath) return sendJson(res, { ok: false, error: "缺少 sessionId 或 path" }, 400);
+    const r = await resolveAllowedSessionImage(sid, imgPath);
+    if (r.status !== 200) return sendJson(res, { ok: false, error: r.error }, r.status);
+    try {
+      const buf = readFileSync(r.filePath);
+      res.writeHead(200, {
+        "Content-Type": r.mime,
+        "Content-Length": buf.length,
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(buf);
+    } catch {
+      return sendJson(res, { ok: false, error: "读取图片失败" }, 500);
+    }
+    return;
+  }
+  if (req.method === "GET" && p === "/api/logs") {
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const meta = getSessionMeta(id) || findSessionByNativeId(id);
+    const lp = meta ? logPath(meta.sessionId) : logPath(id);
+    const tail = readTailFile(lp);
+    return sendJson(res, {
+      ok: true,
+      path: lp,
+      exists: tail.exists,
+      sizeBytes: tail.sizeBytes,
+      content: tail.exists ? tail.content : "（暂无 worker 原始日志；旧桥历史会话的原始记录位于 ~/.codex/sessions/）",
+    });
+  }
+  if (req.method === "GET" && p === "/api/batch") {
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const info = buildBatchInfo(id);
+    if (!info) return sendJson(res, { error: "not found" }, 404);
+    return sendJson(res, { ok: true, batch: info });
+  }
+  if (req.method === "GET" && p === "/api/bridge-info") {
+    const idx = readSessionsIndex();
+    let batchCount = 0;
+    try { batchCount = readdirSync(BATCHES_DIR).filter((f) => f.endsWith(".json")).length; } catch {}
+    return sendJson(res, {
+      ok: true,
+      port: PORT,
+      pid: process.pid,
+      appRoot: APP_ROOT,
+      dataRoot: DATA_ROOT,
+      codexHome: BRIDGE_CODEX_HOME,
+      sessionsCount: Object.keys(idx.sessions || {}).length,
+      batchesCount: batchCount,
+      authHardened: true,
+    });
+  }
+  if (req.method === "GET" && p === "/api/updater") {
+    return sendJson(res, { ok: true, updater: updater.getStatus() });
+  }
+  if (req.method === "POST" && p === "/api/updater/check") {
+    if (!verifyMutationAuth(req, res)) return;
+    try {
+      const data = await updater.checkForUpdates({ force: true });
+      return sendJson(res, { ok: true, updater: data });
+    } catch (error) {
+      return sendJson(res, { ok: false, error: error.message }, 400);
+    }
+  }
+  if (req.method === "POST" && p === "/api/updater/apply") {
+    if (!verifyMutationAuth(req, res)) return;
+    try {
+      const result = await updater.applyUpdate({ relaunchApp: true });
+      return sendJson(res, result, result.ok ? 200 : 409);
+    } catch (error) {
+      return sendJson(res, { ok: false, error: error.message }, 400);
+    }
+  }
+  if (req.method === "GET" && p === "/api/cli-auth") {
+    try {
+      const provider = (url.searchParams.get("provider") || "").trim();
+      const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
+      const data = await cliAuth.inspect({ provider, force });
+      return sendJson(res, { ok: true, ...data });
+    } catch (error) {
+      return sendJson(res, { ok: false, error: error.message }, 400);
+    }
+  }
+  if ((req.method === "GET" && p === "/api/models") || (req.method === "POST" && p === "/api/models/refresh")) {
+    const refresh = req.method === "POST";
+    if (refresh && !verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const options = refresh ? await readJsonBody(req, 4096) : Object.fromEntries(url.searchParams);
+      objectFields(options, ["provider", "customProviderId"], "模型请求");
+      for (const value of Object.values(options)) if (typeof value !== "string") throw new Error("模型请求参数必须是字符串");
+      return sendJson(res, { ok: true, ...(refresh ? await modelCatalog.refresh(options) : modelCatalog.get(options)) });
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "POST" && p === "/api/proxy-test") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["proxyGuard"], "代理测试");
+      const guard = validateProxyGuard(body.proxyGuard);
+      const { env: _env, ...result } = await checkClaudeProxyGuard({ ...guard, enabled: true }, { testRegion: true });
+      return sendJson(res, result);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/settings") {
+    return sendJson(res, { ok: true, settings: sanitizeSettingsForPublic(readSettings()), catalog: PROVIDER_CATALOG });
+  }
+  if (req.method === "POST" && p === "/api/settings") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const patch = validateSettingsUpdate(await readJsonBody(req));
+      const settings = writeSettings(patch);
+      cliAuth.clearCache();
+      return sendJson(res, { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG });
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String(e.message || e) }, 400);
+    }
+  }
+  if (req.method === "GET" && p === "/api/integrations") {
+    return sendJson(res, getIntegrations());
+  }
+  if (req.method === "POST" && p === "/api/integrations/toggle") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    const body = await readJsonBody(req, 4096);
+    if (!body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).some((k) => !["target", "enabled"].includes(k)) ||
+      !["codex", "claude", "antigravity"].includes(body.target) || typeof body.enabled !== "boolean") {
+      return sendJson(res, { ok: false, error: "仅接受 target 与布尔 enabled" }, 400);
+    }
+    try { return sendJson(res, await toggleIntegration(body.target, body.enabled)); }
+    catch (e) { return sendJson(res, { ok: false, error: e.message, state: getIntegrations() }, 400); }
+  }
+  if (req.method === "POST" && p === "/api/start") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = validateStartRequest(await readJsonBody(req));
+      const role = body.asMaster ? "master" : "worker";
+      const result = await startWorkerSession({
+        provider: body.provider,
+        prompt: body.prompt,
+        cwd: body.cwd,
+        readOnly: body.readOnly,
+        permissionMode: body.permissionMode,
+        taskMode: body.taskMode,
+        customProviderId: body.customProviderId,
+        title: body.title,
+        model: body.model,
+        effort: body.effort,
+        role,
+        masterCaller: body.provider,
+        waitForCompletion: false,
+      });
+      return sendJson(res, result, result.ok ? 200 : 400);
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String(e.message || e) }, 400);
+    }
+  }
+  if (req.method === "POST" && p === "/api/reply") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    readJsonBody(req)
+      .then(async (body) => {
+        objectFields(body, ["id", "prompt", "customProviderId", "taskMode", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
+        if (body.fork !== undefined && typeof body.fork !== "boolean") throw new Error("fork 必须是布尔值");
+        const id = String(body.id || url.searchParams.get("id") || "").trim();
+        const prompt = String(body.prompt || "").trim();
+        if (!id || !prompt) return sendJson(res, { ok: false, error: "缺少 id 或回复内容" }, 400);
+        const meta = getSessionMeta(id) || findSessionByNativeId(id);
+        if (!meta) {
+          return sendJson(res, { ok: false, error: "旧桥历史会话暂不支持直接续接，请点「复制接管命令」在终端恢复。" }, 400);
+        }
+        const rec = buildSessionRecord(meta, { includeDetail: false });
+        if (rec.status === "running" || rec.status === "starting") {
+          return sendJson(res, { ok: false, error: "该会话正在运行中，请等本轮完成后再续接。" }, 409);
+        }
+        const r = await startWorkerSession({
+          sessionId: meta.sessionId,
+          prompt,
+          customProviderId: body.customProviderId !== undefined ? body.customProviderId : meta.customProviderId,
+          taskMode: body.taskMode, permissionMode: body.permissionMode,
+          model: body.model, effort: body.effort, readOnly: body.readOnly, fork: body.fork,
+          role: rec.sessionRole === "master" && !rec.readOnly ? "master" : "worker",
+          masterCaller: meta.masterCaller || "cli",
+          waitForCompletion: false,
+        });
+        return sendJson(res, r, r.ok ? 200 : 400);
+      })
+      .catch((e) => sendJson(res, { ok: false, error: String(e.message || e) }, 400));
+    return;
+  }
+  if (req.method === "POST" && p === "/api/clear-history") {
+    if (!verifyMutationAuth(req, res)) return;
+    const idx = readSessionsIndex();
+    const bridge = Object.values(idx.sessions || {}).map((m) => buildSessionRecord(m));
+    const legacy = loadLegacyCodexMetas().map((m) => buildSessionRecord(m));
+    const isActiveRow = activeRowFilter([...bridge, ...legacy]);
+    let clearedCount = 0;
+    for (const rec of bridge) {
+      if (isActiveRow(rec)) continue;
+      deleteBridgeSession(rec.sessionId);
+      clearedCount += 1;
+    }
+    for (const rec of legacy) {
+      if (isActiveRow(rec)) continue;
+      hideLegacySession(rec.sessionId);
+      clearedCount += 1;
+    }
+    return sendJson(res, { ok: true, clearedCount });
+  }
+  if (req.method === "POST" && p === "/api/interrupt") {
+    if (!verifyMutationAuth(req, res)) return;
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const r = interruptSession(id);
+    return sendJson(res, r, r.ok ? 200 : 400);
+  }
+  if (req.method === "POST" && p === "/api/delete") {
+    if (!verifyMutationAuth(req, res)) return;
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const meta = getSessionMeta(id) || findSessionByNativeId(id);
+    if (meta) {
+      const rec = buildSessionRecord(meta, { includeDetail: false });
+      if (rec.status === "running" || rec.status === "starting") {
+        return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束或手动终止。" }, 409);
+      }
+      deleteBridgeSession(meta.sessionId);
+      return sendJson(res, { ok: true, deleted: meta.sessionId, legacy: false });
+    }
+    const legacyMeta = loadLegacyCodexMetas().find((m) => m.sessionId === id);
+    if (legacyMeta) {
+      const rec = buildSessionRecord(legacyMeta, { includeDetail: false });
+      if (rec.status === "running" || rec.status === "starting") {
+        return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束。" }, 409);
+      }
+    }
+    const nativeMeta = legacyMeta ? null : nativeSessions.find(id)?.meta;
+    if (!legacyMeta && !nativeMeta) return sendJson(res, { ok: false, error: "会话不存在" }, 404);
+    hideLegacySession(id);
+    return sendJson(res, { ok: true, deleted: id, legacy: Boolean(legacyMeta), readonlyNative: Boolean(nativeMeta) });
+  }
+
+  res.writeHead(404);
+  res.end("Not Found");
+  } catch (error) {
+    if (!res.headersSent && !res.destroyed) sendJson(res, { ok: false, error: String(error.message || error) }, 400);
+    else if (!res.writableEnded) res.end();
+  }
+});
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    // Another monitor instance is already serving this port; exit cleanly.
+    process.exit(0);
+  }
+  console.error(`[clef monitor] server error: ${err.message}`);
+  process.exit(1);
+});
+
+const MONITOR_PID_FILE = join(STATE_DIR, PORT === 43917 ? "monitor.pid" : `monitor-${PORT}.pid`);
+
+function cleanupPidFile() {
+  try {
+    if (existsSync(MONITOR_PID_FILE) && Number(readFileSync(MONITOR_PID_FILE, "utf8").trim()) === process.pid) {
+      rmSync(MONITOR_PID_FILE, { force: true });
+    }
+  } catch {}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) server.listen(PORT, HOST, () => {
+  try {
+    mkdirSync(dirname(MONITOR_PID_FILE), { recursive: true });
+    writeFileSync(MONITOR_PID_FILE, String(process.pid) + "\n", "utf8");
+  } catch {}
+  process.on("exit", cleanupPidFile);
+  process.on("SIGTERM", () => { cleanupPidFile(); process.exit(0); });
+  process.on("SIGINT", () => { cleanupPidFile(); process.exit(0); });
+  updater.startBackgroundChecks();
+  console.log(`[clef monitor] listening on http://${HOST}:${PORT} (pid=${process.pid})`);
+});

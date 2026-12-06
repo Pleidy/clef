@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clef 会话与监听</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- ==================== SIDEBAR / LIST PANE ==================== -->
+    <aside id="pane-list" class="pane-list">
+      <header class="top-bar list-bar">
+        <div class="list-bar-left">
+          <img src="/favicon.png" class="brand-logo" alt="" width="21" height="21" />
+          <span class="bar-heading">Clef</span>
+          <span class="live-dot" id="list-live-dot"></span>
+          <span class="running-badge hidden" id="list-running-badge"></span>
+          <span class="alert-badge hidden" id="list-alert-badge"></span>
+        </div>
+        <div class="bar-actions">
+          <button id="btn-new-session" class="icon-btn icon-btn-plus" title="新建主会话" aria-label="新建主会话">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+          </button>
+          <button id="btn-bridge-info" class="icon-btn has-badge-slot" title="设置管理" aria-label="设置管理">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 5h18M3 12h18M3 19h18" />
+              <circle cx="8" cy="5" r="2.5" fill="var(--bar-bg, #f7f8fb)" />
+              <circle cx="16" cy="12" r="2.5" fill="var(--bar-bg, #f7f8fb)" />
+              <circle cx="10" cy="19" r="2.5" fill="var(--bar-bg, #f7f8fb)" />
+            </svg>
+            <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button id="btn-list-refresh" class="icon-btn" title="刷新" aria-label="刷新">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8" />
+            </svg>
+          </button>
+          <button id="btn-toggle-sidebar" class="icon-btn sidebar-collapse-btn" type="button" data-action="toggle-sidebar" title="收起侧边栏 (⌘B)" aria-label="收起侧边栏">
+            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.2" y="3" width="13.6" height="12" rx="2.4" />
+              <path d="M6.6 3v12" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Compact 2-Row Filter Block -->
+      <div class="filter-panel">
+        <div class="search-row">
+          <div class="search-box">
+            <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
+            </svg>
+            <input id="input-search" type="search" placeholder="搜索标题、项目或 ID…" autocomplete="off" />
+            <div class="seg-tabs source-tabs compact-source" role="tablist" aria-label="会话来源">
+              <button class="seg-tab source-tab active" data-source="bridge" role="tab">桥接</button>
+              <button class="seg-tab source-tab" data-source="native" role="tab">原生</button>
+              <button class="seg-tab source-tab" data-source="all" role="tab">全部</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scope switch shown ONLY when masterSessionId is present in URL -->
+        <div id="scope-row" class="seg-tabs scope-row hidden" role="tablist" aria-label="会话范围">
+          <button class="seg-tab scope-tab active" data-scope="current" role="tab">当前主会话</button>
+          <button class="seg-tab scope-tab" data-scope="all" role="tab">全部主会话</button>
+        </div>
+
+        <div class="filter-bar-row">
+          <div class="chip-row" role="group" aria-label="主会话 CLI 分类">
+            <button class="filter-chip active" data-provider="all">全部</button>
+            <button class="filter-chip" data-provider="codex">Codex</button>
+            <button class="filter-chip" data-provider="antigravity">Agy</button>
+            <button class="filter-chip" data-provider="claude">Claude</button>
+          </div>
+          <div class="seg-tabs status-tabs compact-status" role="tablist" aria-label="状态筛选">
+            <button class="seg-tab status-tab active" data-status="all" role="tab" title="全部会话">全 <span class="tab-count" id="cnt-all">0</span></button>
+            <button class="seg-tab status-tab" data-status="active" role="tab" title="进行中">● <span class="tab-count" id="cnt-active">0</span></button>
+            <button class="seg-tab status-tab" data-status="history" role="tab" title="历史">历 <span class="tab-count" id="cnt-history">0</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="list-scroll" id="list-scroll">
+        <div id="list-items" class="session-list" role="list"></div>
+        <div id="list-empty" class="empty-state hidden">
+          <img src="/favicon.png" class="empty-logo" alt="" width="36" height="36" />
+          <div class="empty-title" id="list-empty-title">暂无匹配会话</div>
+          <div class="empty-sub">通过 Clef 发起主会话，或由各端 CLI 调度子任务后，这里会实时展示完整调用链与历史。</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== DETAIL PANE ==================== -->
+    <section id="pane-detail" class="pane-detail">
+      <!-- Empty Placeholder (wide desktop when no session selected yet) -->
+      <div id="detail-placeholder" class="detail-placeholder hidden">
+        <div class="placeholder-top-bar">
+          <button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" title="展开侧边栏 (⌘B)" aria-label="展开侧边栏">
+            <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.4" /><path d="M6.6 3v12" /></svg>
+          </button>
+        </div>
+        <img src="/favicon.png" class="placeholder-logo" alt="" width="48" height="48" />
+        <div class="empty-title">选择左侧会话，或发起新的协作任务</div>
+        <div class="empty-sub">实时跟踪 Codex、Claude Code 与 Antigravity 的调用链进度、Token 占比与终端接管。</div>
+        <button id="btn-placeholder-new" type="button" class="send-btn" style="margin-top:6px;">发起主会话</button>
+      </div>
+
+      <!-- Active Detail Content -->
+      <div id="detail-content" class="detail-content">
+        <header class="top-bar detail-bar">
+          <div class="sidebar-reveal-group">
+            <button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" title="展开侧边栏 (⌘B)" aria-label="展开侧边栏">
+              <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.4" /><path d="M6.6 3v12" /></svg>
+            </button>
+            <button type="button" class="icon-btn sidebar-reveal-btn" data-action="open-new-session" title="新建主会话" aria-label="新建主会话">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+            </button>
+            <button type="button" class="icon-btn sidebar-reveal-btn" data-action="open-settings" title="设置管理" aria-label="设置管理">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 5h18M3 12h18M3 19h18" /><circle cx="8" cy="5" r="2.5" fill="var(--bar-bg, #fafafa)" /><circle cx="16" cy="12" r="2.5" fill="var(--bar-bg, #fafafa)" /><circle cx="10" cy="19" r="2.5" fill="var(--bar-bg, #fafafa)" /></svg>
+            </button>
+          </div>
+          <button id="btn-back" class="icon-btn back-btn" title="返回会话列表" aria-label="返回会话列表">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 3.5L5.5 8 10 12.5" />
+            </svg>
+          </button>
+
+          <div class="switcher-wrap">
+            <button id="btn-switcher" class="switcher-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="status-dot" id="switcher-dot"></span>
+              <span class="switcher-title" id="switcher-title">加载中…</span>
+              <svg class="switcher-caret" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 6.5L8 10l3.5-3.5" />
+              </svg>
+            </button>
+            <div id="switcher-menu" class="switcher-menu hidden" role="listbox">
+              <div id="switcher-options" class="switcher-options"></div>
+            </div>
+          </div>
+
+          <button id="btn-interrupt" class="stop-btn hidden" title="终止运行中的子会话">终止</button>
+          <span class="status-pill" id="detail-status-pill"></span>
+        </header>
+
+        <div id="detail-meta" class="detail-meta"></div>
+        <nav id="detail-chain-bar" class="detail-chain-bar hidden" aria-label="主会话调用链"></nav>
+        <div id="detail-alert" class="detail-alert hidden"></div>
+
+        <div class="detail-body-wrap">
+          <nav id="turn-rail" class="turn-rail hidden" aria-label="轮次刻度"></nav>
+
+          <main class="detail-scroll" id="detail-scroll">
+            <div id="detail-batch-card" class="detail-batch-wrap hidden"></div>
+            <div id="detail-stream" class="detail-stream"></div>
+          </main>
+
+          <button id="btn-jump-bottom" class="jump-bottom hidden" type="button" title="回到最新" aria-label="回到最新">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 3.2v9.6M4.2 9.2L8 13l3.8-3.8" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Raw Log Drawer -->
+        <div id="log-drawer" class="log-drawer hidden">
+          <div class="log-drawer-head">
+            <div class="log-drawer-title">
+              <span>原始执行日志</span>
+              <span id="log-path-label" class="log-path"></span>
+            </div>
+            <div class="log-drawer-actions">
+              <button id="btn-refresh-log" type="button" class="copy-btn">刷新</button>
+              <button id="btn-copy-log" type="button" class="copy-btn">复制日志</button>
+              <button id="btn-close-log" type="button" class="link-btn">关闭 ✕</button>
+            </div>
+          </div>
+          <pre id="log-content" class="log-content"></pre>
+        </div>
+
+        <!-- Integrated Bottom Dock: Token Bar + Floating Composer -->
+        <div class="detail-bottom-dock">
+          <div id="detail-usage-bar" class="detail-usage-bar hidden" aria-label="Token 与缓存统计"></div>
+
+          <div id="detail-composer" class="detail-composer hidden">
+            <form id="composer-form" class="composer-card">
+              <input id="composer-input" type="text" placeholder="向此会话发送追问或确认回复，直接续接原上下文…" autocomplete="off" />
+              <div class="composer-foot">
+                <div id="composer-hint" class="composer-hint"></div>
+                <button id="btn-composer-send" type="submit" class="send-btn">发送续接</button>
+              </div>
+            </form>
+            <div id="composer-msg" class="composer-msg hidden"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Full-Pane New Platform Master Chat Workspace -->
+      <div id="detail-new-chat" class="canvas-overlay hidden" aria-label="新建主会话">
+        <header class="top-bar detail-bar">
+          <div class="detail-bar-left-cluster">
+            <div class="sidebar-reveal-group">
+              <button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" title="展开侧边栏 (⌘B)" aria-label="展开侧边栏">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.4" /><path d="M6.6 3v12" /></svg>
+              </button>
+              <button type="button" class="icon-btn sidebar-reveal-btn" data-action="open-settings" title="设置管理" aria-label="设置管理">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 5h18M3 12h18M3 19h18" /><circle cx="8" cy="5" r="2.5" fill="var(--bar-bg, #fafafa)" /><circle cx="16" cy="12" r="2.5" fill="var(--bar-bg, #fafafa)" /><circle cx="10" cy="19" r="2.5" fill="var(--bar-bg, #fafafa)" /></svg>
+              </button>
+            </div>
+            <button id="btn-new-back" class="icon-btn back-btn" type="button" title="返回会话列表" aria-label="返回会话列表">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+            </button>
+            <div class="canvas-bar-title">
+              <strong>新建主会话</strong>
+            </div>
+          </div>
+          <button id="btn-close-new-session" type="button" class="copy-btn">返回当前会话</button>
+        </header>
+
+        <form id="new-session-form" class="new-chat-layout">
+          <div class="new-chat-stage">
+            <div class="new-chat-hero">
+              <img src="/favicon.png" class="new-hero-logo" alt="" width="44" height="44" />
+              <h2 class="new-chat-heading">发起新的协作任务</h2>
+              <p class="new-chat-lead">自动套用所选服务商的 Plan / Build 模型预设，发起后作为主会话串联全链路</p>
+            </div>
+
+            <!-- Top Quick Provider & Task Mode Switcher -->
+            <div class="new-switcher-row">
+              <div id="new-provider-tabs" class="prov-tabs" role="tablist" aria-label="选择服务商"></div>
+              <div id="new-mode-tabs" class="mode-seg" role="tablist" aria-label="任务预设">
+                <button type="button" class="mode-tab active" data-new-mode="build">构建 Build</button>
+                <button type="button" class="mode-tab" data-new-mode="plan">方案 Plan</button>
+              </div>
+              <!-- Native selects kept synced for accessibility, custom providers & tests -->
+              <select id="new-task-mode" class="sr-select" title="任务预设" aria-label="任务预设">
+                <option value="build">构建</option><option value="plan">方案</option>
+              </select>
+              <select id="new-provider" class="sr-select" title="模型服务商" aria-label="模型服务商">
+                <option value="codex">Codex</option>
+                <option value="claude">Claude Code</option>
+                <option value="antigravity">Antigravity</option>
+              </select>
+            </div>
+
+            <!-- Flagship Floating Composer Card -->
+            <div class="new-chat-composer-wrap">
+              <div class="new-chat-composer">
+                <div class="new-cwd-card">
+                  <div class="new-cwd-main">
+                    <span class="new-field-label">工作目录</span>
+                    <input id="new-cwd" type="text" placeholder="输入或选择已存在的绝对目录路径，如 /Users/..." required autocomplete="off" />
+                    <button id="btn-pick-directory" type="button" class="copy-btn hidden">选择目录…</button>
+                  </div>
+                  <div id="new-recent-cwds" class="recent-cwds hidden"></div>
+                </div>
+
+                <div class="new-title-row">
+                  <input id="new-title" type="text" maxlength="200" placeholder="会话标题（可选，留空自动按规范命名）" autocomplete="off" />
+                </div>
+
+                <textarea id="new-prompt" rows="5" maxlength="100000" required placeholder="输入你的需求、任务指令或需要排查的问题…（⌘ / Ctrl + Enter 发送）"></textarea>
+
+                <div class="new-chat-toolbar">
+                  <div class="new-chat-controls">
+                    <select id="new-model" class="pill-select" title="模型" aria-label="模型"></select>
+                    <button id="btn-new-model-refresh" type="button" class="icon-pill-btn" title="刷新模型列表" aria-label="刷新模型列表">↻</button>
+                    <input id="new-model-custom" type="text" class="pill-input hidden" maxlength="160" placeholder="输入自定义模型名" aria-label="自定义模型名" />
+                    <select id="new-effort" class="pill-select" title="思考强度" aria-label="思考强度"></select>
+                    <select id="new-permission" class="pill-select" title="权限模式" aria-label="权限模式">
+                      <option value="auto" selected>自动（Auto）</option>
+                      <option value="read-only">只读（Read-only）</option>
+                      <option value="accept-edits">允许编辑（Accept-edits）</option>
+                      <option value="turbo">Turbo · 绕过审批与沙箱</option>
+                    </select>
+                    <label class="master-check" title="开启后本会话作为平台主会话，可通过 Clef 调度其他服务商">
+                      <input id="new-as-master" type="checkbox" checked />
+                      <span>主会话编排</span>
+                    </label>
+                  </div>
+                  <button id="btn-start-session" type="submit" class="send-btn launch-btn">发起会话 <span class="kbd-hint">⌘↵</span></button>
+                </div>
+              </div>
+              <div id="new-permission-warning" class="permission-notice hidden" role="alert"></div>
+              <div id="new-session-error" class="form-error hidden" role="alert"></div>
+            </div>
+
+            <!-- Live CLI Auth Status Strip -->
+            <div id="new-auth-hint" class="new-auth-hint hidden"></div>
+          </div>
+        </form>
+      </div>
+
+      <!-- Full-Pane macOS 2-Column Settings Management Workspace -->
+      <div id="detail-settings" class="canvas-overlay hidden" aria-label="设置管理">
+        <header class="top-bar detail-bar settings-top-bar">
+          <div class="detail-bar-left-cluster">
+            <div class="sidebar-reveal-group">
+              <button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" title="展开侧边栏 (⌘B)" aria-label="展开侧边栏">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.4" /><path d="M6.6 3v12" /></svg>
+              </button>
+              <button type="button" class="icon-btn sidebar-reveal-btn" data-action="open-new-session" title="新建主会话" aria-label="新建主会话">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+              </button>
+            </div>
+            <button id="btn-settings-back" class="icon-btn back-btn" type="button" title="返回会话列表" aria-label="返回会话列表">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+            </button>
+            <div class="canvas-bar-title settings-brand-title">
+              <img src="/favicon.png" class="brand-logo" alt="" width="18" height="18" />
+              <strong>Clef · 设置管理</strong>
+            </div>
+          </div>
+          <button id="btn-close-settings" type="button" class="copy-btn">返回会话</button>
+        </header>
+
+        <div class="settings-shell">
+          <!-- Left Fixed Navigation -->
+          <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
+            <div class="snav-group">
+              <div class="snav-title">内置 CLI</div>
+              <div id="settings-nav-builtin"></div>
+            </div>
+            <div class="snav-group">
+              <div class="snav-title">自定义 API 服务商</div>
+              <div id="settings-nav-custom"></div>
+              <button id="btn-add-custom-provider" type="button" class="snav-add-btn">+ 新增 API Key 服务商</button>
+            </div>
+            <div class="snav-divider"></div>
+            <div class="snav-group">
+              <div class="snav-title">平台与治理</div>
+              <button type="button" class="snav-item" data-settings-tab="integrations">
+                <span class="snav-left">多端 MCP 接入</span>
+                <span class="snav-meta" id="snav-mcp-badge"></span>
+              </button>
+              <button type="button" class="snav-item" data-settings-tab="system">
+                <span class="snav-left">常规与运行状态</span>
+                <span class="snav-badge is-update hidden" id="snav-update-badge">新版本</span>
+              </button>
+            </div>
+          </nav>
+
+          <!-- Right Focused Content Column -->
+          <div class="settings-main">
+            <div class="settings-scroll">
+              <div class="settings-container">
+                <!-- Hidden synced default provider select for accessibility & form saving -->
+                <select id="settings-default-provider" class="sr-select" aria-label="默认主服务商">
+                  <option value="codex">Codex</option>
+                  <option value="claude">Claude Code</option>
+                  <option value="antigravity">Antigravity</option>
+                </select>
+
+                <section id="settings-pane-providers" class="settings-pane">
+                  <div id="settings-providers-body" class="provider-zones"></div>
+                  <div id="settings-custom-providers-body" class="provider-zones"></div>
+                </section>
+
+                <section id="settings-pane-integrations" class="settings-pane hidden">
+                  <div class="sp-hero">
+                    <div>
+                      <h2>多端 MCP 接入</h2>
+                      <p>管理本机 Antigravity、Codex、Claude Code 与 Clef MCP 的接入状态。</p>
+                    </div>
+                  </div>
+                  <div id="settings-integrations-body"></div>
+                </section>
+
+                <section id="settings-pane-system" class="settings-pane hidden">
+                  <div class="sp-hero">
+                    <div>
+                      <h2>常规与运行状态</h2>
+                      <p>监听服务状态、目录路径、开机自启与桥接历史清理（不删原生历史与运行中调用链）。</p>
+                    </div>
+                    <button id="btn-clear-history-settings" type="button" class="copy-btn danger-btn">清理已结束桥接历史</button>
+                  </div>
+                  <div id="settings-updater-card"></div>
+                  <div id="settings-system-body" class="settings-kv-grid"></div>
+                </section>
+              </div>
+            </div>
+
+            <!-- Sticky Save Footer -->
+            <footer class="settings-footer" id="settings-footer">
+              <div class="settings-footer-left">
+                <span class="settings-footer-note">配置以 0600 权限本地持久化至 ~/.clef/state/settings.json</span>
+                <span id="settings-save-msg" class="composer-msg hidden" role="status"></span>
+              </div>
+              <div class="settings-footer-actions">
+                <button id="btn-reset-settings" type="button" class="copy-btn">重置更改</button>
+                <button id="btn-save-settings" type="button" class="send-btn">保存配置</button>
+              </div>
+            </footer>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="image-lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="图片预览">
+    <div class="lightbox-backdrop" data-action="close-lightbox"></div>
+    <div class="lightbox-stage">
+      <img id="lightbox-img" class="lightbox-img" alt="图片预览" />
+      <div class="lightbox-bar">
+        <span id="lightbox-caption" class="lightbox-caption"></span>
+        <div class="lightbox-actions">
+          <button id="btn-lightbox-terminal" type="button" class="copy-btn hidden">终端接管</button>
+          <button id="btn-lightbox-finder" type="button" class="copy-btn hidden">Finder 显示</button>
+          <button id="btn-lightbox-preview" type="button" class="copy-btn hidden">系统预览</button>
+          <button id="btn-lightbox-copy" type="button" class="copy-btn hidden">复制路径</button>
+          <button id="btn-lightbox-close" type="button" class="copy-btn" data-action="close-lightbox">关闭 ✕</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="desktop-feedback" class="desktop-feedback hidden" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

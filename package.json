@@ -1,0 +1,6 @@
+{
+  "name": "clef",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Clef — Unified multi-CLI orchestrator (Codex, Claude Code, Antigravity) with 0-token wait and live desktop monitor"
+}
