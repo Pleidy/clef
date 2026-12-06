@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * 0-token background waiter for Claude Code (`Bash` with `run_in_background: true`),
- * Antigravity background commands, or terminal CLI.
+ * 0-token waiter shared by:
+ *  - Claude Code (`Bash` with `run_in_background: true`, `timeout: 7200000`, `--timeout 7000`)
+ *  - Antigravity background `run_command`
+ *  - Codex / MCP `agent_wait` (imports `waitForTargets` directly for single-call long blocking wait)
  *
- * Exits when all target session(s) or batch tasks finish (completed / waiting_input / failed / interrupted)
- * and prints one compact structured summary.
+ * Exits when all target session(s) or batch tasks finish (completed / waiting_input / failed / interrupted),
+ * OR immediately when any batch task hits a high-risk `waiting_input` needing user approval.
  *
  * CLI:
  *   node wait.mjs [--since MS] [--timeout SEC] <SESSION_ID>...
@@ -13,7 +15,8 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseCodexRolloutIncremental } from "../adapters/codex.mjs";
 import {
   APP_ROOT,
@@ -28,29 +31,19 @@ import {
   readLiveState,
 } from "./store.mjs";
 
-const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : dflt;
-};
-
-const sinceMs = Number(opt("--since", Date.now() - 120_000));
-const timeoutMs = Number(opt("--timeout", 6 * 3600)) * 1000;
-const batchId = opt("--batch", "");
-const ids = args.filter((a, i) => {
-  if (a.startsWith("-")) return false;
-  const prev = args[i - 1];
-  if (prev === "--since" || prev === "--timeout" || prev === "--batch") return false;
-  return /^[0-9a-f-]{8,}$/i.test(a);
-});
-
-if (!ids.length && !batchId) {
-  console.error("usage: wait.mjs [--since MS] [--timeout SEC] <SESSION_ID>... | --batch <BATCH_ID>");
-  process.exit(2);
-}
-
-const started = Date.now();
+export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
+export const MAX_WAIT_TIMEOUT_SEC = 24 * 3600;
 const GRACE_MS = 90_000;
+const FAST_POLL_MS = 2000;
+const SLOW_POLL_MS = 10_000;
+const BACKOFF_AFTER_MS = 5 * 60_000;
+
+export function normalizeTimeoutSec(raw, defaultSec = DEFAULT_WAIT_TIMEOUT_SEC) {
+  if (raw === undefined || raw === null || raw === "") return defaultSec;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return MAX_WAIT_TIMEOUT_SEC;
+  return Math.min(Math.max(1, Math.floor(num)), MAX_WAIT_TIMEOUT_SEC);
+}
 
 const dur = (ms) => {
   if (!ms || ms < 0) return "";
@@ -67,7 +60,7 @@ const clip = (s, n, id = "") =>
     ? `${s.slice(0, n)}…（共 ${s.length} 字，完整内容：node ${join(APP_ROOT, "core", "view.mjs")} ${id} --full）`
     : s;
 
-function inspectSession(inputId, minStartMs) {
+function inspectSession(inputId, minStartMs, started) {
   const meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   const sid = meta?.sessionId || inputId;
   const live = readLiveState(sid);
@@ -83,7 +76,6 @@ function inspectSession(inputId, minStartMs) {
 
   const st = live?.status || meta?.status || "running";
   if (st === "running" || st === "starting") {
-    // Detect unexpectedly dead worker process
     if (live?.pid && !isPidAlive(live.pid) && Date.now() - (live.updatedAtMs || started) > 4000) {
       return {
         id: sid,
@@ -95,7 +87,6 @@ function inspectSession(inputId, minStartMs) {
     return { id: sid, state: "running", meta, live };
   }
 
-  // If resuming, ensure this completion belongs to a turn started at/after minStartMs
   const turnStart = live?.turnStartedAtMs || meta?.turnStartedAtMs || 0;
   if (minStartMs && turnStart && turnStart < minStartMs - 10_000 && Date.now() - started < GRACE_MS) {
     return { id: sid, state: "waiting", meta, live };
@@ -121,37 +112,38 @@ function summarizeEntry(entry) {
       failed: "失败",
       interrupted: "已中断",
       running: "仍在运行",
-      waiting: "排队/启动中",
-      missing: "找不到会话",
+      waiting: "等待启动",
+      missing: "未找到",
     }[state] || state;
 
-  const elapsed = live?.durationMs || meta?.lastDurationMs || (live?.turnStartedAtMs ? Date.now() - live.turnStartedAtMs : 0);
   lines.push(`## ${label ? `[${label}] ` : ""}${title}`);
   lines.push(
-    `session_id: ${id}${meta?.nativeSessionId ? ` (native: ${meta.nativeSessionId})` : ""} · provider: ${provider} · ${stateText}${elapsed ? ` · 用时 ${dur(elapsed)}` : ""}`
+    `session_id: ${id}${meta?.nativeSessionId ? ` (native: ${meta.nativeSessionId})` : ""} · provider: ${provider} · ${stateText}${live?.durationMs ? ` · 用时 ${dur(live.durationMs)}` : ""}`
   );
 
-  // Pull step stats from native rollout (Codex) or bridge events
-  let turns = [];
-  if (provider === "codex" && meta?.nativeSessionId) {
-    turns = parseCodexRolloutIncremental(meta.nativeSessionId).turns;
-  }
-  if (!turns.length && existsSync(eventsPath(id))) {
-    turns = parseBridgeEventsIncremental(eventsPath(id)).turns;
-  }
-  const lastTurn = turns[turns.length - 1];
-  if (lastTurn) {
-    const steps = lastTurn.steps || [];
-    const cmds = steps.filter((s) => s.kind === "commandExecution");
-    const bad = cmds.filter((s) => s.exitCode && s.exitCode !== 0).length;
-    const edits = steps.filter((s) => s.kind === "fileChange").map((s) => s.detail || s.label).filter(Boolean);
-    if (cmds.length) lines.push(`命令：${cmds.length} 条${bad ? `（失败 ${bad} 条）` : ""}`);
-    if (edits.length) lines.push(`文件改动：${clip(edits.join("、"), 500)}`);
+  let lastTurn = null;
+  if (id) {
+    if (provider === "codex" && meta?.nativeSessionId) {
+      try {
+        const parsed = parseCodexRolloutIncremental(meta.nativeSessionId);
+        if (parsed.turns.length) lastTurn = parsed.turns[parsed.turns.length - 1];
+      } catch {}
+    }
+    if (!lastTurn) {
+      const ev = parseBridgeEventsIncremental(eventsPath(id));
+      if (ev.turns.length) lastTurn = ev.turns[ev.turns.length - 1];
+    }
   }
 
-  const denied = live?.deniedActions || [];
-  if (denied.length) {
-    const desc = denied.map((d) => d.tool_input?.command || d.command || d.display_name || d.action || JSON.stringify(d)).join("；");
+  if (lastTurn?.commands?.length) lines.push(`命令：${lastTurn.commands.length} 条`);
+  if (lastTurn?.filesChanged?.length) {
+    const sample = lastTurn.filesChanged.slice(0, 10).join("、");
+    lines.push(
+      `文件改动：${sample}${lastTurn.filesChanged.length > 10 ? ` 等共 ${lastTurn.filesChanged.length} 处` : ""}`
+    );
+  }
+  if (live?.deniedActions?.length) {
+    const desc = live.deniedActions.map((d) => d.command || d.display_name || d.action).join("; ");
     lines.push(`⚠ 被权限模式拒绝的操作：${clip(desc, 400)}`);
   }
 
@@ -187,50 +179,129 @@ function summarizeEntry(entry) {
   return lines.join("\n");
 }
 
-for (;;) {
-  const entries = [];
-  if (batchId) {
-    const batch = readJsonSafe(batchPath(batchId), null);
-    if (!batch) {
-      if (Date.now() - started > GRACE_MS) {
-        console.log(`找不到批次 ${batchId}`);
-        break;
+function hasHighRiskWaiting(entries) {
+  return entries.some(
+    (e) => e.state === "waiting_input" && e.live?.questionInfo?.riskLevel === "high"
+  );
+}
+
+/**
+ * Wait silently until all target sessions/batch finish, a batch task hits high-risk
+ * `waiting_input`, or `timeoutSec` elapses.
+ */
+export async function waitForTargets({
+  ids = [],
+  batchId = "",
+  sinceMs = Date.now() - 120_000,
+  timeoutSec = DEFAULT_WAIT_TIMEOUT_SEC,
+  checkParent = false,
+  pollMsFast = FAST_POLL_MS,
+  pollMsSlow = SLOW_POLL_MS,
+} = {}) {
+  const cleanIds = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && /^[0-9a-f-]{8,}$/i.test(id));
+  const effectiveTimeoutSec = normalizeTimeoutSec(timeoutSec);
+  const timeoutMs = effectiveTimeoutSec * 1000;
+  const started = Date.now();
+
+  if (!cleanIds.length && !batchId) {
+    return { ok: false, text: "缺少 session_id 或 batch_id。", timedOut: false, entries: [] };
+  }
+
+  for (;;) {
+    if (checkParent && process.ppid === 1) {
+      return { ok: true, orphaned: true, timedOut: false, entries: [], text: "" };
+    }
+
+    const entries = [];
+    if (batchId) {
+      const batch = readJsonSafe(batchPath(batchId), null);
+      if (!batch) {
+        if (Date.now() - started > GRACE_MS) {
+          return { ok: false, timedOut: false, entries: [], text: `找不到批次 ${batchId}` };
+        }
+      } else {
+        for (const task of batch.tasks || []) {
+          if (!task.sessionId) {
+            entries.push({
+              id: "",
+              label: task.label,
+              task,
+              state: task.state === "failed" ? "failed" : "waiting",
+              meta: null,
+              live: null,
+            });
+            continue;
+          }
+          const info = inspectSession(task.sessionId, task.startedAtMs || batch.createdAtMs, started);
+          entries.push({ ...info, label: task.label, task });
+        }
       }
     } else {
-      for (const task of batch.tasks || []) {
-        if (!task.sessionId) {
-          entries.push({
-            id: "",
-            label: task.label,
-            task,
-            state: task.state === "failed" ? "failed" : "waiting",
-            meta: null,
-            live: null,
-          });
-          continue;
-        }
-        const info = inspectSession(task.sessionId, task.startedAtMs || batch.createdAtMs);
-        entries.push({ ...info, label: task.label, task });
+      for (const id of cleanIds) {
+        entries.push(inspectSession(id, sinceMs, started));
       }
     }
-  } else {
-    for (const id of ids) {
-      entries.push(inspectSession(id, sinceMs));
+
+    const pending = entries.filter((e) => e.state === "running" || e.state === "waiting");
+    const elapsed = Date.now() - started;
+    const timedOut = elapsed >= timeoutMs;
+    const earlyHighRisk = Boolean(batchId && pending.length > 0 && hasHighRiskWaiting(entries));
+
+    if ((entries.length && !pending.length) || earlyHighRisk || timedOut) {
+      const count = (st) => entries.filter((e) => e.state === st).length;
+      const parts = [];
+      if (earlyHighRisk) {
+        parts.push("⚠ 批次中有子任务触发高风险待确认，已提前唤醒主会话处理：\n");
+      } else if (timedOut && pending.length > 0) {
+        parts.push(`等待分段窗口到达（${dur(timeoutMs)}），仍有 ${pending.length} 个子会话在后台运行，请重新执行等待继续 0-token 挂起：\n`);
+      }
+      parts.push(entries.map(summarizeEntry).join("\n\n"));
+      parts.push(
+        `\n=== AGENT_WAIT_DONE sessions=${entries.length} done=${count("done")} waiting_input=${count("waiting_input")} failed=${count("failed") + count("interrupted")} running=${pending.length}${earlyHighRisk ? " early_high_risk=1" : ""}${timedOut ? " timed_out=1" : ""}`
+      );
+      return {
+        ok: true,
+        timedOut,
+        earlyHighRisk,
+        pendingCount: pending.length,
+        entries,
+        text: parts.join("\n"),
+      };
     }
+
+    const delay = elapsed >= BACKOFF_AFTER_MS ? pollMsSlow : pollMsFast;
+    await new Promise((r) => setTimeout(r, delay));
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const opt = (name, dflt) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : dflt;
+  };
+  const sinceMs = Number(opt("--since", Date.now() - 120_000));
+  const timeoutSec = normalizeTimeoutSec(opt("--timeout", DEFAULT_WAIT_TIMEOUT_SEC));
+  const batchId = opt("--batch", "");
+  const ids = args.filter((a, i) => {
+    if (a.startsWith("-")) return false;
+    const prev = args[i - 1];
+    if (prev === "--since" || prev === "--timeout" || prev === "--batch") return false;
+    return /^[0-9a-f-]{8,}$/i.test(a);
+  });
+
+  if (!ids.length && !batchId) {
+    console.error("usage: wait.mjs [--since MS] [--timeout SEC] <SESSION_ID>... | --batch <BATCH_ID>");
+    process.exit(2);
   }
 
-  const pending = entries.filter((e) => e.state === "running" || e.state === "waiting");
-  const timedOut = Date.now() - started > timeoutMs;
-
-  if ((entries.length && !pending.length) || timedOut) {
-    const count = (st) => entries.filter((e) => e.state === st).length;
-    if (timedOut) console.log(`等待超时（${dur(timeoutMs)}），以下为当前状态：\n`);
-    console.log(entries.map(summarizeEntry).join("\n\n"));
-    console.log(
-      `\n=== AGENT_WAIT_DONE sessions=${entries.length} done=${count("done")} waiting_input=${count("waiting_input")} failed=${count("failed") + count("interrupted")} running=${pending.length}`
-    );
-    break;
-  }
-
-  await new Promise((r) => setTimeout(r, 2000));
+  const res = await waitForTargets({
+    ids,
+    batchId,
+    sinceMs: Number.isFinite(sinceMs) ? sinceMs : Date.now() - 120_000,
+    timeoutSec,
+    checkParent: true,
+  });
+  if (res.text) console.log(res.text);
+  process.exit(res.ok ? 0 : 1);
 }

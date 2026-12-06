@@ -187,7 +187,7 @@ async function workerUsage(provider, previous, raw) {
     getSessionMeta: () => metadata, upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; },
     truncateText: (value, length) => String(value || "").slice(0, length), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
     batchPath: noop, logPath: noop, readJsonSafe: noop, atomicWriteJson: noop, withDirLock: (_, fn) => fn(),
-    normalizeUsage, addUsage, setTimeout: () => ({ unref: noop }),
+    normalizeUsage, addUsage, setTimeout: () => ({ unref: noop }), clearTimeout: noop,
   }, { filename: "core/worker-exec.mjs" });
   lines.emit("line", JSON.stringify(provider === "codex" ? { type: "turn.completed", usage: raw }
     : provider === "claude" ? { type: "result", subtype: "success", result: "done", usage: raw }

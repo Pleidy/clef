@@ -227,6 +227,42 @@ function computeSmartRunningStep(live, turns, now) {
     };
   }
 
+  // Active live stream progress takes priority over recently completed tool fallback
+  const st = live?.stream;
+  const cs = live?.currentStep;
+  const streamSinceMs =
+    cs?.startedAtMs ||
+    latestNonEmpty?.completedAtMs ||
+    lastTurn?.startedAtMs ||
+    live?.turnStartedAtMs ||
+    now;
+  if (st && typeof st === "object") {
+    if (st.activeTool) {
+      return {
+        kind: "toolCall",
+        label: `正在准备 ${st.activeTool}…`,
+        startedAtMs: streamSinceMs,
+        lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
+      };
+    }
+    if (st.text) {
+      return {
+        kind: "agentMessage",
+        label: "正在生成回复…",
+        startedAtMs: streamSinceMs,
+        lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
+      };
+    }
+    if (Number(st.thinkingTokens) > 0 || st.thinking) {
+      return {
+        kind: "thinking",
+        label: Number(st.thinkingTokens) > 0 ? `思考中 · 约 ${st.thinkingTokens} tokens` : "思考中",
+        startedAtMs: streamSinceMs,
+        lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
+      };
+    }
+  }
+
   // If a tool finished very recently (<10s)
   if (latestTool && latestTool.completedAtMs && now - latestTool.completedAtMs < THINKING_GAP_MS) {
     return {
@@ -237,7 +273,6 @@ function computeSmartRunningStep(live, turns, now) {
     };
   }
 
-  const cs = live?.currentStep;
   if (cs && cs.kind !== "thinking" && cs.kind !== "reasoning" && cs.startedAtMs && now - cs.startedAtMs < THINKING_GAP_MS) {
     return cs;
   }
@@ -378,6 +413,13 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   const isReadOnly = Boolean(
     meta.readOnly || resolvedSandbox === "read-only" || resolvedSandbox === "plan"
   );
+  const inferredPermissionMode = isReadOnly
+    ? "read-only"
+    : resolvedSandbox === "bypassPermissions" || resolvedSandbox === "danger-full-access"
+      ? "turbo"
+      : resolvedSandbox === "accept-edits" || resolvedSandbox === "acceptEdits" || resolvedSandbox === "accept-edits+sandbox"
+        ? "accept-edits"
+        : "auto";
 
   const summary = {
     sessionId: sid,
@@ -395,7 +437,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     effort: meta.effort || live?.effort || null,
     sandbox: resolvedSandbox,
     readOnly: isReadOnly,
-    permissionMode: meta.permissionMode || live?.permissionMode || (isReadOnly ? "read-only" : "auto"),
+    permissionMode: meta.permissionMode || live?.permissionMode || inferredPermissionMode,
     taskMode: meta.taskMode || live?.taskMode || "build",
     customProviderId: meta.customProviderId || live?.customProviderId || "",
     forkedFromId: meta.forkedFromId || null,
@@ -425,10 +467,30 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
 
   if (!includeDetail) return summary;
 
+  let liveStream = null;
+  if (
+    (status === "running" || status === "starting") &&
+    live?.stream &&
+    typeof live.stream === "object" &&
+    lastTurn?.status === "running" &&
+    (!live.turnId || live.turnId === lastTurn.turnId)
+  ) {
+    const rawText = String(live.stream.text || "");
+    const lastMsg = String(lastTurn.latestMessage || "").trim();
+    const text = rawText && lastMsg && rawText.trim() === lastMsg ? "" : rawText;
+    const thinking = String(live.stream.thinking || "");
+    const thinkingTokens = Number(live.stream.thinkingTokens || 0);
+    const activeTool = String(live.stream.activeTool || "");
+    if (text || thinking || thinkingTokens > 0 || activeTool) {
+      liveStream = { text, thinking, thinkingTokens, activeTool, updatedAtMs: live.stream.updatedAtMs || live.updatedAtMs || now };
+    }
+  }
+
   return {
     ...summary,
     deniedActions,
     turns: timeline.turns,
+    liveStream,
   };
 }
 
@@ -597,6 +659,7 @@ export async function buildSingleDetail(inputId) {
     session.currentStep?.label || "",
     session.currentStep?.lastActionLabel || "",
     session.currentStep?.startedAtMs || "",
+    session.liveStream ? `${(session.liveStream.text || "").length}:${(session.liveStream.thinking || "").length}:${session.liveStream.thinkingTokens || 0}:${session.liveStream.activeTool || ""}` : "",
   ].join("|");
   return { sessionId: session.sessionId, session, etag };
 }

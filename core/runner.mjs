@@ -634,7 +634,7 @@ export async function startBatch({
   }
 
   await ensureMonitorRunning();
-  launchNextBatchTasks(batchId);
+  await launchNextBatchTasks(batchId);
 
   const fresh = readJsonSafe(bp, batch);
   const waitCommand = buildWaitCommand({ batchId });
@@ -649,8 +649,8 @@ export async function startBatch({
  * Atomically claim queued tasks up to `maxParallel` and spawn detached workers.
  * Safe to invoke from both runner.mjs and detached worker-exec.mjs on completion.
  */
-export function launchNextBatchTasks(batchId) {
-  if (isUpdateLocked()) return;
+export async function launchNextBatchTasks(batchId) {
+  if (isUpdateLocked()) return [];
   const bp = batchPath(batchId);
   const toLaunch = [];
 
@@ -658,13 +658,17 @@ export function launchNextBatchTasks(batchId) {
     const b = readJsonSafe(bp, null);
     if (!b || !Array.isArray(b.tasks)) return;
 
-    // Reconcile any crashed worker whose PID is no longer alive
+    const nowMs = Date.now();
+    // Reconcile crashed workers or tasks stuck in `starting` without a sessionId
     for (const t of b.tasks) {
       if ((t.state === "running" || t.state === "starting") && t.sessionId) {
         const live = readLiveState(t.sessionId);
         if (live && live.status !== "running" && live.status !== "starting") {
           t.state = live.status === "completed" ? "done" : live.status;
         }
+      } else if (t.state === "starting" && !t.sessionId && t.startedAtMs && nowMs - t.startedAtMs > 60_000) {
+        t.state = "failed";
+        t.error = t.error || "批次任务启动超时（未成功分配子会话）";
       }
     }
 
@@ -673,35 +677,38 @@ export function launchNextBatchTasks(batchId) {
       if (active >= b.maxParallel) break;
       if (t.state !== "queued") continue;
       t.state = "starting";
-      t.startedAtMs = Date.now();
+      t.startedAtMs = nowMs;
       active += 1;
       toLaunch.push({ batch: b, task: { ...t } });
     }
     atomicWriteJson(bp, b);
   });
 
-  for (const { batch: b, task: t } of toLaunch) {
-    void startWorkerSession({
-      provider: t.provider,
-      prompt: t.prompt,
-      cwd: t.cwd,
-      project: b.project,
-      readOnly: t.readOnly,
-      sandbox: t.sandbox,
-      permissionMode: t.permissionMode,
-      taskMode: t.taskMode,
-      customProviderId: t.customProviderId,
-      model: t.model,
-      effort: t.effort,
-      masterCaller: b.masterCaller,
-      masterSessionId: b.masterSessionId,
-      masterTitle: b.masterTitle ? `${b.masterTitle} [${t.label}]` : t.label,
-      masterCwd: b.masterCwd,
-      batchId: b.id,
-      taskIndex: t.index,
-      reservedNumber: t.reservedNumber,
-      waitForCompletion: false,
-    }).then((res) => {
+  if (!toLaunch.length) return [];
+
+  return Promise.allSettled(
+    toLaunch.map(async ({ batch: b, task: t }) => {
+      const res = await startWorkerSession({
+        provider: t.provider,
+        prompt: t.prompt,
+        cwd: t.cwd,
+        project: b.project,
+        readOnly: t.readOnly,
+        sandbox: t.sandbox,
+        permissionMode: t.permissionMode,
+        taskMode: t.taskMode,
+        customProviderId: t.customProviderId,
+        model: t.model,
+        effort: t.effort,
+        masterCaller: b.masterCaller,
+        masterSessionId: b.masterSessionId,
+        masterTitle: b.masterTitle ? `${b.masterTitle} [${t.label}]` : t.label,
+        masterCwd: b.masterCwd,
+        batchId: b.id,
+        taskIndex: t.index,
+        reservedNumber: t.reservedNumber,
+        waitForCompletion: false,
+      });
       if (!res.ok) {
         withDirLock(bp, () => {
           const cur = readJsonSafe(bp, null);
@@ -711,10 +718,11 @@ export function launchNextBatchTasks(batchId) {
             atomicWriteJson(bp, cur);
           }
         });
-        launchNextBatchTasks(batchId);
+        await launchNextBatchTasks(batchId);
       }
-    });
-  }
+      return res;
+    })
+  );
 }
 
 export function interruptSession(sessionId) {

@@ -1,5 +1,5 @@
 (() => {
-  const FAST_POLL_MS = 1200;
+  const FAST_POLL_MS = 1000;
   const IDLE_POLL_MS = 2500;
   const HIDDEN_POLL_MS = 15000;
   const BG_LIST_SYNC_MS = 5000;
@@ -110,6 +110,9 @@
     menuOpen: false,
     userBackedOut: false,
     sidecarFallbackChecked: false,
+    followChainLatest: true,
+    initialSelectionResolved: false,
+    lastFilterKey: "",
     canvas: "detail", // "detail" | "new" | "settings"
     settings: DEFAULT_SETTINGS,
     catalog: DEFAULT_CATALOG,
@@ -136,6 +139,8 @@
     tickTimer: null,
     listInFlight: false,
     detailInFlight: false,
+    detailInFlightId: null,
+    detailReqSeq: 0,
     composerSending: false,
     integrationChanging: false,
   };
@@ -229,7 +234,7 @@
     if (cs.kind === "thinking") {
       const start = cs.startedAtMs || Date.now();
       const elapsed = `<span class="live-elapsed" data-start="${start}">${formatDuration(Date.now() - start)}</span>`;
-      return `${dot}<span class="live-status-main">思考中</span><span class="live-status-sep">·</span><span class="live-status-time">${elapsed}</span>`;
+      return `${dot}<span class="live-status-main">${esc(cs.label || "思考中")}</span><span class="live-status-sep">·</span><span class="live-status-time">${elapsed}</span>`;
     }
     const label = cs.kind === "commandExecution"
       ? formatCommandActionLabel({ label: cs.label, detail: cs.detail }, true)
@@ -449,9 +454,84 @@
     return chronological(a, b);
   };
 
-  function chainSiblings(session) {
+  function chainSiblings(session, sessions = state.snapshot?.sessions || []) {
     if (!isBridgeSession(session) || !session.masterSessionId) return [];
-    return (state.snapshot?.sessions || []).filter((s) => isBridgeSession(s) && s.masterSessionId === session.masterSessionId).sort(chronologicalChain);
+    return sessions.filter((s) => isBridgeSession(s) && s.masterSessionId === session.masterSessionId).sort(chronologicalChain);
+  }
+
+  function isReadOnlySession(session) {
+    if (!session) return false;
+    return Boolean(
+      session.readOnly ||
+      session.permissionMode === "read-only" ||
+      session.sandbox === "read-only" ||
+      session.sandbox === "plan"
+    );
+  }
+
+  function formatPermissionBadge(session) {
+    if (!session || session.readonlyNative || session.source === "native" || session.legacy) return null;
+    const rawMode = String(session.permissionMode || "").trim();
+    const rawSandbox = String(session.sandbox || "").trim();
+    if (!rawMode && !rawSandbox && !session.readOnly) return null;
+
+    const effective = rawMode || (
+      isReadOnlySession(session) ? "read-only"
+        : rawSandbox === "bypassPermissions" || rawSandbox === "danger-full-access" ? "turbo"
+        : rawSandbox === "accept-edits" || rawSandbox === "acceptEdits" || rawSandbox === "accept-edits+sandbox" ? "accept-edits"
+        : rawSandbox === "workspace-write" ? "auto"
+        : ""
+    );
+    if (!effective) return null;
+
+    if (effective === "read-only") {
+      return { label: "只读权限", cls: "is-readonly", title: "只读权限：仅允许读取与检索，禁止修改文件" };
+    }
+    if (effective === "turbo") {
+      return { label: "完全放行", cls: "is-turbo", title: "Turbo 完全放行：绕过审批与沙箱限制，所有命令直接执行" };
+    }
+    if (effective === "accept-edits" || (effective === "auto" && session.provider === "antigravity")) {
+      return {
+        label: "允许编辑",
+        cls: "is-writable",
+        title: session.provider === "antigravity" && effective === "auto"
+          ? "允许编辑（Antigravity 自动模式回落）：沙箱内可编辑文件并执行白名单命令，高危命令自动拦截"
+          : "允许编辑：沙箱内可编辑文件并执行白名单命令，高危命令自动拦截",
+      };
+    }
+    return { label: "自动权限", cls: "is-writable", title: "自动权限：工作区内自动审批常规操作，危险命令仍受限" };
+  }
+
+  function isLatestInChain(session, sessions = state.snapshot?.sessions || []) {
+    if (!session || !isBridgeSession(session) || !session.masterSessionId) return false;
+    const siblings = chainSiblings(session, sessions);
+    return !siblings.length || siblings.at(-1)?.sessionId === session.sessionId;
+  }
+
+  function currentFilterKey() {
+    return `${state.scope}|${state.source}|${state.provider}|${state.statusFilter}`;
+  }
+
+  function maybeAutoFollowChain(nextSnapshot, filterChanged) {
+    if (filterChanged || state.canvas !== "detail" || state.userBackedOut || !state.selectedId || !state.followChainLatest) {
+      return false;
+    }
+    if (state.composerSending) return false;
+    const input = $("composer-input");
+    if (input && (input.value?.trim() || document.activeElement === input)) return false;
+
+    const sessions = nextSnapshot?.sessions || [];
+    const cur = sessions.find((s) => s.sessionId === state.selectedId)
+      || (state.detailSession?.sessionId === state.selectedId ? state.detailSession : null);
+    if (!cur || !isBridgeSession(cur) || !cur.masterSessionId || isActiveSession(cur)) return false;
+
+    const siblings = chainSiblings(cur, sessions);
+    const latest = siblings.at(-1);
+    if (!latest || latest.sessionId === cur.sessionId) return false;
+    if ((latest.createdAtMs || 0) <= (cur.createdAtMs || 0)) return false;
+
+    selectSession(latest.sessionId);
+    return true;
   }
 
   function sumUsage(sessions) {
@@ -559,12 +639,18 @@
 
   function selectSession(id) {
     const changed = state.selectedId !== id;
+    const target = (state.snapshot?.sessions || []).find((s) => s.sessionId === id)
+      || (state.detailSession?.sessionId === id ? state.detailSession : null);
     state.selectedId = id;
+    state.followChainLatest = target ? isLatestInChain(target) : true;
     state.canvas = "detail";
     state.menuOpen = false;
     state.autoFollow = true;
     if (changed) {
       state.detailEtag = "";
+      state.detailInFlight = false;
+      state.detailInFlightId = null;
+      state.detailReqSeq += 1;
       if (state.detailSession?.sessionId !== id) state.detailSession = null;
       showComposerMsg("");
       resetComposerConfirm();
@@ -1073,12 +1159,13 @@
     const headSig = `${prompt.length}|${promptExpanded ? 1 : 0}|${startMs}`;
     const stepsSig = [
       steps.length,
-      lastStep?.id || "",
-      lastStep?.status || "",
-      (lastStep?.detail || "").length,
-      (lastStep?.outputPreview || "").length,
+      steps.map((s) => `${s.id || ""}:${s.status || ""}:${(s.detail || "").length}:${(s.outputPreview || "").length}`).join(","),
       expandedSigForPrefix(`${keyPrefix}:`),
     ].join("|");
+    const ls = session.liveStream;
+    const streamText = ls?.text || "";
+    const streamThinking = ls?.thinking || "";
+    const streamSig = `${streamText.length}|${streamText.slice(-32)}|${streamThinking.length}`;
     const statusSig = [cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? "", cs?.startedAtMs || ""].join("|");
 
     const renderHead = () => `
@@ -1089,22 +1176,38 @@
       </div>
     `;
     const renderSteps = () => renderStepSequence(steps, keyPrefix, true, session.sessionId).join("");
+    const renderLiveStream = () => {
+      const parts = [];
+      if (streamThinking) parts.push(`<div class="live-stream-thinking">${esc(streamThinking)}</div>`);
+      if (streamText) parts.push(`<div class="live-stream-text">${esc(streamText)}<span class="live-stream-cursor" aria-hidden="true"></span></div>`);
+      return parts.join("");
+    };
     const renderStatus = () => renderLiveStatusRow(cs);
+    const statusLabelText = !cs ? "等待响应…"
+      : cs.kind === "thinking" ? (cs.label || "思考中")
+      : cs.kind === "commandExecution" ? formatCommandActionLabel({ label: cs.label, detail: cs.detail }, true)
+      : formatCompactActionLabel(cs.label || "正在执行中…", 68);
+    const statusShapeSig = `${cs?.kind || ""}|${cs?.durationMs ?? ""}|${cs?.startedAtMs || ""}`;
 
     return {
       key: `active:${activeTurnId}`,
       type: "active",
       headSig,
       stepsSig,
+      streamSig,
       statusSig,
+      statusShapeSig,
+      statusLabelText,
       renderHead,
       renderSteps,
+      renderLiveStream,
       renderStatus,
       renderFull: () => `
-        <div class="turn-group" data-block-key="active:${esc(activeTurnId)}" data-head-sig="${esc(headSig)}" data-steps-sig="${esc(stepsSig)}" data-status-sig="${esc(statusSig)}">
+        <div class="turn-group" data-block-key="active:${esc(activeTurnId)}" data-head-sig="${esc(headSig)}" data-steps-sig="${esc(stepsSig)}" data-stream-sig="${esc(streamSig)}" data-status-sig="${esc(statusSig)}" data-status-shape="${esc(statusShapeSig)}">
           <div class="turn-active-head">${renderHead()}</div>
           <div class="turn-flow">
             <div class="turn-active-steps">${renderSteps()}</div>
+            <div class="turn-live-stream${streamText || streamThinking ? "" : " hidden"}">${renderLiveStream()}</div>
             <div class="live-status-row">${renderStatus()}</div>
           </div>
         </div>
@@ -1154,10 +1257,28 @@
           node.dataset.stepsSig = d.stepsSig;
           mutated = true;
         }
+        if (node.dataset.streamSig !== d.streamSig) {
+          const el = node.querySelector(".turn-live-stream");
+          if (el) {
+            const html = d.renderLiveStream();
+            el.innerHTML = html;
+            el.classList.toggle("hidden", !html);
+          }
+          node.dataset.streamSig = d.streamSig;
+          mutated = true;
+        }
         if (node.dataset.statusSig !== d.statusSig) {
           const el = node.querySelector(".live-status-row");
-          if (el) el.innerHTML = d.renderStatus();
+          if (el) {
+            const mainEl = node.dataset.statusShape === d.statusShapeSig ? el.querySelector(".live-status-main") : null;
+            if (mainEl) {
+              mainEl.textContent = d.statusLabelText;
+            } else {
+              el.innerHTML = d.renderStatus();
+            }
+          }
           node.dataset.statusSig = d.statusSig;
+          node.dataset.statusShape = d.statusShapeSig;
           mutated = true;
         }
       } else if (node.dataset.sig !== d.sig) {
@@ -1284,7 +1405,8 @@
   function renderDetailUsage(session) {
     const bar = $("detail-usage-bar");
     const usage = session.usage;
-    const visible = usage && typeof usage.total === "number" && Number.isFinite(usage.total) && usage.total >= 0;
+    const alertVisible = session.status === "waiting_input" && Boolean(session.questionInfo);
+    const visible = !alertVisible && usage && typeof usage.total === "number" && Number.isFinite(usage.total) && usage.total >= 0;
     bar.classList.toggle("hidden", !visible);
     if (!visible) {
       bar.innerHTML = "";
@@ -1349,15 +1471,19 @@
     const metaParts = [session.readonlyNative ? `原生 ${session.providerLabel} · 只读历史` : `${session.masterCallerLabel} → ${session.providerLabel}`];
     if (session.project && session.project !== "无") metaParts.push(session.project);
     if (session.model) metaParts.push(session.effort ? `${session.model} · ${session.effort}` : session.model);
-    if (session.sandbox) metaParts.push(session.sandbox);
+    const permBadge = formatPermissionBadge(session);
+    const metaTitleParts = permBadge ? [...metaParts, permBadge.label] : metaParts;
 
     const metaEl = $("detail-meta");
-    const metaSig = `${session.sessionId}|${isRunning ? 1 : 0}|${state.logDrawerOpen ? 1 : 0}|${state.metaMoreOpen ? 1 : 0}|${metaParts.join("|")}|${session.takeoverCommand || ""}`;
+    const metaSig = `${session.sessionId}|${isRunning ? 1 : 0}|${state.logDrawerOpen ? 1 : 0}|${state.metaMoreOpen ? 1 : 0}|${metaParts.join("|")}|${permBadge?.label || ""}|${permBadge?.cls || ""}|${session.takeoverCommand || ""}`;
     if (metaEl.dataset.sig !== metaSig) {
       metaEl.dataset.sig = metaSig;
       const metaChips = metaParts.map((part, i) => `<span class="${i === 0 ? "meta-route-chip" : "meta-info-chip"}">${esc(part)}</span>`).join("");
+      const permChipHtml = permBadge
+        ? `<span class="meta-perm-chip ${permBadge.cls}" title="${esc(permBadge.title)}">${esc(permBadge.label)}</span>`
+        : "";
       metaEl.innerHTML = `
-        <span class="meta-left" title="${esc(metaParts.join(" · "))}">${metaChips}<button type="button" class="meta-id-chip mono" data-action="copy" data-text="${esc(session.sessionId)}" title="复制完整 session_id">${esc(session.sessionId.slice(0, 8))}</button></span>
+        <span class="meta-left" title="${esc(metaTitleParts.join(" · "))}">${metaChips}${permChipHtml}<button type="button" class="meta-id-chip mono" data-action="copy" data-text="${esc(session.sessionId)}" title="复制完整 session_id">${esc(session.sessionId.slice(0, 8))}</button></span>
         <span class="meta-actions">
           ${isDesktop && session.nativeSessionId ? `<button type="button" class="copy-btn" data-action="desktop-terminal" data-id="${esc(session.sessionId)}">终端接管</button>` : ""}
           ${!session.readonlyNative ? `<button type="button" class="copy-btn ${state.logDrawerOpen ? "active" : ""}" data-action="toggle-logs" title="查看原始执行日志">日志</button>` : ""}
@@ -1377,28 +1503,53 @@
     renderDetailChain(session);
     renderDetailUsage(session);
 
+    const isRo = isReadOnlySession(session);
     const alertEl = $("detail-alert");
     if (session.status === "waiting_input" && session.questionInfo) {
       const q = session.questionInfo;
       const isNormal = q.riskLevel === "normal";
-      const alertSig = `${session.sessionId}|${q.riskLevel}|${q.question}|${q.impact || ""}|${(q.options || []).join(",")}`;
+      const deniedCount = Number(session.deniedCount || 0);
+      const needsPermUpgrade = isRo && deniedCount > 0;
+      const alertSig = `${session.sessionId}|${session.totalTurns || 0}|${session.permissionMode || ""}|${deniedCount}|${q.riskLevel}|${q.question}|${q.impact || ""}|${(q.options || []).join(",")}`;
       if (alertEl.dataset.sig !== alertSig) {
         alertEl.dataset.sig = alertSig;
         alertEl.className = `detail-alert ${isNormal ? "is-normal" : ""}`;
-        const quickOpts = Array.isArray(q.options) && q.options.length
-          ? q.options
-          : ["批准并继续执行", "取消此操作，改用更安全方案"];
+        const quickButtons = [];
+        const upgradeBtn = {
+          label: "切换为自动权限并继续",
+          reply: "已批准，切换为自动权限并继续执行",
+          permissionMode: "auto",
+          primary: true,
+          title: "将此会话持久切换为自动权限并继续执行（删除类等高危命令仍会被拦截）",
+        };
+        if (Array.isArray(q.options) && q.options.length) {
+          if (needsPermUpgrade) quickButtons.push(upgradeBtn);
+          for (let i = 0; i < q.options.length; i++) {
+            quickButtons.push({ label: q.options[i], reply: q.options[i], primary: !needsPermUpgrade && i === 0 });
+          }
+        } else if (needsPermUpgrade) {
+          quickButtons.push(
+            upgradeBtn,
+            { label: "保持只读，改用安全方案", reply: "保持只读权限，改用不修改文件的安全方案继续", primary: false },
+            { label: "取消此操作", reply: "取消此操作", primary: false }
+          );
+        } else {
+          quickButtons.push(
+            { label: "批准并继续执行", reply: "批准并继续执行", primary: true },
+            { label: "取消此操作，改用更安全方案", reply: "取消此操作，改用更安全方案", primary: false }
+          );
+        }
         const quickHtml = !session.legacy
-          ? `<div class="alert-quick-row">${quickOpts
+          ? `<div class="alert-quick-row">${quickButtons
               .map(
-                (opt, i) =>
-                  `<button type="button" class="quick-reply-btn ${i === 0 ? "primary" : ""}" data-action="quick-reply" data-reply="${esc(opt)}">${esc(opt)}</button>`
+                (btn) =>
+                  `<button type="button" class="quick-reply-btn ${btn.primary ? "primary" : ""}" data-action="quick-reply" data-reply="${esc(btn.reply)}"${btn.permissionMode ? ` data-permission-mode="${esc(btn.permissionMode)}"` : ""}${btn.title ? ` title="${esc(btn.title)}"` : ""}${state.composerSending ? " disabled" : ""}>${esc(btn.label)}</button>`
               )
-              .join("")}</div>`
+              .join("")}</div>${needsPermUpgrade ? '<div class="alert-note">切换后本会话将持久保持自动权限，删除类等高危命令仍会被拦截</div>' : ""}`
           : "";
         alertEl.innerHTML = `
-          <div class="alert-title">${isNormal ? "待主会话确认（normal）" : "⚠ 待用户确认（高风险）"}</div>
-          <div>${esc(q.question || "")}</div>
+          <div class="alert-title">${isNormal ? "待主会话确认（普通风险）" : "⚠ 待用户确认（高风险）"}</div>
+          <div class="alert-question" title="${esc(q.question || "")}">${esc(q.question || "")}</div>
           ${q.impact ? `<div class="alert-impact">影响：${esc(q.impact)}</div>` : ""}
           ${quickHtml}
         `;
@@ -1413,18 +1564,19 @@
     const canReply = !isRunning && !session.legacy && !session.readonlyNative;
     composerEl.classList.toggle("hidden", !canReply);
     if (canReply) {
-      const isRo = Boolean(session.readOnly || session.sandbox === "read-only" || session.sandbox === "plan");
-      const modeLabel = isRo
-        ? `只读模式 (${session.sandbox || "read-only"})`
-        : `可写模式 (${session.sandbox || "workspace-write"})`;
+      const modeBadge = permBadge || {
+        label: isRo ? "只读权限" : "可写权限",
+        cls: isRo ? "is-readonly" : "is-writable",
+        title: isRo ? "只读权限：仅允许读取与检索，禁止修改文件" : "可写权限：允许在工作区内执行操作",
+      };
       const modelLabel = session.model ? (session.effort ? `${session.model} ${session.effort}` : session.model) : "";
-      const hintSig = `${session.sessionId}|${isRo ? 1 : 0}|${modeLabel}|${modelLabel}`;
+      const hintSig = `${session.sessionId}|${modeBadge.cls}|${modeBadge.label}|${modelLabel}`;
       const hintEl = $("composer-hint");
       if (hintEl.dataset.sig !== hintSig) {
         hintEl.dataset.sig = hintSig;
         hintEl.innerHTML = `
           <span class="composer-hint-left">
-            <span class="mode-badge ${isRo ? "is-readonly" : "is-writable"}">${esc(modeLabel)}</span>
+            <span class="mode-badge ${modeBadge.cls}" title="${esc(modeBadge.title)}">${esc(modeBadge.label)}</span>
             ${modelLabel ? `<span>继承 ${esc(modelLabel)}</span>` : ""}
           </span>
           <span>直连子会话 · 不会同步至主会话上下文</span>
@@ -1432,10 +1584,10 @@
       }
       $("composer-input").placeholder =
         session.status === "waiting_input"
-          ? "输入确认决定或补充说明，发送后立即续接此会话…"
+          ? "输入自定义回复或补充说明，发送后立即续接此会话…"
           : isRo
             ? "向此只读会话发送追问（不会修改文件）…"
-            : "向此可写会话发送追问（二次确认后执行）…";
+            : "向此会话发送追问（二次确认后执行）…";
     }
 
     renderBatchCard(session);
@@ -1538,6 +1690,7 @@
       const first = group && (group.sessions.filter(isActiveSession).sort(compareSessions)[0] || group.latest);
       if (first) {
         state.selectedId = first.sessionId;
+        state.followChainLatest = isLatestInChain(first);
         pollDetail(true);
       }
     }
@@ -1676,7 +1829,7 @@
       return;
     }
     const auth = state.cliAuth?.[choice.provider];
-    const mode = $("new-task-mode").value === "plan" ? "Plan" : "Build";
+    const tierLabel = $("new-task-mode").value === "plan" ? "烧脑模式" : "劳工模式";
     const model = currentNewModel() || "跟随默认";
     const effort = $("new-effort").value;
     const permMap = { auto: "自动 Auto", "read-only": "只读", "accept-edits": "允许编辑", turbo: "Turbo" };
@@ -1689,7 +1842,7 @@
     const ok = auth.status === "ok";
     const cls = ok ? "is-ok" : "is-warn";
     bar.className = `new-auth-hint ${ok ? "" : "is-warn-bar"}`;
-    bar.innerHTML = `<div class="hint-left"><span class="hint-badge ${cls}">● ${esc(auth.summary)}</span><span>${ok ? `当前将使用 ${mode} 预设：${esc(model)}${effort ? ` · ${esc(effort)}` : ""} · ${esc(perm)}` : esc(auth.detail || "")}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.provider)}">${ok ? "调整默认预设 →" : "前往设置授权 →"}</button>`;
+    bar.innerHTML = `<div class="hint-left"><span class="hint-badge ${cls}">● ${esc(auth.summary)}</span><span>${ok ? `当前模型档位（${tierLabel}）：${esc(model)}${effort ? ` · ${esc(effort)}` : ""} · 权限：${esc(perm)}` : esc(auth.detail || "")}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.provider)}">${ok ? "调整默认预设 →" : "前往设置授权 →"}</button>`;
   }
   async function loadCliAuth({ force = false, provider = "" } = {}) {
     try {
@@ -1922,9 +2075,11 @@
     const model = norm.model;
     const effort = norm.effort;
     const known = !model || modelList(key, provider).some((m) => m.id === model);
-    const badge = mode === "plan" ? '<span class="preset-pill is-plan">Plan</span>' : '<span class="preset-pill is-build">Build</span>';
+    const isDeep = mode === "plan";
+    const title = isDeep ? "烧脑模式" : "劳工模式";
+    const hint = isDeep ? "深度思考 / 方案审查 / 复杂攻坚" : "日常干活 / 编码构建 / 高效执行";
     return `<div class="model-preset preset-box" data-mode="${mode}">
-      <div class="preset-head"><span class="preset-title">${mode === "plan" ? "方案默认" : "构建默认"}</span><span class="preset-head-right">${badge}<button type="button" class="icon-mini-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : 'title="刷新模型列表"'}>↻</button></span></div>
+      <div class="preset-head"><div class="preset-head-left"><span class="tier-dot ${isDeep ? "is-deep" : "is-standard"}"></span><span class="preset-title">${title}</span><span class="preset-hint">${hint}</span></div><span class="preset-head-right"><button type="button" class="icon-mini-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : 'title="刷新模型列表"'}>↻</button></span></div>
       <label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, model)}</select>
       <input class="mono ${known ? "hidden" : ""}" data-model-custom value="${esc(known ? "" : model)}" placeholder="自定义模型名" maxlength="160" /></label>
       <label class="zone-field"><span class="field-lbl">思考强度</span><select data-effort-select>${effortsFor(key, provider, model, effort).map((ef) => `<option value="${esc(ef)}" ${effort === ef ? "selected" : ""}>${esc(formatEffortLabel(ef))}</option>`).join("")}</select></label>
@@ -2007,7 +2162,7 @@
       </div>
       <div class="scard">
         <div class="scard-head">
-          <div><div class="scard-title">默认模型与思考强度</div><div class="scard-sub">保存后可点击刷新从接口拉取模型列表</div></div>
+          <div><div class="scard-title">模型与思考强度预设</div><div class="scard-sub">「烧脑模式」与「劳工模式」仅为两组快捷模型预设，不限制执行权限（均可构建或出方案）；保存后可刷新接口模型</div></div>
           <button type="button" class="copy-btn nowrap-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : ""}>↻ 刷新模型列表</button>
         </div>
         <div class="preset-grid">${presetFields(key, provider, cfg, "plan")}${presetFields(key, provider, cfg, "build")}</div>
@@ -2087,8 +2242,8 @@
         <div class="scard">
           <div class="scard-head">
             <div>
-              <div class="scard-title">默认模型与思考强度</div>
-              <div class="scard-sub">方案审查自动使用 Plan 预设，代码构建自动使用 Build 预设（24h 内存缓存）</div>
+              <div class="scard-title">模型与思考强度预设</div>
+              <div class="scard-sub">「烧脑模式」与「劳工模式」仅为两组独立的模型与思考强度预设，无权限本质区别（均可直接构建或做方案）；读写权限由下方「权限模式」独立控制（24h 缓存）</div>
             </div>
             <button type="button" class="copy-btn nowrap-btn" data-action="refresh-zone-models">↻ 刷新模型列表</button>
           </div>
@@ -2122,12 +2277,37 @@
   }
 
   function renderUpdaterBadges() {
-    const hasUpdate = Boolean(state.updater?.hasUpdate);
+    const u = state.updater;
+    const hasUpdate = Boolean(u?.hasUpdate);
+    const curVer = u?.currentVersion || "1.0.0";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
-    $("snav-update-badge")?.classList.toggle("hidden", !hasUpdate);
-    if ($("snav-update-badge") && hasUpdate && state.updater?.latestVersion) {
-      $("snav-update-badge").textContent = `v${state.updater.latestVersion}`;
+    const navBadge = $("snav-update-badge");
+    if (navBadge) {
+      if (hasUpdate && u?.latestVersion) {
+        navBadge.className = "snav-badge is-update";
+        navBadge.textContent = `v${u.latestVersion}`;
+      } else {
+        navBadge.className = "snav-meta";
+        navBadge.textContent = `v${curVer}`;
+      }
     }
+    const sideLabel = $("sidebar-version-label");
+    if (sideLabel) sideLabel.textContent = `Clef v${curVer}`;
+    $("sidebar-update-dot")?.classList.toggle("hidden", !hasUpdate);
+    $("btn-sidebar-update")?.classList.toggle("has-update", hasUpdate);
+    const sideTag = $("sidebar-update-tag");
+    if (sideTag) {
+      sideTag.classList.toggle("is-new", hasUpdate);
+      sideTag.textContent = hasUpdate && u?.latestVersion ? `可更新 v${u.latestVersion}` : "检查更新";
+    }
+  }
+  function openUpdatesPanel({ check = false } = {}) {
+    state.settingsTab = "system";
+    state.canvas = "settings";
+    render();
+    applySettingsTab("system");
+    const task = loadBridgeInfo({ refreshProviders: !state.settingsLoaded });
+    if (check) void task.then(() => triggerCheckUpdate());
   }
   function renderUpdaterCard() {
     const slot = $("settings-updater-card");
@@ -2375,7 +2555,7 @@
       p.set("source", state.source);
       p.set("status", state.statusFilter);
       if (!force && state.listEtag) p.set("etag", state.listEtag);
-      const res = await fetch(`/api/sessions?${p.toString()}`);
+      const res = await fetch(`/api/sessions?${p.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       state.lastListPollAtMs = Date.now();
@@ -2398,9 +2578,21 @@
           return pollList(true);
         }
         state.sidecarFallbackChecked = true;
+        const filterKey = currentFilterKey();
+        const filterChanged = Boolean(state.lastFilterKey && state.lastFilterKey !== filterKey);
         state.listEtag = data.etag || "";
         state.snapshot = data;
-        render();
+        state.lastFilterKey = filterKey;
+        if (!state.initialSelectionResolved || filterChanged) {
+          state.initialSelectionResolved = true;
+          if (state.selectedId) {
+            const cur = (data.sessions || []).find((s) => s.sessionId === state.selectedId);
+            if (cur) state.followChainLatest = isLatestInChain(cur, data.sessions || []);
+          }
+        }
+        if (!maybeAutoFollowChain(data, filterChanged)) {
+          render();
+        }
       }
     } catch {
     } finally {
@@ -2410,24 +2602,25 @@
 
   async function pollDetail(force = false) {
     const id = state.selectedId;
-    if (!id || state.detailInFlight) return;
+    if (!id || (state.detailInFlight && state.detailInFlightId === id)) return;
+    const reqSeq = ++state.detailReqSeq;
     state.detailInFlight = true;
+    state.detailInFlightId = id;
     try {
       const p = new URLSearchParams({ id });
       if (!force && state.detailEtag && state.detailSession?.sessionId === id) p.set("etag", state.detailEtag);
-      const res = await fetch(`/api/session?${p.toString()}`);
+      const res = await fetch(`/api/session?${p.toString()}`, { cache: "no-store" });
+      if (state.selectedId !== id || state.detailReqSeq !== reqSeq) return;
       if (res.status === 404) {
-        if (state.selectedId === id) {
-          state.selectedId = null;
-          state.detailSession = null;
-          state.detailEtag = "";
-          render();
-        }
+        state.selectedId = null;
+        state.detailSession = null;
+        state.detailEtag = "";
+        render();
         return;
       }
       if (!res.ok) return;
       const data = await res.json();
-      if (state.selectedId !== id) return;
+      if (state.selectedId !== id || state.detailReqSeq !== reqSeq) return;
       if (!data.unchanged && data.session) {
         state.detailEtag = data.etag || "";
         state.detailSession = data.session;
@@ -2435,7 +2628,10 @@
       }
     } catch {
     } finally {
-      state.detailInFlight = false;
+      if (state.detailReqSeq === reqSeq) {
+        state.detailInFlight = false;
+        state.detailInFlightId = null;
+      }
     }
   }
 
@@ -2457,7 +2653,8 @@
 
   function scheduleNext() {
     clearTimeout(state.timer);
-    const busy = Boolean(state.snapshot?.runningCount > 0 || state.detailSession?.status === "running");
+    const detStatus = state.detailSession?.status;
+    const busy = Boolean(state.snapshot?.runningCount > 0 || detStatus === "running" || detStatus === "starting");
     const delay = document.hidden ? HIDDEN_POLL_MS : busy ? FAST_POLL_MS : IDLE_POLL_MS;
     state.timer = setTimeout(() => poll(false), delay);
   }
@@ -2704,6 +2901,61 @@
     resetComposerConfirm();
   });
 
+  async function sendReply(prompt, { permissionMode, sourceBtn = null, clearInput = false } = {}) {
+    const text = String(prompt || "").trim();
+    if (!text || state.composerSending || !state.selectedId) return;
+    const sel = getSelectedSession();
+    if (sel?.readonlyNative || sel?.legacy) return;
+
+    const sendBtn = $("btn-composer-send");
+    const quickBtns = $("detail-alert")?.querySelectorAll(".quick-reply-btn") || [];
+    const origSourceText = sourceBtn ? sourceBtn.textContent : "";
+
+    resetComposerConfirm();
+    state.composerSending = true;
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.textContent = "发送中…";
+    }
+    for (const btn of quickBtns) btn.disabled = true;
+    if (sourceBtn) {
+      sourceBtn.disabled = true;
+      sourceBtn.textContent = "执行中…";
+    }
+    showComposerMsg("");
+
+    try {
+      const payload = { id: state.selectedId, prompt: text };
+      if (typeof permissionMode === "string" && permissionMode) payload.permissionMode = permissionMode;
+      const res = await apiPost("/api/reply", payload);
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showComposerMsg(data.error || "续接发送失败", "is-error");
+      } else {
+        if (clearInput && $("composer-input")) $("composer-input").value = "";
+        showComposerMsg("已发送，子会话正在继续执行…", "is-ok");
+        setTimeout(() => showComposerMsg(""), 3000);
+        state.detailEtag = "";
+        state.listEtag = "";
+        state.autoFollow = true;
+        poll(true);
+      }
+    } catch (err) {
+      showComposerMsg(String(err.message || "网络异常"), "is-error");
+    } finally {
+      state.composerSending = false;
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = "发送续接";
+      }
+      for (const btn of $("detail-alert")?.querySelectorAll(".quick-reply-btn") || []) btn.disabled = false;
+      if (sourceBtn) {
+        sourceBtn.disabled = false;
+        sourceBtn.textContent = origSourceText;
+      }
+    }
+  }
+
   $("composer-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (state.composerSending || !state.selectedId) return;
@@ -2712,9 +2964,9 @@
     if (!prompt) return;
 
     const sel = getSelectedSession();
-    if (sel?.readonlyNative) return;
-    const isRo = Boolean(sel?.readOnly || sel?.sandbox === "read-only" || sel?.sandbox === "plan");
-    const needsConfirm = !isRo || sel?.status === "waiting_input";
+    if (sel?.readonlyNative || sel?.legacy) return;
+    const isRo = isReadOnlySession(sel);
+    const needsConfirm = !isRo && sel?.status !== "waiting_input";
     const sendBtn = $("btn-composer-send");
 
     if (needsConfirm && !sendBtn.classList.contains("confirming")) {
@@ -2729,33 +2981,7 @@
       return;
     }
 
-    resetComposerConfirm();
-    state.composerSending = true;
-    sendBtn.disabled = true;
-    sendBtn.textContent = "发送中…";
-    showComposerMsg("");
-
-    try {
-      const res = await apiPost("/api/reply", { id: state.selectedId, prompt });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showComposerMsg(data.error || "续接发送失败", "is-error");
-      } else {
-        input.value = "";
-        showComposerMsg("已发送，子会话正在继续执行…", "is-ok");
-        setTimeout(() => showComposerMsg(""), 3000);
-        state.detailEtag = "";
-        state.listEtag = "";
-        state.autoFollow = true;
-        poll(true);
-      }
-    } catch (err) {
-      showComposerMsg(String(err.message || "网络异常"), "is-error");
-    } finally {
-      state.composerSending = false;
-      sendBtn.disabled = false;
-      sendBtn.textContent = "发送续接";
-    }
+    await sendReply(prompt, { clearInput: true });
   });
 
   $("detail-scroll").addEventListener("scroll", () => {
@@ -2892,6 +3118,8 @@
     if (checkUpdateBtn) { void triggerCheckUpdate(); return; }
     const applyUpdateBtn = e.target.closest('[data-action="apply-update"]');
     if (applyUpdateBtn) { void triggerApplyUpdate(); return; }
+    const openUpdatesBtn = e.target.closest('[data-action="open-updates"]');
+    if (openUpdatesBtn) { openUpdatesPanel({ check: false }); return; }
 
     const recentCwdBtn = e.target.closest('[data-action="pick-recent-cwd"]');
     if (recentCwdBtn?.dataset.cwd) {
@@ -3044,11 +3272,10 @@
 
     const qr = e.target.closest('[data-action="quick-reply"]');
     if (qr?.dataset.reply) {
-      const input = $("composer-input");
-      if (input) {
-        input.value = qr.dataset.reply;
-        input.focus();
-      }
+      void sendReply(qr.dataset.reply, {
+        permissionMode: qr.dataset.permissionMode || undefined,
+        sourceBtn: qr,
+      });
       return;
     }
 
@@ -3213,12 +3440,7 @@
   window.__agentBridgeSelect = (id) => { if (typeof id === "string" && id) selectSession(id); };
   window.__agentBridgeNewSession = showNewSession;
   window.__clefToggleSidebar = toggleSidebar;
-  window.__clefOpenUpdates = () => {
-    state.settingsTab = "system";
-    state.canvas = "settings";
-    render();
-    void loadBridgeInfo({ refreshProviders: !state.settingsLoaded }).then(() => triggerCheckUpdate());
-  };
+  window.__clefOpenUpdates = () => openUpdatesPanel({ check: true });
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "b" || e.key === "B" || e.key === "\\")) {
       const tag = e.target?.tagName;
@@ -3325,7 +3547,8 @@
     if (!state.selectedId && isWideScreen()) render();
   });
 
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(false); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(true); });
+  window.addEventListener("focus", () => { if (!document.hidden) poll(true); });
   state.tickTimer = setInterval(updateTimers, 1000);
   poll(true);
   void loadUpdaterStatus();

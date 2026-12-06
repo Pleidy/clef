@@ -97,14 +97,93 @@ const ctx = {
 let lastStep = { kind: "thinking", label: "思考中", startedAtMs, lastActionLabel: "" };
 let lastRealActionLabel = "";
 let lastRealActivityMs = startedAtMs;
+let thinkingStartedAtMs = startedAtMs;
 let turnCommands = 0;
 let turnFilesChanged = 0;
 const countedActionIds = new Set();
 
+const STREAM_FLUSH_MS = 250;
+const STREAM_TEXT_CAP = 20000;
+const STREAM_THINKING_CAP = 3000;
+const streamState = { text: "", thinking: "", thinkingTokens: 0, activeTool: "", updatedAtMs: 0 };
+let streamTimer = null;
+let lastStreamWriteMs = 0;
+let finalized = false;
+
+function clearStreamTimer() {
+  if (streamTimer !== null) {
+    if (typeof clearTimeout === "function") clearTimeout(streamTimer);
+    streamTimer = null;
+  }
+}
+
+function resetStreamState() {
+  streamState.text = "";
+  streamState.thinking = "";
+  streamState.thinkingTokens = 0;
+  streamState.activeTool = "";
+  streamState.updatedAtMs = 0;
+}
+
+function buildLiveStreamSnapshot(redactFn) {
+  const text = streamState.text ? redactFn(streamState.text) : "";
+  const thinking = streamState.thinking ? redactFn(streamState.thinking) : "";
+  const activeTool = streamState.activeTool ? redactFn(streamState.activeTool) : "";
+  const thinkingTokens = Number(streamState.thinkingTokens || 0);
+  if (!text && !thinking && !activeTool && thinkingTokens <= 0) return null;
+  return {
+    text,
+    thinking,
+    thinkingTokens,
+    activeTool,
+    updatedAtMs: streamState.updatedAtMs || Date.now(),
+  };
+}
+
+function applyStreamDelta(ev) {
+  let changed = false;
+  if (Array.isArray(ev.reset)) {
+    for (const key of ev.reset) {
+      if (key === "text" && streamState.text) { streamState.text = ""; changed = true; }
+      else if (key === "thinking" && streamState.thinking) { streamState.thinking = ""; changed = true; }
+      else if (key === "thinkingTokens" && streamState.thinkingTokens) { streamState.thinkingTokens = 0; changed = true; }
+      else if (key === "activeTool" && streamState.activeTool) { streamState.activeTool = ""; changed = true; }
+    }
+  }
+  if (typeof ev.textDelta === "string" && ev.textDelta) {
+    const next = streamState.text + ev.textDelta;
+    streamState.text = next.length > STREAM_TEXT_CAP ? next.slice(-STREAM_TEXT_CAP) : next;
+    changed = true;
+  }
+  if (typeof ev.thinkingDelta === "string" && ev.thinkingDelta) {
+    const next = streamState.thinking + ev.thinkingDelta;
+    streamState.thinking = next.length > STREAM_THINKING_CAP ? next.slice(-STREAM_THINKING_CAP) : next;
+    changed = true;
+  }
+  if (typeof ev.thinkingTokens === "number" && Number.isFinite(ev.thinkingTokens) && ev.thinkingTokens > 0) {
+    if (ev.thinkingTokens < streamState.thinkingTokens || streamState.thinkingTokens === 0) {
+      thinkingStartedAtMs = Date.now();
+    }
+    if (streamState.thinkingTokens !== ev.thinkingTokens) {
+      streamState.thinkingTokens = ev.thinkingTokens;
+      changed = true;
+    }
+  }
+  if (typeof ev.activeTool === "string" && ev.activeTool && streamState.activeTool !== ev.activeTool) {
+    streamState.activeTool = ev.activeTool;
+    changed = true;
+  }
+  if (changed) streamState.updatedAtMs = Date.now();
+  return changed;
+}
+
 const effectivePermission = resolvePermissionMode({ permissionMode, readOnly });
 const effectiveRole = role === "master" && effectivePermission !== "read-only" ? "master" : "worker";
 
+let redact = (text) => String(text);
+
 function syncLive(status, extra = {}) {
+  const isActive = status === "running" || status === "starting";
   writeLiveState(sessionId, {
     sessionId,
     provider,
@@ -127,6 +206,7 @@ function syncLive(status, extra = {}) {
     effort: effort || null,
     sandbox: extra.sandbox || sandbox || (readOnly ? "read-only" : "writable"),
     currentStep: lastStep,
+    stream: isActive ? buildLiveStreamSnapshot(redact) : null,
     deniedActions: ctx.deniedActions,
     error: ctx.errorMessage || null,
     batchId: batchId || null,
@@ -169,7 +249,7 @@ try {
   if (batchId) launchNextBatchTasks(batchId);
   process.exit(1);
 }
-const redact = (text) => secrets.reduce((out, secret) => {
+redact = (text) => secrets.reduce((out, secret) => {
   if (!secret) return out;
   for (const value of new Set([secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)])) out = out.replaceAll(value, "[REDACTED]");
   return out;
@@ -250,9 +330,32 @@ child.on("error", () => {
 const rl = createInterface({ input: child.stdout });
 let lastNativeSynced = initialNativeId || "";
 
+function flushStreamLiveNow() {
+  clearStreamTimer();
+  if (finalized) return;
+  lastStreamWriteMs = Date.now();
+  syncLive("running", { sandbox: cmdSpec.sandbox });
+}
+
+function scheduleStreamFlush() {
+  if (finalized) return;
+  const elapsed = Date.now() - lastStreamWriteMs;
+  if (elapsed >= STREAM_FLUSH_MS) {
+    flushStreamLiveNow();
+    return;
+  }
+  if (streamTimer !== null) return;
+  streamTimer = setTimeout(() => {
+    streamTimer = null;
+    if (finalized) return;
+    lastStreamWriteMs = Date.now();
+    syncLive("running", { sandbox: cmdSpec.sandbox });
+  }, Math.max(10, STREAM_FLUSH_MS - elapsed));
+  if (streamTimer && typeof streamTimer.unref === "function") streamTimer.unref();
+}
+
 rl.on("line", (line) => {
   const safeLine = redact(line);
-  process.stdout.write(safeLine + "\n");
   const trimmed = safeLine.trim();
   if (!trimmed) return;
 
@@ -260,13 +363,21 @@ rl.on("line", (line) => {
   try {
     raw = JSON.parse(trimmed);
   } catch {
+    process.stdout.write(safeLine + "\n");
     return;
   }
 
+  // Skip high-volume stream_event chunks from raw.log to prevent input_json_delta bloat & split-secret leaks.
+  if (raw.type !== "stream_event") {
+    process.stdout.write(safeLine + "\n");
+  }
+
   const events = adapter.parseStreamLine(raw, ctx);
+  let nativeChanged = false;
 
   if (ctx.nativeSessionId && ctx.nativeSessionId !== lastNativeSynced) {
     lastNativeSynced = ctx.nativeSessionId;
+    nativeChanged = true;
     upsertSessionMeta(sessionId, {
       nativeSessionId: ctx.nativeSessionId,
       model: ctx.model || cmdSpec.model || model || null,
@@ -274,7 +385,15 @@ rl.on("line", (line) => {
     updateBatchTask({ nativeSessionId: ctx.nativeSessionId });
   }
 
+  let hasDurableEvent = false;
+  let hasStreamDelta = false;
+
   for (const ev of events) {
+    if (ev.type === "stream_delta") {
+      if (applyStreamDelta(ev)) hasStreamDelta = true;
+      continue;
+    }
+    hasDurableEvent = true;
     appendEvent(sessionId, { ...ev, turnId });
     if (ev.type === "action") {
       if (ev.id && !countedActionIds.has(ev.id)) {
@@ -287,6 +406,7 @@ rl.on("line", (line) => {
       } else {
         lastRealActionLabel = ev.label;
         lastRealActivityMs = Date.now();
+        thinkingStartedAtMs = lastRealActivityMs;
         lastStep = {
           kind: ev.kind,
           label: ev.label,
@@ -299,13 +419,25 @@ rl.on("line", (line) => {
       lastStep = {
         kind: "thinking",
         label: "思考中",
-        startedAtMs: lastRealActivityMs,
+        startedAtMs: thinkingStartedAtMs,
         lastActionLabel: lastRealActionLabel,
       };
+    } else if (ev.type === "message") {
+      lastRealActivityMs = Date.now();
+      thinkingStartedAtMs = lastRealActivityMs;
     }
   }
 
-  syncLive("running", { sandbox: cmdSpec.sandbox });
+  if (hasDurableEvent || nativeChanged) {
+    flushStreamLiveNow();
+  } else if (hasStreamDelta) {
+    if (streamState.activeTool) {
+      lastStep = { kind: "toolCall", label: `正在准备 ${streamState.activeTool}…`, startedAtMs: lastRealActivityMs, lastActionLabel: lastRealActionLabel };
+    } else if (streamState.thinkingTokens > 0 && !streamState.text) {
+      lastStep = { kind: "thinking", label: `思考中 · 约 ${streamState.thinkingTokens} tokens`, startedAtMs: thinkingStartedAtMs, lastActionLabel: lastRealActionLabel };
+    }
+    scheduleStreamFlush();
+  }
 });
 
 if (cmdSpec.stdinText !== null && child.stdin) {
@@ -313,6 +445,9 @@ if (cmdSpec.stdinText !== null && child.stdin) {
 }
 
 child.on("close", (code, signal) => {
+  finalized = true;
+  clearStreamTimer();
+  resetStreamState();
   const completedAtMs = Date.now();
   const durationMs = Math.max(0, completedAtMs - startedAtMs);
   const finalMsg = (ctx.finalMessage || ctx.lastMessage || "").trim();
@@ -424,13 +559,14 @@ child.on("close", (code, signal) => {
     questionInfo,
   });
 
+  const exitCode = status === "failed" ? 1 : 0;
   if (batchId) {
-    try {
-      launchNextBatchTasks(batchId);
-    } catch (e) {
-      console.error(`[worker-exec] launchNextBatchTasks failed: ${e.message}`);
-    }
+    void Promise.resolve()
+      .then(() => launchNextBatchTasks(batchId))
+      .catch((e) => console.error(`[worker-exec] launchNextBatchTasks failed: ${e.message}`))
+      .finally(() => process.exit(exitCode));
+    return;
   }
 
-  process.exit(status === "failed" ? 1 : 0);
+  process.exit(exitCode);
 });

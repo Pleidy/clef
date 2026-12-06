@@ -20,15 +20,42 @@ import { quoteShell } from "../core/shell.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
 
+const AGY_READONLY_ALLOW = [
+  "command(git status*)",
+  "command(git diff*)",
+  "command(git log*)",
+  "command(git branch*)",
+  "command(git show*)",
+  "command(git rev-parse*)",
+  "command(git ls-files*)",
+  "command(ls*)",
+  "command(pwd)",
+  "command(cat *)",
+  "command(rg *)",
+  "command(grep *)",
+  "command(find *)",
+  "command(head *)",
+  "command(tail *)",
+  "command(wc *)",
+  "command(diff *)",
+  "command(tree*)",
+  "command(stat *)",
+  "command(file *)",
+  "command(which *)",
+  "command(du *)",
+  "command(jq *)",
+  "command(gh repo view*)",
+  "command(gh pr view*)",
+  "command(gh issue view*)",
+];
+
 const AGY_WRITABLE_ALLOW = [
   "write_file(*)",
-  "command(git status *)",
-  "command(git diff *)",
-  "command(git log *)",
-  "command(git branch *)",
-  "command(git show *)",
+  ...AGY_READONLY_ALLOW,
   "command(git add *)",
   "command(git commit *)",
+  "command(git checkout *)",
+  "command(git switch *)",
   "command(npm *)",
   "command(npx *)",
   "command(pnpm *)",
@@ -40,18 +67,10 @@ const AGY_WRITABLE_ALLOW = [
   "command(pytest *)",
   "command(make *)",
   "command(cargo *)",
-  "command(ls *)",
-  "command(cat *)",
-  "command(rg *)",
-  "command(grep *)",
-  "command(find *)",
   "command(mkdir *)",
   "command(cp *)",
   "command(mv *)",
-  "command(head *)",
-  "command(tail *)",
-  "command(wc *)",
-  "command(diff *)",
+  "command(curl *)",
 ];
 
 export function resolveAgyBin() {
@@ -205,7 +224,13 @@ export function buildCommand({
 
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   if (permission === "read-only") {
-    args.push("--mode", "plan", "--sandbox");
+    args.push(
+      "--mode",
+      "plan",
+      "--sandbox",
+      "--settings",
+      JSON.stringify({ permissions: { allow: AGY_READONLY_ALLOW } })
+    );
   } else if (permission === "turbo") {
     args.push("--dangerously-skip-permissions");
   } else {
@@ -256,8 +281,12 @@ export function parseStreamLine(raw, ctx) {
       const idx = su.step_index ?? 0;
       if (su.text_delta) {
         ctx._respBuf.set(idx, (ctx._respBuf.get(idx) || "") + su.text_delta);
+        if (su.state !== "DONE") {
+          out.push({ type: "stream_delta", textDelta: su.text_delta });
+        }
       }
       if (su.state === "DONE") {
+        out.push({ type: "stream_delta", reset: ["text", "thinking", "thinkingTokens"] });
         const full = (ctx._respBuf.get(idx) || "").trim();
         if (full) {
           ctx.lastMessage = full;

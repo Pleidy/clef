@@ -167,7 +167,18 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
           if (next) settings.env.CLAUDE_CODE_PLUGIN_DIRS = next;
           else delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
           atomicJson(files.settings, settings);
-        } else if (existsSync(files.codex)) chmodSync(files.codex, 0o600);
+        } else if (existsSync(files.codex)) {
+          if (enabled) {
+            try {
+              const raw = readFileSync(files.codex, "utf8");
+              if (/^\[mcp_servers\.clef\]\s*$/m.test(raw) && !/^\[mcp_servers\.clef\][\s\S]*?^tool_timeout_sec\s*=/m.test(raw)) {
+                const updated = raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n");
+                writeFileSync(files.codex, updated, "utf8");
+              }
+            } catch {}
+          }
+          chmodSync(files.codex, 0o600);
+        }
       }
       return { ok: true, target, enabled, ...state() };
     });

@@ -92,6 +92,16 @@
           <div class="empty-sub">通过 Clef 发起主会话，或由各端 CLI 调度子任务后，这里会实时展示完整调用链与历史。</div>
         </div>
       </div>
+
+      <footer class="sidebar-footer">
+        <button id="btn-sidebar-update" type="button" class="sidebar-update-btn" data-action="open-updates" title="查看当前版本与检查更新">
+          <span class="sidebar-ver-left">
+            <span class="sidebar-ver-dot hidden" id="sidebar-update-dot" aria-hidden="true"></span>
+            <span id="sidebar-version-label">Clef v1.0.0</span>
+          </span>
+          <span id="sidebar-update-tag" class="sidebar-update-tag">检查更新</span>
+        </button>
+      </footer>
     </aside>
 
     <!-- ==================== DETAIL PANE ==================== -->
@@ -148,7 +158,6 @@
 
         <div id="detail-meta" class="detail-meta"></div>
         <nav id="detail-chain-bar" class="detail-chain-bar hidden" aria-label="主会话调用链"></nav>
-        <div id="detail-alert" class="detail-alert hidden"></div>
 
         <div class="detail-body-wrap">
           <nav id="turn-rail" class="turn-rail hidden" aria-label="轮次刻度"></nav>
@@ -181,9 +190,10 @@
           <pre id="log-content" class="log-content"></pre>
         </div>
 
-        <!-- Integrated Bottom Dock: Token Bar + Floating Composer -->
+        <!-- Integrated Bottom Dock: Token Bar + Confirmation Alert + Floating Composer -->
         <div class="detail-bottom-dock">
           <div id="detail-usage-bar" class="detail-usage-bar hidden" aria-label="Token 与缓存统计"></div>
+          <div id="detail-alert" class="detail-alert hidden"></div>
 
           <div id="detail-composer" class="detail-composer hidden">
             <form id="composer-form" class="composer-card">
@@ -225,19 +235,19 @@
             <div class="new-chat-hero">
               <img src="/favicon.png" class="new-hero-logo" alt="" width="44" height="44" />
               <h2 class="new-chat-heading">发起新的协作任务</h2>
-              <p class="new-chat-lead">自动套用所选服务商的 Plan / Build 模型预设，发起后作为主会话串联全链路</p>
+              <p class="new-chat-lead">快捷档位仅切换对应的默认模型与思考强度，不限制执行权限（均可用于出方案或直接构建）；实际权限由下方权限选择器独立控制</p>
             </div>
 
-            <!-- Top Quick Provider & Task Mode Switcher -->
+            <!-- Top Quick Provider & Model Tier Switcher -->
             <div class="new-switcher-row">
               <div id="new-provider-tabs" class="prov-tabs" role="tablist" aria-label="选择服务商"></div>
-              <div id="new-mode-tabs" class="mode-seg" role="tablist" aria-label="任务预设">
-                <button type="button" class="mode-tab active" data-new-mode="build">构建 Build</button>
-                <button type="button" class="mode-tab" data-new-mode="plan">方案 Plan</button>
+              <div id="new-mode-tabs" class="mode-seg" role="tablist" aria-label="模型档位预设">
+                <button type="button" class="mode-tab active" data-new-mode="build" title="仅套用「劳工模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-standard"></span>劳工模式</button>
+                <button type="button" class="mode-tab" data-new-mode="plan" title="仅套用「烧脑模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-deep"></span>烧脑模式</button>
               </div>
               <!-- Native selects kept synced for accessibility, custom providers & tests -->
-              <select id="new-task-mode" class="sr-select" title="任务预设" aria-label="任务预设">
-                <option value="build">构建</option><option value="plan">方案</option>
+              <select id="new-task-mode" class="sr-select" title="模型档位预设" aria-label="模型档位预设">
+                <option value="build">劳工模式</option><option value="plan">烧脑模式</option>
               </select>
               <select id="new-provider" class="sr-select" title="模型服务商" aria-label="模型服务商">
                 <option value="codex">Codex</option>
@@ -337,8 +347,8 @@
                 <span class="snav-meta" id="snav-mcp-badge"></span>
               </button>
               <button type="button" class="snav-item" data-settings-tab="system">
-                <span class="snav-left">常规与运行状态</span>
-                <span class="snav-badge is-update hidden" id="snav-update-badge">新版本</span>
+                <span class="snav-left">常规与版本更新</span>
+                <span class="snav-meta" id="snav-update-badge">v1.0.0</span>
               </button>
             </div>
           </nav>
@@ -372,8 +382,8 @@
                 <section id="settings-pane-system" class="settings-pane hidden">
                   <div class="sp-hero">
                     <div>
-                      <h2>常规与运行状态</h2>
-                      <p>监听服务状态、目录路径、开机自启与桥接历史清理（不删原生历史与运行中调用链）。</p>
+                      <h2>常规与版本更新</h2>
+                      <p>版本检查与自动更新、监听服务状态、目录路径、开机自启与桥接历史清理。</p>
                     </div>
                     <button id="btn-clear-history-settings" type="button" class="copy-btn danger-btn">清理已结束桥接历史</button>
                   </div>

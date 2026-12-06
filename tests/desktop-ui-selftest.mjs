@@ -464,3 +464,157 @@ assert(!html.includes("select-caller") && !source.includes("select-caller") && !
 assert(requests.filter((r) => r.path.startsWith("/api/sessions?")).every((r) => !new URL(r.path, "http://fixture").searchParams.has("caller")));
 assert(html.includes('M3 5h18M3 12h18M3 19h18'));
 console.log("PASS V3 UI: Sliders icon; Plan/Build presets; real Codex effort linkage; authenticated refresh with manual fallback; all permissions/Turbo warning/Agy fallback; saved custom IDs and key blank preservation; folded advanced settings; proxy test; split settings payload; deep-link select buttons; no caller controls/queries");
+
+// 4-fix regression suite: bottom alert + instant quick-reply, auto-follow chain latest, Chinese permission labels (zero raw plan/bypassPermissions)
+assert(
+  html.indexOf('id="detail-usage-bar"') < html.indexOf('id="detail-alert"') &&
+  html.indexOf('id="detail-alert"') < html.indexOf('id="detail-composer"'),
+  "detail-alert must sit inside bottom dock between detail-usage-bar and detail-composer"
+);
+const fBase = Date.now() - 10_000;
+fixtureRows = [
+  session("follow-1", {
+    masterSessionId: "master-follow",
+    provider: "claude",
+    providerLabel: "Claude",
+    status: "completed",
+    sandbox: "plan",
+    readOnly: true,
+    permissionMode: "read-only",
+    createdAtMs: fBase,
+    updatedAtMs: fBase + 500,
+    usage,
+  }),
+  session("turbo-1", {
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    status: "completed",
+    sandbox: "bypassPermissions",
+    permissionMode: "turbo",
+    createdAtMs: fBase - 2000,
+    updatedAtMs: fBase - 1500,
+  }),
+  session("agy-auto", {
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    status: "completed",
+    sandbox: "accept-edits+sandbox",
+    permissionMode: "auto",
+    createdAtMs: fBase - 3000,
+    updatedAtMs: fBase - 2500,
+  }),
+  session("denied-wait", {
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    status: "waiting_input",
+    sandbox: "plan",
+    readOnly: true,
+    permissionMode: "read-only",
+    deniedCount: 2,
+    questionInfo: { riskLevel: "high", question: "子会话有操作被权限模式拒绝：Bash", impact: "被拒绝的操作：Bash" },
+    createdAtMs: fBase - 4000,
+    updatedAtMs: fBase - 3500,
+    usage,
+  }),
+];
+boot("?sessionId=follow-1");
+await settle();
+assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-1"), true);
+// Permission badges: read-only (zero raw 'plan'), turbo (zero raw 'bypassPermissions'), agy auto -> 允许编辑
+assert($("detail-meta").innerHTML.includes("只读权限") && !$("detail-meta").innerHTML.includes(">plan<"));
+assert($("composer-hint").innerHTML.includes("只读权限") && !$("composer-hint").innerHTML.includes("plan"));
+// Spawn newer active session in same chain -> auto-follows from completed follow-1 to follow-2
+fixtureRows.push(session("follow-2", {
+  masterSessionId: "master-follow",
+  provider: "claude",
+  providerLabel: "Claude",
+  status: "running",
+  createdAtMs: fBase + 2000,
+  updatedAtMs: fBase + 2000,
+}));
+await $("btn-list-refresh").emit("click");
+await settle();
+assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-2"), true);
+// User clicks back to older step follow-1 -> spawning follow-3 must NOT steal focus
+const backOld = new Element(); backOld.dataset = { action: "select", id: "follow-1" };
+await listeners.click({ target: backOld, stopPropagation() {} });
+await settle();
+fixtureRows.find((s) => s.sessionId === "follow-2").status = "completed";
+fixtureRows.push(session("follow-3", {
+  masterSessionId: "master-follow",
+  provider: "claude",
+  providerLabel: "Claude",
+  status: "running",
+  createdAtMs: fBase + 4000,
+  updatedAtMs: fBase + 4000,
+}));
+await $("btn-list-refresh").emit("click");
+await settle();
+assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-1"), true);
+// Composer draft blocks auto-follow even on latest step
+const pickLatest = new Element(); pickLatest.dataset = { action: "select", id: "follow-3" };
+await listeners.click({ target: pickLatest, stopPropagation() {} });
+await settle();
+fixtureRows.find((s) => s.sessionId === "follow-3").status = "completed";
+$("composer-input").value = "unsent draft";
+fixtureRows.push(session("follow-4", {
+  masterSessionId: "master-follow",
+  provider: "claude",
+  providerLabel: "Claude",
+  status: "running",
+  createdAtMs: fBase + 6000,
+  updatedAtMs: fBase + 6000,
+}));
+await $("btn-list-refresh").emit("click");
+await settle();
+assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-3"), true);
+$("composer-input").value = "";
+// Verify turbo & agy auto badges
+window.__agentBridgeSelect("turbo-1");
+await settle();
+assert($("detail-meta").innerHTML.includes("完全放行") && !$("detail-meta").innerHTML.includes("bypassPermissions"));
+assert($("composer-hint").innerHTML.includes("完全放行") && !$("composer-hint").innerHTML.includes("bypassPermissions"));
+window.__agentBridgeSelect("agy-auto");
+await settle();
+assert($("detail-meta").innerHTML.includes("允许编辑") && !$("detail-meta").innerHTML.includes("accept-edits+sandbox"));
+// Verify denied waiting_input alert hides usage bar, offers permission upgrade, and quick-reply POSTs immediately
+window.__agentBridgeSelect("denied-wait");
+await settle();
+assert(!$("detail-alert").classList.contains("hidden"));
+assert($("detail-usage-bar").classList.contains("hidden"));
+assert($("detail-alert").innerHTML.includes("切换为自动权限并继续"));
+assert($("detail-alert").innerHTML.includes('data-permission-mode="auto"'));
+const quickBtn = new Element();
+quickBtn.dataset = { action: "quick-reply", reply: "已批准，切换为自动权限并继续执行", permissionMode: "auto" };
+quickBtn.textContent = "切换为自动权限并继续";
+await listeners.click({ target: quickBtn, stopPropagation() {} });
+await settle();
+const replyReq = requests.filter((r) => r.path === "/api/reply").at(-1);
+assert(replyReq, "clicking quick-reply must immediately POST /api/reply");
+assert.deepEqual(JSON.parse(replyReq.body), {
+  id: "denied-wait",
+  prompt: "已批准，切换为自动权限并继续执行",
+  permissionMode: "auto",
+});
+assert.equal($("composer-input").value, "");
+console.log("PASS UI 4-FIXES: chain auto-follow + old-step/draft guard; bottom detail-alert + instant quick-reply with permissionMode; Chinese permission badges with zero plan/bypassPermissions");
+
+// Live streaming preview & thinking token status rendering
+fixtureRows = [
+  session("stream-live", {
+    provider: "claude",
+    providerLabel: "Claude",
+    status: "running",
+    turnStartedAtMs: Date.now() - 4000,
+    currentStep: { kind: "thinking", label: "思考中 · 约 320 tokens", startedAtMs: Date.now() - 3000 },
+    liveStream: { text: "正在逐字输出实时内容…", thinking: "", thinkingTokens: 320, activeTool: "" },
+    turns: [{ turnId: "t-live", status: "running", userMessage: "stream test", steps: [{ id: "s1", kind: "toolCall", label: "读取文件: app.js", status: "completed" }] }],
+  }),
+];
+boot("?sessionId=stream-live");
+await settle();
+const streamHtml = $("detail-stream").children.map((c) => c.innerHTML).join("");
+assert(streamHtml.includes("正在逐字输出实时内容…"), "liveStream.text must render inside active turn");
+assert(streamHtml.includes("思考中 · 约 320 tokens"), "thinkingTokens progress label must render in live status row");
+assert(streamHtml.includes("读取文件: app.js"), "refined Read tool label must render");
+console.log("PASS UI STREAMING: live-stream plain-text preview, thinkingTokens status row, refined tool labels");

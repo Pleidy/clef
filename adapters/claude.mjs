@@ -28,7 +28,34 @@ export const CLAUDE_WORKER_DISALLOWED_TOOLS = [
   "Bash(dd *)",
 ];
 
-export const CLAUDE_WORKER_ALLOWED_TOOLS = [
+export const CLAUDE_READONLY_ALLOWED_TOOLS = [
+  "Read",
+  "Glob",
+  "Grep",
+  "Bash(git status*)",
+  "Bash(git diff*)",
+  "Bash(git log*)",
+  "Bash(git branch*)",
+  "Bash(git show*)",
+  "Bash(git rev-parse*)",
+  "Bash(git ls-files*)",
+  "Bash(ls*)",
+  "Bash(pwd)",
+  "Bash(cat *)",
+  "Bash(rg *)",
+  "Bash(grep *)",
+  "Bash(find *)",
+  "Bash(head *)",
+  "Bash(tail *)",
+  "Bash(wc *)",
+  "Bash(diff *)",
+  "Bash(tree*)",
+  "Bash(stat *)",
+  "Bash(file *)",
+  "Bash(jq *)",
+];
+
+const CLAUDE_WORKER_ALLOWED_TOOLS = [
   "Read",
   "Glob",
   "Grep",
@@ -106,6 +133,7 @@ export function buildCommand({
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--strict-mcp-config",
     "--mcp-config",
     mcpConfigPath,
@@ -119,7 +147,9 @@ export function buildCommand({
 
   const cliMode = { "read-only": "plan", "accept-edits": "acceptEdits", auto: "auto", turbo: "bypassPermissions" }[permission];
   args.push("--permission-mode", cliMode);
-  if (permission === "accept-edits") {
+  if (permission === "read-only") {
+    args.push("--allowed-tools", CLAUDE_READONLY_ALLOWED_TOOLS.join(","));
+  } else if (permission === "accept-edits") {
     const allowed = [...CLAUDE_WORKER_ALLOWED_TOOLS, ...(isMaster ? ["mcp__clef__*"] : [])];
     args.push("--allowed-tools", allowed.join(","));
   } else if (permission === "auto" && isMaster) args.push("--allowed-tools", "mcp__clef__*");
@@ -165,17 +195,61 @@ export function parseStreamLine(raw, ctx) {
     return out;
   }
 
+  if (raw.type === "system" && raw.subtype === "thinking_tokens") {
+    const tokens = Number(raw.estimated_tokens || 0);
+    if (Number.isFinite(tokens) && tokens > 0) {
+      out.push({ type: "stream_delta", thinkingTokens: tokens });
+    }
+    return out;
+  }
+
+  if (raw.type === "stream_event" && raw.event && typeof raw.event === "object") {
+    // Ignore subagent stream events so nested Task output never interleaves with main reply.
+    if (raw.parent_tool_use_id != null) return out;
+    const ev = raw.event;
+    if (ev.type === "message_start") {
+      out.push({ type: "stream_delta", reset: ["text", "thinking", "thinkingTokens", "activeTool"] });
+      return out;
+    }
+    if (ev.type === "content_block_start" && ev.content_block) {
+      const cb = ev.content_block;
+      if (cb.type === "tool_use") {
+        out.push({ type: "stream_delta", activeTool: String(cb.name || "tool"), reset: ["thinking", "thinkingTokens"] });
+      } else if (cb.type === "text") {
+        out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens", "activeTool"] });
+      } else if (cb.type === "thinking") {
+        out.push({ type: "stream_delta", reset: ["activeTool"] });
+      }
+      return out;
+    }
+    if (ev.type === "content_block_delta" && ev.delta) {
+      const d = ev.delta;
+      if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
+        out.push({ type: "stream_delta", textDelta: d.text });
+      } else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking) {
+        out.push({ type: "stream_delta", thinkingDelta: d.thinking });
+      }
+      return out;
+    }
+    return out;
+  }
+
   if (raw.type === "assistant" && Array.isArray(raw.message?.content)) {
     for (const block of raw.message.content) {
-      if (block.type === "thinking" && block.thinking) {
-        out.push({ type: "thinking", text: block.thinking, status: "completed" });
-      } else if (block.type === "text" && block.text) {
-        const txt = block.text.trim();
+      if (block.type === "thinking") {
+        out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens"] });
+        if (block.thinking) {
+          out.push({ type: "thinking", text: block.thinking, status: "completed" });
+        }
+      } else if (block.type === "text") {
+        out.push({ type: "stream_delta", reset: ["text"] });
+        const txt = String(block.text || "").trim();
         if (txt) {
           ctx.lastMessage = txt;
           out.push({ type: "message", text: txt, phase: "commentary" });
         }
       } else if (block.type === "tool_use") {
+        out.push({ type: "stream_delta", reset: ["activeTool"] });
         const name = block.name || "tool";
         const input = block.input || {};
         let kind = "toolCall";
@@ -191,6 +265,18 @@ export function parseStreamLine(raw, ctx) {
           const fp = String(input.file_path || input.path || "");
           label = `修改文件${fp ? `: ${basename(fp)}` : ""}`;
           detail = fp;
+        } else if (name === "Read") {
+          const fp = String(input.file_path || input.path || "");
+          label = fp ? `读取文件: ${basename(fp)}` : "读取文件";
+          detail = fp ? `${fp}${input.offset ? ` (L${input.offset}${input.limit ? `+${input.limit}` : ""})` : ""}` : truncateText(JSON.stringify(input), 500);
+        } else if (name === "Grep") {
+          const pat = String(input.pattern || "");
+          label = pat ? `搜索代码: ${truncateText(pat, 60)}` : "搜索代码";
+          detail = truncateText(JSON.stringify(input), 500);
+        } else if (name === "Glob") {
+          const pat = String(input.pattern || "");
+          label = pat ? `查找文件: ${truncateText(pat, 60)}` : "查找文件";
+          detail = truncateText(JSON.stringify(input), 500);
         } else if (name === "WebSearch" || name === "WebFetch") {
           kind = "webSearch";
           label = `检索: ${truncateText(input.query || input.url || "", 100)}`;

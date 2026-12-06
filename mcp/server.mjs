@@ -20,6 +20,8 @@ import {
 } from "../core/runner.mjs";
 import { getSessionMeta, findSessionByNativeId, upsertSessionMeta } from "../core/store.mjs";
 import { viewSession } from "../core/view.mjs";
+import { waitForTargets } from "../core/wait.mjs";
+import { updater } from "../core/updater.mjs";
 
 const IS_WORKER = process.env.AGENT_BRIDGE_ROLE === "worker";
 const CALLER = process.env.AGENT_BRIDGE_CALLER || "cli";
@@ -40,7 +42,11 @@ const ONE_SESSION_HELP =
   "默认原则：每个需求只开 1 个子会话，不要擅自拆成多个并行子会话。若任务明显可拆分为独立部分，先向用户提议拆分方案（子任务清单、可写任务独立 git worktree 与分支、独立额度消耗），征得同意后再调 agent_batch。";
 
 const WAIT_HELP =
-  "0-token 等待：Claude 主会话用 Bash 工具加 run_in_background: true 执行返回的 wait.mjs 命令，然后结束当前轮次；任务完成时系统自动唤醒，等待期间 0 token。不要循环调 agent_view 轮询（每次都会耗 token），除非用户明确要求在对话中展示步骤。";
+  CALLER === "codex"
+    ? "0-token 等待（Codex 专属）：先用右侧内置浏览器打开返回的 monitorUrl 并展示直链，再调用单个 MCP 工具 agent_wait(session_id) 静默阻塞等待（已配 12 小时超时，等待期间 0 token）；严禁短间隔循环 exec_command/write_stdin 或 agent_view 轮询。"
+    : CALLER === "claude"
+      ? "0-token 等待（Claude 专属）：用 Bash 工具加 run_in_background: true 与 timeout: 7200000 执行返回的 wait.mjs 命令（附带 --timeout 7000），然后结束当前轮次；完成或到达 7000s 分段窗口时系统自动唤醒（若仍在运行再重挂一次），严禁循环调 agent_view 轮询。"
+      : "0-token 等待：后台运行返回的 wait.mjs 命令并结束当前轮次；任务完成时系统自动唤醒，等待期间 0 token。不要循环调 agent_view 轮询（每次都会耗 token），除非用户明确要求在对话中展示步骤。";
 
 const MASTER_IDENTITY_HELP =
   "请显式传入当前主会话信息：master_session_id、master_title、master_cwd（Claude 桌面端通过 mcp__ccd_session_mgmt__get_session {session_id:\"self\"} 获取；取不到则可省略，自动兜底）。";
@@ -65,10 +71,11 @@ const masterProps = {
 };
 
 const execProps = {
-  permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "统一权限，默认使用服务商配置（auto）。" },
+  task_mode: { type: "string", enum: ["plan", "build"], description: "可选模型预设档位（plan / build），仅决定默认套用哪组模型与思考强度，不改变执行权限（两者均可构建或出方案）；省略默认 build。" },
+  permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "可选权限模式。默认请省略以严格遵循用户在 Clef 设置页为该服务商配置的权限（如 auto / turbo）；仅在用户明确指定时才传。" },
   custom_provider_id: { type: "string", description: "已在桌面设置保存的自定义服务商 ID；空字符串使用本机态。" },
   cwd: { type: "string", description: "子会话工作目录绝对路径（默认当前目录）。" },
-  read_only: { type: "boolean", description: "只读模式（true = 禁止写文件与破坏性命令；默认 false）。" },
+  read_only: { type: "boolean", description: "可选只读覆盖。默认请省略（自动沿用用户在 Clef 设置页配置的默认权限）；切勿仅因任务是分析/调研就擅自传 true 覆盖用户配置，仅在用户明确要求只读禁写时传 true。" },
   sandbox: {
     type: "string",
     enum: CODEX_SANDBOXES,
@@ -200,6 +207,21 @@ const TOOLS = [
     },
   },
   {
+    name: "agent_wait",
+    description:
+      "0-token 静默阻塞等待指定子会话或批次完成（或批次触发高风险 waiting_input 提前唤醒）。适合 Codex 主会话在 agent_start 打开右侧监听页后单次调用，最长支持 12-24 小时无轮询零消耗等待；禁止循环调用 agent_view。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "单个待等待的 session_id。" },
+        session_ids: { type: "array", items: { type: "string" }, description: "可选：多个待等待的 session_id 列表。" },
+        batch_id: { type: "string", description: "可选：等待整个批次完成（遇到高风险待确认会提前返回）。" },
+        timeout_sec: { type: "number", description: "最长阻塞秒数（默认 43200=12小时，上限 86400=24小时）。" },
+        since_ms: { type: "number", description: "可选：用于续接场景过滤旧 turn 时间戳。" },
+      },
+    },
+  },
+  {
     name: "agent_view",
     description:
       "在当前对话里增量查看任意子会话的执行步骤（支持 cursor 与 wait_seconds 长轮询）。每次调用都消耗主会话 token，仅在用户明确要求「在对话里看步骤」时使用；常规等待请用 wait.mjs 或打开监听页。",
@@ -251,6 +273,17 @@ const TOOLS = [
       required: ["session_id"],
     },
   },
+  {
+    name: "agent_check_update",
+    description: "检查 Clef 当前版本与远端 GitHub Releases 更新状态；默认只读检查，仅当明确传入 apply=true（且用户确认）时才触发安装更新并重启。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        force: { type: "boolean", description: "是否绕过缓存实时查询 GitHub Releases（默认 true）。" },
+        apply: { type: "boolean", description: "是否立即安装新版本并重启（默认 false，仅做只读检查）。" },
+      },
+    },
+  },
 ];
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -280,6 +313,22 @@ function formatSyncResult(r) {
 }
 
 function formatBgResult(r) {
+  const claudeCmd = r.waitCommand.replace(" --since ", " --timeout 7000 --since ");
+  const waitHint =
+    CALLER === "codex"
+      ? [
+          `0-token 等待（先在右侧浏览器打开上方监听链接，再调用单次 MCP 工具，严禁循环轮询）：`,
+          `agent_wait({ session_id: "${r.sessionId}" })`,
+        ]
+      : CALLER === "claude"
+        ? [
+            `0-token 等待命令（用 Bash 工具 run_in_background: true 与 timeout: 7200000 运行，然后结束当前轮次）：`,
+            claudeCmd,
+          ]
+        : [
+            `0-token 等待命令（后台运行后结束当前轮次，等待期间 0 token）：`,
+            r.waitCommand,
+          ];
   return [
     `已后台启动子会话（脱离 MCP 运行，重启不中断）。`,
     `session_id: ${r.sessionId}`,
@@ -287,8 +336,7 @@ function formatBgResult(r) {
     `title: ${r.title}`,
     `cwd: ${r.cwd}`,
     `[桌面端打开](clef://session/${r.sessionId}) · [浏览器查看](${r.monitorUrl})`,
-    `0-token 等待命令（用 Bash 工具 run_in_background: true 运行，然后结束当前轮次）：`,
-    r.waitCommand,
+    ...waitHint,
   ].join("\n");
 }
 
@@ -305,7 +353,7 @@ async function callTool(id, name, a = {}) {
         provider: a.provider,
         sessionId: a.session_id || "",
         prompt: a.prompt,
-        taskMode: "build",
+        taskMode: a.task_mode || "build",
         cwd: a.cwd || "",
         title: a.title || "",
         project: a.project || "",
@@ -335,7 +383,7 @@ async function callTool(id, name, a = {}) {
         provider: a.provider,
         sessionId: a.session_id || "",
         prompt: a.prompt,
-        taskMode: "build",
+        taskMode: a.task_mode || "build",
         cwd: a.cwd || "",
         title: a.title || "",
         project: a.project || "",
@@ -367,6 +415,7 @@ async function callTool(id, name, a = {}) {
       const r = await startWorkerSession({
         sessionId: a.session_id,
         prompt: a.prompt,
+        taskMode: a.task_mode,
         cwd: a.cwd || "",
         readOnly: typeof a.read_only === "boolean" ? a.read_only : undefined,
         sandbox: a.sandbox || "",
@@ -451,10 +500,40 @@ async function callTool(id, name, a = {}) {
                 (t.worktree ? ` · worktree ${t.worktree}（分支 ${t.branch}）` : ` · ${t.cwd}`)
           }`
       );
+      const batchWaitHint =
+        CALLER === "codex"
+          ? `0-token 等待全部完成（先打开上方监听链接，再调用单次 MCP 工具）：\nagent_wait({ batch_id: "${b.id}" })`
+          : CALLER === "claude"
+            ? `0-token 等待全部完成（Bash run_in_background: true, timeout: 7200000，然后结束当前轮次）：\n${r.waitCommand} --timeout 7000`
+            : `0-token 等待全部完成（后台运行后结束当前轮次）：\n${r.waitCommand}`;
       return textResult(
         id,
-        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n0-token 等待全部完成（Bash run_in_background: true，然后结束当前轮次）：\n${r.waitCommand}`
+        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n${batchWaitHint}`
       );
+    }
+
+    case "agent_wait": {
+      const targetIds = [
+        ...(typeof a.session_id === "string" && a.session_id.trim() ? [a.session_id.trim()] : []),
+        ...(Array.isArray(a.session_ids) ? a.session_ids.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : []),
+      ];
+      const batchId = typeof a.batch_id === "string" ? a.batch_id.trim() : "";
+      if (!targetIds.length && !batchId) {
+        return textResult(id, "缺少 session_id、session_ids 或 batch_id。", true);
+      }
+      for (const sid of targetIds) {
+        const ownErr = checkPinnedOwnership(sid);
+        if (ownErr) return textResult(id, ownErr, true);
+      }
+      const timeoutSec = a.timeout_sec !== undefined ? Number(a.timeout_sec) : 43200;
+      const r = await waitForTargets({
+        ids: targetIds,
+        batchId,
+        sinceMs: Number.isFinite(Number(a.since_ms)) ? Number(a.since_ms) : Date.now() - 120_000,
+        timeoutSec,
+        checkParent: false,
+      });
+      return textResult(id, r.text || "(无返回内容)", !r.ok);
     }
 
     case "agent_view": {
@@ -488,6 +567,37 @@ async function callTool(id, name, a = {}) {
       if (!a.session_id) return textResult(id, "缺少 session_id。", true);
       const r = interruptSession(a.session_id);
       return textResult(id, r.ok ? `已中断会话 ${r.sessionId}（pid=${r.pid}）。` : r.error, !r.ok);
+    }
+
+    case "agent_check_update": {
+      const force = a.force !== false;
+      const u = force ? await updater.checkForUpdates({ force: true }) : updater.getStatus();
+      if (a.apply === true) {
+        if (!u.hasUpdate) {
+          return textResult(id, `Clef 当前已是最新版本 v${u.currentVersion || "1.0.0"}（模式：${u.installMode}），无需更新。`);
+        }
+        const r = await updater.applyUpdate({ relaunchApp: true });
+        return textResult(
+          id,
+          r.ok
+            ? `已启动 Clef 更新（v${u.currentVersion} → v${u.latestVersion}）：${r.message || "更新完成后将自动重启。"}`
+            : `无法启动更新：${r.error || "未知错误"}`,
+          !r.ok
+        );
+      }
+      const lines = [
+        `Clef 版本检查（仓库：${u.repo || "Pleidy/clef"}）`,
+        `- 当前版本：v${u.currentVersion || "1.0.0"}（模式：${u.installMode || "unknown"}，架构：${u.arch || process.arch}）`,
+        `- 最新版本：${u.latestVersion ? `v${u.latestVersion}` : "暂无已发布 Release"}`,
+        `- 可更新：${u.hasUpdate ? "是" : "否"}${u.hasUpdate ? `（支持自更新：${u.canSelfUpdate ? "是" : "否"}）` : ""}`,
+      ];
+      if (u.releaseUrl) lines.push(`- 发布页：${u.releaseUrl}`);
+      if (u.disabledReason) lines.push(`- 提示：${u.disabledReason}`);
+      if (u.error) lines.push(`- 检查异常：${u.error}`);
+      if (u.hasUpdate && u.releaseNotes) {
+        lines.push(`\n更新说明：\n${String(u.releaseNotes).slice(0, 1200)}`);
+      }
+      return textResult(id, lines.join("\n"), Boolean(u.error && !u.latestVersion));
     }
 
     default:

@@ -463,6 +463,12 @@ const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "u
 const routed = [], output = [];
 const mcpContext = vm.createContext({ process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
+  updater: {
+    getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
+    checkForUpdates: async (opts) => { routed.push({ updateCheck: opts }); return { repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }; },
+    applyUpdate: async (opts) => { routed.push({ updateApply: opts }); return { ok: true, message: "正在更新" }; },
+  },
+  waitForTargets: async (opts) => { routed.push({ waitOpts: opts }); return { ok: true, text: "=== AGENT_WAIT_DONE sessions=1 done=1" }; },
   startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
 });
 vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool;", mcpContext);
@@ -478,6 +484,41 @@ for (const line of output) {
   const text = JSON.parse(line).result.content[0].text;
   assert(text.includes("[桌面端打开](clef://session/") && text.includes("[浏览器查看](http://127.0.0.1:43917/"));
 }
+await mcpContext.invoke(4, "agent_wait", { session_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", timeout_sec: 3600 });
+assert.deepEqual([...routed.at(-1).waitOpts.ids], ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]);
+assert.equal(routed.at(-1).waitOpts.timeoutSec, 3600);
+assert.equal(routed.at(-1).waitOpts.checkParent, false);
+await mcpContext.invoke(5, "agent_check_update", {});
+assert.equal(routed.at(-1).updateCheck.force, true);
+assert(JSON.parse(output.at(-1)).result.content[0].text.includes("v1.1.0"));
+await mcpContext.invoke(6, "agent_check_update", { apply: true });
+assert.equal(routed.at(-1).updateApply.relaunchApp, true);
+assert(JSON.parse(output.at(-1)).result.content[0].text.includes("已启动 Clef 更新"));
+const { normalizeTimeoutSec, MAX_WAIT_TIMEOUT_SEC, waitForTargets } = await import("../core/wait.mjs");
+assert.equal(normalizeTimeoutSec(0), MAX_WAIT_TIMEOUT_SEC);
+assert.equal(normalizeTimeoutSec(NaN), MAX_WAIT_TIMEOUT_SEC);
+assert.equal(normalizeTimeoutSec(7000), 7000);
+assert.equal(normalizeTimeoutSec(999999), MAX_WAIT_TIMEOUT_SEC);
+// Early wake on batch high-risk waiting_input while another task is still running
+const hrBatchId = "batch-early-hr";
+const hrSid = "33333333-3333-4333-8333-333333333333";
+const runSid = "44444444-4444-4444-8444-444444444444";
+store.writeLiveState(hrSid, { sessionId: hrSid, provider: "codex", status: "waiting_input", questionInfo: { riskLevel: "high", question: "Delete?", recommendedAction: "ask_user_first" }, turnStartedAtMs: Date.now() });
+store.writeLiveState(runSid, { sessionId: runSid, provider: "codex", status: "running", pid: process.pid, updatedAtMs: Date.now(), turnStartedAtMs: Date.now() });
+json(store.batchPath(hrBatchId), {
+  id: hrBatchId,
+  createdAtMs: Date.now(),
+  maxParallel: 2,
+  tasks: [
+    { index: 0, label: "task-hr", provider: "codex", state: "waiting_input", sessionId: hrSid, startedAtMs: Date.now() },
+    { index: 1, label: "task-run", provider: "codex", state: "running", sessionId: runSid, startedAtMs: Date.now() },
+  ],
+});
+const earlyRes = await waitForTargets({ batchId: hrBatchId, timeoutSec: 5, pollMsFast: 20 });
+assert.equal(earlyRes.ok, true);
+assert.equal(earlyRes.earlyHighRisk, true);
+assert.equal(earlyRes.pendingCount, 1);
+assert(earlyRes.text.includes("early_high_risk=1"));
 const swift = readFileSync(new URL("../desktop/Sources/main.swift", import.meta.url), "utf8");
 const plist = readFileSync(new URL("../desktop/Info.plist", import.meta.url), "utf8");
 assert(plist.includes("CFBundleURLTypes") && plist.includes("<string>clef</string>"));
@@ -605,3 +646,68 @@ const up2 = await fakeUpdater.checkForUpdates({ force: false });
 assert.equal(checkCount, 1);
 assert.equal(up2.latestVersion, "1.2.0");
 console.log("PASS V3 MCP/deep links + V4 CLI auth/redesign + auto-updater: standalone 3-CLI auth, menu bar Option C, zero legacy labels, updater security & ETag");
+
+// Real-time dual-layer streaming regression checks (Claude + Antigravity + worker-exec throttle/redaction)
+const { buildCommand: buildClaudeCmd, parseStreamLine: parseClaudeLine } = await import("../adapters/claude.mjs");
+const { parseStreamLine: parseAgyLine } = await import("../adapters/antigravity.mjs");
+assert(buildClaudeCmd({ prompt: "hi", cwd: root }).args.includes("--include-partial-messages"), "Claude must enable --include-partial-messages");
+const claudeCtx = { nativeSessionId: "", lastMessage: "", deniedActions: [] };
+assert.deepEqual(parseClaudeLine({ type: "system", subtype: "thinking_tokens", estimated_tokens: 180 }, claudeCtx), [{ type: "stream_delta", thinkingTokens: 180 }]);
+// Subagent stream_event must be ignored
+assert.deepEqual(parseClaudeLine({ type: "stream_event", parent_tool_use_id: "toolu_sub", event: { type: "content_block_delta", delta: { type: "text_delta", text: "subagent" } } }, claudeCtx), []);
+// Main stream_event text_delta + content_block_start + assistant reset + refined Read/Grep labels
+assert.deepEqual(parseClaudeLine({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Read" } } }, claudeCtx), [{ type: "stream_delta", activeTool: "Read", reset: ["thinking", "thinkingTokens"] }]);
+assert.deepEqual(parseClaudeLine({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello " } } }, claudeCtx), [{ type: "stream_delta", textDelta: "Hello " }]);
+const readEvs = parseClaudeLine({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/tmp/demo/app.js", offset: 10, limit: 20 } }] } }, claudeCtx);
+assert.equal(readEvs[0].type, "stream_delta");
+assert.equal(readEvs[1].label, "读取文件: app.js");
+const grepEvs = parseClaudeLine({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Grep", input: { pattern: "liveStream" } }] } }, claudeCtx);
+assert.equal(grepEvs[1].label, "搜索代码: liveStream");
+const emptyThinkEvs = parseClaudeLine({ type: "assistant", message: { content: [{ type: "thinking", thinking: "", signature: "sig" }] } }, claudeCtx);
+assert.deepEqual(emptyThinkEvs, [{ type: "stream_delta", reset: ["thinking", "thinkingTokens"] }]);
+const textFinEvs = parseClaudeLine({ type: "assistant", message: { content: [{ type: "text", text: "Hello world" }] } }, claudeCtx);
+assert.equal(textFinEvs[0].type, "stream_delta");
+assert.deepEqual(textFinEvs[0].reset, ["text"]);
+assert.equal(textFinEvs[1].type, "message");
+// Antigravity text_delta streaming + DONE reset
+const agyCtx = { nativeSessionId: "", lastMessage: "", deniedActions: [] };
+assert.deepEqual(parseAgyLine({ event: "step_update", step_update: { step_type: "agent_response", step_index: 1, state: "ACTIVE", text_delta: "Hi " } }, agyCtx), [{ type: "stream_delta", textDelta: "Hi " }]);
+const agyDone = parseAgyLine({ event: "step_update", step_update: { step_type: "agent_response", step_index: 1, state: "DONE", text_delta: "there" } }, agyCtx);
+assert.equal(agyDone[0].type, "stream_delta");
+assert.equal(agyDone[1].type, "message");
+assert.equal(agyDone[1].text, "Hi there");
+// Worker-exec stream_delta never hits events.jsonl, stream_event skipped from raw.log, split-secret redacted in live.stream
+const workerSrc = readFileSync(new URL("../core/worker-exec.mjs", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^#!.*\n/, "");
+const { EventEmitter: EE } = await import("node:events");
+const wChild = new EE(), wLines = new EE();
+wChild.stderr = new EE(); wChild.stdout = new EE(); wChild.stdin = { end() {} };
+const appendedEvs = [], liveWrites = [], stdoutLogs = [];
+const pendingTimers = [];
+await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
+  process: { argv: ["node", "worker", "j"], env: {}, pid: 99, on() {}, exit() {}, stdout: { write: (s) => stdoutLogs.push(s) }, stderr: { write() {} } },
+  console: { log() {}, error() {} }, spawn: () => wChild, createInterface: ({ input }) => input === wChild.stdout ? wLines : new EE(),
+  resolvePermissionMode: () => "read-only",
+  prepareWorkerCommand: async () => ({ cmdSpec: { bin: "claude", args: [], cwd: root, stdinText: null, sandbox: "plan" }, childEnv: {}, secrets: ["sk-split-secret-9999"] }),
+  readFileSync: () => JSON.stringify({ provider: "claude", sessionId: "s-stream", turnId: "t-1", cwd: root, prompt: "test" }), unlinkSync() {},
+  normalizeProvider: () => "claude", getAdapter: () => ({ parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
+  ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => liveWrites.push(JSON.parse(JSON.stringify(st))),
+  launchNextBatchTasks() {}, getSessionMeta: () => ({}), upsertSessionMeta() {},
+  truncateText: (v, n) => String(v || "").slice(0, n), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
+  batchPath() {}, logPath() {}, readJsonSafe() {}, atomicWriteJson() {}, withDirLock: (_, fn) => fn(),
+  normalizeUsage: () => null, addUsage: () => null,
+  setTimeout: (fn) => { const h = { fn, cleared: false, unref() {} }; pendingTimers.push(h); return h; },
+  clearTimeout: (h) => { if (h) h.cleared = true; },
+}, { filename: "core/worker-exec.mjs" });
+wLines.emit("line", JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "token=sk-split-" } } }));
+wLines.emit("line", JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "secret-9999 done" } } }));
+for (const t of pendingTimers) if (!t.cleared) t.fn();
+assert(appendedEvs.every((e) => e.type !== "stream_delta"), "stream_delta must never be persisted to events.jsonl");
+assert(stdoutLogs.every((s) => !s.includes("stream_event")), "stream_event must be excluded from raw.log");
+const streamWrite = liveWrites.at(-1);
+assert(streamWrite.stream && streamWrite.stream.text.includes("[REDACTED]") && !streamWrite.stream.text.includes("sk-split-secret-9999"), "split secrets must be redacted in live.stream");
+wChild.emit("close", 0, null);
+// Any remaining timer must be cleared and never overwrite finalized status
+assert(pendingTimers.every((t) => t.cleared || t.fn() === undefined));
+assert.equal(liveWrites.at(-1).stream, null);
+assert.notEqual(liveWrites.at(-1).status, "running");
+console.log("PASS STREAMING: Claude --include-partial-messages + thinking_tokens + refined labels + Antigravity text_delta + worker-exec dual-layer throttle & split-secret redaction");

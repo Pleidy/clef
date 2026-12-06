@@ -182,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var pageReady = false
     private var pendingSelection: String?
     private var pendingNewSession = false
+    private var pendingOpenUpdates = false
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var launchItem: NSMenuItem?
@@ -351,6 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     @objc private func checkUpdates() {
         showWindow()
         if pageReady { webView.evaluateJavaScript("window.__clefOpenUpdates?.()", completionHandler: nil) }
+        else { pendingOpenUpdates = true }
     }
     @objc private func newSession() {
         showWindow()
@@ -424,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         pageReady = true
         if let id = pendingSelection { pendingSelection = nil; selectSession(id) }
         if pendingNewSession { pendingNewSession = false; newSession() }
+        if pendingOpenUpdates { pendingOpenUpdates = false; checkUpdates() }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
