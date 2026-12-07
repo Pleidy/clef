@@ -233,7 +233,7 @@ try {
   assert((await post("/api/session/cleanup-worktree", { sessionId: promote.sessionId, force: true })).data.cleaned);
   store.writeSettings({ workspaceConflictPolicy: "worktree" });
   const isolated = await start(repo, "policy parallel"); assert(isolated.isolation.worktree && !isolated.queued); await completed(isolated.sessionId);
-  assert(runner.cleanupSessionWorktree({ sessionId: isolated.sessionId }).cleaned);
+  assert(runner.cleanupSessionWorktree({ sessionId: isolated.sessionId, force: true }).cleaned);
   release(owner.sessionId); await completed(owner.sessionId);
   const nonGit = dir("fallback"), nonOwner = await start(nonGit); await running(nonOwner.sessionId);
   const fallback = await start(nonGit, "fallback queues"); assert(fallback.queued); release(nonOwner.sessionId); await completed(fallback.sessionId);

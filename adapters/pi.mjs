@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { APP_ROOT, STATE_DIR, atomicWriteJson } from "../core/store-base.mjs";
@@ -5,7 +6,7 @@ import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs
 import { quoteShell, resolveCliBin } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
-export const resolvePiBin = () => resolveCliBin("pi", "CLEF_PI_BIN");
+export const resolvePiBin = (context) => resolveCliBin("pi", "CLEF_PI_BIN", context);
 const managedDir = (custom, model) => join(STATE_DIR, "provider-config/pi", createHash("sha256").update(`${custom.id}/${custom.protocol}/${model}`).digest("hex").slice(0, 20));
 export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", customProvider, agentDir }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly });
@@ -74,12 +75,16 @@ export async function listModels({ run, item, validModel }) {
   const result = await run(resolvePiBin(), ["--list-models"], { encoding: "utf8", timeout: 15000 });
   return String(result.stdout).split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter(([provider, model, context]) => provider && model && /^\d/.test(context || "") && validModel(`${provider}/${model}`)).map(([provider, model]) => item(`${provider}/${model}`));
 }
-export async function authProbe({ run, env }) {
+export async function authProbe({ run, env, home }) {
   const loginCommand = descriptor.loginCommand();
-  try { const result = await run(resolvePiBin(), ["--list-models"], { env, encoding: "utf8", timeout: 10000 });
+  try { const result = await run(resolvePiBin({ env, home }), ["--list-models"], { env, encoding: "utf8", timeout: 5000 });
     const loggedIn = String(result.stdout).split(/\r?\n/).some((line) => /^\S+\s+\S+\s+\d/.test(line.trim()));
     return { provider: "pi", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "本机模型配置可用" : "尚未配置 pi 服务商", detail: "在 pi 终端使用 /login，或选择 Clef API Key 服务商。", canAuthorize: true, loginLabel: "打开 pi 登录", loginCommand };
-  } catch (error) { return { provider: "pi", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "unauthenticated", summary: "请在 pi 中检查登录状态", detail: "检查 CLI 安装，或选择 Clef API Key 服务商。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
+  } catch (error) {
+    const missing = error.code === "ENOENT", unknown = error.killed || error.code === "ETIMEDOUT";
+    return { provider: "pi", installed: !missing, loggedIn: false, status: missing ? "missing" : unknown ? "warn" : "unauthenticated",
+      summary: missing ? "未安装 pi CLI" : unknown ? "pi 授权暂未确认" : "尚未配置 pi 服务商", detail: missing ? "请安装后重新检测。" : "进入 pi 使用 /login，或选择 Clef API Key 服务商。", canAuthorize: !missing, loginCommand };
+  }
 }
 const integration = {
   files: (home) => ({ pi: join(process.env.PI_CODING_AGENT_DIR || join(home, ".pi/agent"), "mcp.json") }),
@@ -92,6 +97,7 @@ const integration = {
   },
 };
 export const descriptor = {
+  install: CLI_INSTALL.pi, resolveBin: resolvePiBin,
   id: "pi", order: 50, aliases: [], label: "pi", color: "#8b5cf6", binEnv: "CLEF_PI_BIN", binName: "pi", experimental: true,
   catalog: { models: [""], efforts: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },

@@ -132,6 +132,9 @@ const nativeID = "abcdef12-abcd-1234-abcd-123456789012";
 let modelRevision = 0;
 let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
 let cleanupNeedsConfirm = false, paneDeferred = null;
+let allInstallProviders = false, cliAuthFixture = null;
+const copiedTexts = [];
+let worktreeFailure = "";
 const paneUnchanged = new Set();
 const requests = [], calls = [];
 const usage = { input: 9000, cacheRead: 7500, cacheWrite: 500, output: 1000, reasoning: 400, total: 10000 };
@@ -166,7 +169,17 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/batch/cleanup") return response(cleanupNeedsConfirm && !JSON.parse(options.body).force
     ? { ok: true, needsConfirm: true, summary: { changedFiles: ["?? unsaved.txt"], unmergedCommits: ["abc new commit"] } }
     : { ok: true, cleaned: true, branchRetained: true });
-  if (url.pathname === "/api/providers") return response({ ok: true, defaultProvider: "codex", providers: [
+  if (["/api/session/merge-worktree", "/api/session/discard-worktree"].includes(url.pathname)) {
+    const payload = JSON.parse(options.body);
+    if (!payload.confirm && !payload.force) return response({ ok: true, needsConfirm: true, summary: { branch: "clef/upload-abcd1234", baseBranch: "main", commitCount: 2, unmergedCommits: ["abc feature", "def tests"], changedFiles: ["?? pending.txt"], files: ["upload.js", "pending.txt"], shortstat: "1 file changed, 2 insertions(+)" } });
+    if (worktreeFailure) return response({ ok: false, error: worktreeFailure });
+    const row = fixtureRows.find((session) => session.sessionId === payload.sessionId);
+    if (row) Object.assign(row.isolation, { cleanedAtMs: Date.now(), ...(payload.confirm ? { mergedAtMs: Date.now() } : {}) });
+    return response({ ok: true, cleaned: true, merged: payload.confirm === true });
+  }
+  if (url.pathname === "/api/providers" && registryFailure) return { ok: false, json: async () => { throw new SyntaxError("Unexpected token <"); } };
+  if (url.pathname === "/api/cli-auth") return response({ ok: true, auth: cliAuthFixture || {} });
+  if (url.pathname === "/api/providers") return response({ ok: true, allProviders: allInstallProviders ? [...PROVIDER_IDS.map((id) => getDescriptor(id)), { ...getDescriptor("codex"), id: "fake", label: "Fixture Driver" }] : undefined, defaultProvider: "codex", providers: [
     ...PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || window.__testUi?.state?.settings?.experimentalProviders).map((id) => getDescriptor(id)),
     { ...getDescriptor("codex"), id: "fake", aliases: [], label: "Fixture Driver", customProtocols: ["anthropic"], capabilities: { ...getDescriptor("codex").capabilities, master: false } },
   ], templates: CUSTOM_PROVIDER_TEMPLATES, protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
@@ -200,13 +213,14 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
   return response({ ok: true });
 };
+let registryFailure = false;
 const window = { innerWidth: 1300, addEventListener() {}, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
 let timer = 0;
 function boot(search = "", width = 1300) {
   window.innerWidth = width;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
-  const context = vm.createContext({ document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async () => {} } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, drawHubFlows, applySettingsTab, questionDetails, loadProviderRegistry, renderSettingsProviders, populateProviderChoices };})();");
+  const context = vm.createContext({ document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, drawHubFlows, applySettingsTab, questionDetails, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, renderNewAuthHint, renderInstallGuideHtml, loadCliAuth };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 boot();
@@ -785,10 +799,10 @@ fixtureRows = [{ ...bridge(), sessionId: "cleanup-ui", status: "completed", batc
 cleanupNeedsConfirm = true;
 let confirmation = ""; window.confirm = (message) => { confirmation = message; return true; };
 boot("?sessionId=cleanup-ui"); await settle();
-assert($("detail-batch-card").innerHTML.includes("清理 Worktree"));
+assert($("detail-batch-card").innerHTML.includes("放弃工作树"));
 const cleanupButton = new Element(); Object.assign(cleanupButton.dataset, { action: "cleanup-worktree", batchId: "cleanup-batch", taskIndex: "0" });
 await listeners.click({ target: cleanupButton }); await settle();
-assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("分支会保留"));
+assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("未合并提交及分支将被删除"));
 const cleanupRequests = requests.filter((r) => r.path === "/api/batch/cleanup");
 assert.equal(cleanupRequests.length, 2); assert.equal(JSON.parse(cleanupRequests[1].body).force, true); assert.equal(cleanupButton.disabled, false);
 console.log("PASS optimization UI queue/quota/status: running queue+Cmd-Enter; retract; external-master disabled; platform-master allowed; interrupting/silence; failed queue retention; signed-out advice; used-percent/stale/reset bars");
@@ -1044,3 +1058,97 @@ window.__testUi.state.settings.experimentalProviders = false;
 await window.__testUi.loadProviderRegistry(true); window.__testUi.populateProviderChoices();
 assert(!$("new-provider-tabs").innerHTML.includes("OpenCode"));
 console.log("PASS stage4 UI: registry experimental visibility on/off; dsh preview/upload switch; generic deniedAction and immediate turbo resume");
+
+registryFailure = true;
+await assert.rejects(window.__testUi.loadProviderRegistry(true), /监听服务版本与页面不一致/);
+assert(!$('provider-registry-error').classList.contains('hidden'));
+registryFailure = false;
+await window.__testUi.loadProviderRegistry();
+assert($('provider-registry-error').classList.contains('hidden'));
+assert(window.__testUi.state.providers.length > 0);
+console.log("PASS registry UI: non-JSON failure is visible and a subsequent request succeeds without a cached rejection");
+
+fixtureRows = [session("worktree-master", { sessionRole: "master", masterSessionId: "worktree-master", status: "completed" }),
+  session("worktree-ui", { masterSessionId: "worktree-master", status: "completed", workspaceWarning: "主工作区有 1 项未提交改动，工作树基于最新提交创建，子会话看不到这些改动；如需包含请先提交", isolation: { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main" } })];
+boot("?sessionId=worktree-ui"); await settle();
+assert($("detail-worktree").innerHTML.includes("clef/upload-abcd1234 → main"));
+assert($("detail-worktree").innerHTML.includes("合并回 main") && $("detail-worktree").innerHTML.includes("放弃工作树"));
+assert($("detail-worktree").innerHTML.includes("子会话看不到这些改动"));
+const mergeUiButton = new Element(); mergeUiButton.dataset = { action: "merge-worktree", id: "worktree-ui" };
+window.confirm = (message) => { confirmation = message; return false; };
+await listeners.click({ target: mergeUiButton }); await settle();
+assert(confirmation.includes("2 个未合并提交") && confirmation.includes("1 file changed") && confirmation.includes("abc feature"));
+assert(!requests.some((request) => request.path === "/api/session/merge-worktree" && JSON.parse(request.body).confirm));
+window.confirm = () => true;
+worktreeFailure = "合并冲突，已中止合并：\nupload.js";
+await listeners.click({ target: mergeUiButton }); await settle();
+assert($("detail-worktree").innerHTML.includes("合并冲突，已中止合并") && $("detail-worktree").innerHTML.includes("upload.js"));
+window.__testUi.selectSessionGroup("worktree-master"); await settle();
+assert($("hub-board").innerHTML.includes("clef/upload-abcd1234 → main"));
+assert($("hub-board").innerHTML.includes("合并回 main") && $("hub-board").innerHTML.includes("放弃工作树"));
+assert($("hub-board").innerHTML.includes("合并冲突，已中止合并"));
+worktreeFailure = "";
+await window.__testUi.handleHubAction({ dataset: { hubAction: "merge", id: "worktree-ui" } }); await settle();
+assert(fixtureRows[1].isolation.cleanedAtMs && fixtureRows[1].isolation.mergedAtMs);
+assert(requests.some((request) => request.path === "/api/session/merge-worktree" && JSON.parse(request.body).confirm === true));
+fixtureRows[1].isolation = { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main" };
+window.confirm = (message) => { confirmation = message; return true; };
+await window.__testUi.handleHubAction({ dataset: { hubAction: "cleanup", id: "worktree-ui" } }); await settle();
+assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("未合并提交及分支将被删除") && confirmation.includes("pending.txt"));
+assert(requests.some((request) => request.path === "/api/session/discard-worktree" && JSON.parse(request.body).force === true));
+console.log("PASS worktree UI: detail/hub show branch and base; commit/diff confirmation; cancel; visible conflict; confirmed merge/discard; loss disclosure and source dirty notice");
+
+fixtureRows[1].isolation = { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main", recreatedAtMs: Date.now() + 1 };
+fixtureRows[1].workspaceNotice = "已重新创建工作树";
+await window.__testUi.selectSession("worktree-ui"); await settle();
+assert($("detail-worktree").innerHTML.includes("已重新创建工作树"));
+assert(!$("detail-worktree").innerHTML.includes("已放弃并删除工作树及分支"));
+
+allInstallProviders = true;
+cliAuthFixture = Object.fromEntries(PROVIDER_IDS.map((id) => [id, { status: "missing", installed: false, summary: `未安装 ${id}`, detail: "请安装后重新检测", requirements: [{ label: "可执行文件", ok: false }] }]));
+boot(); await settle();
+await window.__testUi.loadProviderRegistry(true);
+window.__testUi.renderSettingsProviders();
+assert.equal($("settings-providers-body").querySelectorAll(".provider-zone-card").length, 7);
+for (const id of PROVIDER_IDS) {
+  assert($("settings-nav-builtin").innerHTML.includes(`data-settings-tab="${id}"`));
+  window.__testUi.applySettingsTab(id); await settle();
+  assert.equal(window.__testUi.state.settingsTab, id);
+  const guide = window.__testUi.renderInstallGuideHtml(id);
+  const install = getDescriptor(id).install;
+  assert(guide.includes(install.docsUrl)); assert(guide.includes("重新检测") && guide.includes("安装后如何生效"));
+  assert(guide.includes("✗") && guide.includes(getDescriptor(id).binEnv));
+  assert(guide.includes('data-action="copy"'));
+}
+assert(!$("new-provider-tabs").innerHTML.includes("dsh"), "viewing install guides does not enable experimental drivers");
+window.__testUi.state.settings.experimentalProviders = true;
+await window.__testUi.loadProviderRegistry(true); window.__testUi.populateProviderChoices();
+for (const id of PROVIDER_IDS) {
+  $("new-provider").value = id;
+  for (const status of ["missing", "version-unmet", "unauthenticated", "ok"]) {
+    window.__testUi.state.cliAuth[id] = { status, summary: `${id} ${status}`, detail: "安装/认证引导", version: "1.0.0", requirements: [{ label: "已检测要求", ok: status === "ok" }] };
+    window.__testUi.populateNewChatControlsForProvider(id);
+    assert.equal($("btn-start-session").disabled, ["missing", "version-unmet"].includes(status), `${id}/${status}`);
+    if (status !== "ok") assert($("new-auth-hint").innerHTML.includes(getDescriptor(id).install.docsUrl));
+  }
+}
+const installCopy = new Element(); installCopy.dataset = { action: "copy", text: getDescriptor("pi").install.commands[0].command };
+await listeners.click({ target: installCopy, stopPropagation() {} }); await settle();
+assert(copiedTexts.includes(installCopy.dataset.text));
+$("new-provider").value = "codex";
+window.__testUi.state.cliAuth.codex = { status: "missing", summary: "未安装 Codex" }; window.__testUi.renderNewAuthHint();
+assert($("btn-start-session").disabled);
+cliAuthFixture = { codex: { status: "ok", summary: "已授权", requirements: [{ label: "可执行文件", ok: true }] } };
+const redetect = new Element(); redetect.dataset = { action: "refresh-cli-auth", provider: "codex" };
+await listeners.click({ target: redetect }); await settle();
+assert(!$("btn-start-session").disabled); assert.equal(window.__testUi.state.cliAuth.codex.status, "ok");
+assert(requests.some((request) => request.path.includes("/api/cli-auth?force=1&provider=codex")));
+await window.__agentBridgeNewSession(); await settle();
+window.__testUi.state.cliAuth.claude = { status: "unauthenticated", summary: "原生未登录" };
+$("new-provider").value = "custom:fixture-custom"; window.__testUi.populateNewChatControlsForProvider($("new-provider").value);
+assert(!$("btn-start-session").disabled, "configured custom API Key does not need native login");
+window.__testUi.state.cliAuth.claude.status = "missing"; window.__testUi.renderNewAuthHint();
+assert($("btn-start-session").disabled, "custom credentials still require the executable");
+window.__testUi.state.cliAuth.claude.status = "warn"; window.__testUi.renderNewAuthHint();
+assert(!$("btn-start-session").disabled, "an unknown probe does not add a default restriction");
+console.log("PASS install UI: all six settings entries open while missing; requirements/commands/copy/docs/activation; four states, start disabled only when the CLI cannot run; inline guidance; re-detection enables start; custom API Key and unknown state remain open");

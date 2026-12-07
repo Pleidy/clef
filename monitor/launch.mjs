@@ -10,11 +10,8 @@
  * CLI: node launch.mjs [--restart] [masterSessionId]
  */
 
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { ensureMonitorRunning, MONITOR_PORT, MONITOR_URL } from "../core/runner.mjs";
-import { STATE_DIR } from "../core/store.mjs";
+import { ensureMonitorRunning, MONITOR_URL } from "../core/runner.mjs";
+import { logStartupTiming } from "../core/startup-timing.mjs";
 
 const args = process.argv.slice(2);
 const wantRestart = args.includes("--restart");
@@ -30,62 +27,20 @@ for (let i = 0; i < args.length; i += 1) {
   }
   if (!a.startsWith("-") && !masterSessionId) masterSessionId = a;
 }
-const PID_FILE = join(STATE_DIR, "monitor.pid");
+const ensureStarted = performance.now();
+const ensured = await ensureMonitorRunning({ restart: wantRestart });
+logStartupTiming("launch.ensureMonitor", performance.now() - ensureStarted, { restart: wantRestart, ok: ensured });
 
-function isMonitorProcess(pid) {
-  if (!pid || pid <= 0) return false;
-  try {
-    const cmd = execFileSync("/bin/ps", ["-p", String(pid), "-o", "command="], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    }).trim();
-    return cmd.includes("monitor/server.mjs");
-  } catch {
-    return false;
-  }
-}
-
-function findListenerPids() {
-  const pids = new Set();
-  if (existsSync(PID_FILE)) {
-    const p = Number(readFileSync(PID_FILE, "utf8").trim());
-    if (isMonitorProcess(p)) pids.add(p);
-  }
-  try {
-    // Strictly LISTEN only — never match client connections!
-    const out = execFileSync("/usr/sbin/lsof", ["-ti", `tcp:${MONITOR_PORT}`, "-sTCP:LISTEN"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 3000,
-    }).trim();
-    for (const line of out.split(/\s+/)) {
-      const p = Number(line);
-      if (isMonitorProcess(p)) pids.add(p);
-    }
-  } catch {}
-  return [...pids];
-}
-
-if (wantRestart) {
-  for (const pid of findListenerPids()) {
-    try { process.kill(pid, "SIGTERM"); } catch {}
-  }
-  for (let i = 0; i < 20; i++) {
-    if (findListenerPids().length === 0) break;
-    await new Promise((r) => setTimeout(r, 150));
-  }
-}
-
-await ensureMonitorRunning();
-
+const healthStarted = performance.now();
+let ready = false;
 for (let i = 0; i < 30; i++) {
   try {
     const r = await fetch(`${MONITOR_URL}/api/health`);
-    if (r.ok) break;
+    if (r.ok) { ready = true; break; }
   } catch {}
   await new Promise((r) => setTimeout(r, 200));
 }
+logStartupTiming("launch.healthReady", performance.now() - healthStarted, { ok: ready });
 
 const qp = new URLSearchParams();
 if (masterSessionId) qp.set("masterSessionId", masterSessionId);
@@ -93,3 +48,5 @@ if (sessionId) qp.set("sessionId", sessionId);
 const qs = qp.toString();
 const url = qs ? `${MONITOR_URL}/?${qs}` : MONITOR_URL;
 console.log(url);
+// performance.now() includes process/module startup, before this file's imports finish.
+logStartupTiming("launch.total", performance.now(), { ok: ready });

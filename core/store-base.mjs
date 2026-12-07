@@ -60,7 +60,7 @@ export function normalizeProviderBaseUrl(value, protocol = "") {
 
 
 export function ensureDirs() {
-  for (const d of [STATE_DIR, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, JOBS_DIR, BATCHES_DIR, WORKTREES_DIR, WORKSPACES_DIR, MASTERS_DIR]) {
+  for (const d of [STATE_DIR, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, JOBS_DIR, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR]) {
     mkdirSync(d, { recursive: true });
   }
   if (!existsSync(EMPTY_MCP_FILE)) {

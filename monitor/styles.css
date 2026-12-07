@@ -386,6 +386,9 @@ html, body { height: 100%; width: 100%; background: var(--bg); color: var(--fg);
 }
 .meta-left { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.detail-worktree { flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.detail-worktree > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.worktree-note { margin-top: 6px; font-size: 12px; color: var(--warn); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .detail-chain-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px; overflow-x: auto;
@@ -1740,3 +1743,14 @@ dialog.provider-template-picker { width:300px; max-width:calc(100vw - 40px); ins
 .custom-template-field select { width: 100%; }
 
 .provider-preview { font-size: 10px; color: var(--text-muted, #64748b); font-weight: 400; margin-left: 4px; }
+/* Visible across settings and the new-session dialog when the registry is unavailable. */
+.registry-error { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10000; max-width: 90vw; padding: 12px 16px; border: 1px solid #e3a043; border-radius: 8px; background: #fff4dc; color: #6d4511; box-shadow: 0 4px 20px #0002; }
+.cli-install-guide { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.cli-install-guide summary { cursor: pointer; font-weight: 600; }
+.install-status { margin-top: 8px; font-weight: 600; }
+.install-requirements { padding-left: 20px; }
+.install-command { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.install-command code { flex: 1 1 200px; white-space: pre-wrap; user-select: text; }
+.install-actions { display: flex; align-items: center; gap: 16px; }
+.new-auth-hint.install-hint { display: block; }
+.install-hint .cli-install-guide { width: 100%; margin-bottom: 0; }

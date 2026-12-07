@@ -76,7 +76,11 @@ Codex、Claude Code、Antigravity 保持原有映射。dsh 的 Auto/允许编辑
 
 **主会话自身的顶层派发不消耗嵌套额度，也不受嵌套深度、原样转派或树并发规则限制**；原有 `agent_batch` 并发与工作区冲突策略仍然适用。停止主会话不会新增“连带中断全部 Worker”的行为。
 
-同一 Worker 与后代共享树的工作区写锁，避免父等子时死锁。不同顶层 Worker 即使属于同一主会话，也按 `workspaceConflictPolicy` 默认 FIFO 排队，或按配置使用独立 Git worktree；非 Git 目录排队。Master、只读、分析轮次沿用已有写锁占位行为。后代并发沿用现有 `maxParallel`，超出时排队。
+同一 Worker 与后代共享树的工作区写锁，避免父等子时死锁。不同顶层 Worker 即使属于同一主会话，也按 `workspaceConflictPolicy` 默认 FIFO 排队，或按配置使用独立 Git worktree；非 Git 目录排队。没有冲突时会话直接修改原目录，不创建工作树；`agent_batch` 的可写任务（`isolation: auto`）在启动时若与其他写入会话冲突，自动使用独立 worktree，否则同样直接修改。Master、只读、分析轮次沿用已有写锁占位行为。后代并发沿用现有 `maxParallel`，超出时排队。
+
+Git 工作树位于 `<仓库>/.clef/worktrees/<名称>`，分支为 `clef/<任务名 slug>-<短 ID>`。Clef 自动把 `.clef/` 写入 Git common dir 的 `info/exclude`，不修改 `.gitignore`。工作树基于源检出的最新提交创建，保留子目录 cwd 映射；源检出的未提交改动不带入，并显示明确提示。会话记录创建时的分支和提交。同一派发树的后代共享根 Worker 的工作树，顶层批量任务各自独立。
+
+会话详情及 hub 卡片提供「合并回 <baseBranch>」和「放弃工作树」，二次确认展示提交与变更文件。合并先自动提交工作树改动，要求源检出仍在记录的分支上，且涉及的文件无未提交改动，再执行 `git merge --no-ff`。冲突时 abort 并报告文件；成功后删除工作树及分支。确认放弃同样删除二者，未提交改动与未合并提交会丢失。续接会话时从 baseBranch 最新提交重新创建，若分支或目录同名则加后缀。Codex、Antigravity、dsh 的可写沙箱会额外放行共享 Git 元数据目录，使 Worker 能在 linked worktree 内提交。
 
 ## 中控版面、分屏与设置
 
@@ -114,6 +118,8 @@ open -a /Applications/Clef.app
 | `agent_reply` | 发送追问或确认决定以续接会话。 |
 | `agent_review` | 继承权限、使用烧脑模型的分析审查。 |
 | `agent_batch` | 并行任务、worktree 隔离与并发排队；可续接 `tasks[].session_id`。 |
+| `agent_merge_worktree` | 预览提交/diff，用户确认后合并回记录的分支并清理。 |
+| `agent_discard_worktree` | 预览未提交改动/未合并提交，确认后放弃工作树及分支。 |
 | `agent_wait` | 单次阻塞、0 模型 Token 等待会话/批次，默认 12 小时、最长 24 小时。 |
 | `agent_view` | 按需查看执行步骤与结果。 |
 | `agent_list_sessions` | 列出托管会话及状态。 |

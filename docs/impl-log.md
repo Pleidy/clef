@@ -711,3 +711,92 @@ tests/workspace-selftest.mjs
 ```
 
 最终工作分支仍为 feat/provider-expansion。全部修改保持未提交，未push、未切分支、未发布、未打tag；未动主检出和全局配置。
+
+## v1.1.x 稳定性与工作树
+
+### 1. 监听服务升级检测
+
+- 健康检查公开 package version 与 monitor/core/adapters/mcp 源文件 mtime+size 指纹；服务启动时计算一次，启动端按磁盘重新计算。
+- 版本/指纹不一致时沿用已验证 monitor PID 与 LISTEN 查询重启，只终止监听服务，不触碰 detached worker。desktop --restart 与自动检测共用实现。
+- 执行端目录失败清除请求缓存，非 JSON 响应显示版本不一致提示与重试入口。
+- 新增临时副本集成测试（指纹/版本变化、复用、独立进程存活）与前端失败重试测试；统一在全部改动后运行回归。
+
+### 2. 启动性能自检
+
+- 设置 `CLEF_STARTUP_TIMING=1` 后，desktop 与 monitor/launch.mjs 共用 `STATE_DIR/logs/startup-timing.log`（默认 `~/.clef/state/logs/startup-timing.log`，遵循 `CLEF_HOME`）。每行 JSON 包含时间、PID、阶段与毫秒耗时；未开启时不创建日志，日志写入失败也不影响启动。
+- desktop 记录每个候选的 `node -p process.versions.node` 耗时、候选路径/版本/是否满足要求、selectNode 总耗时、launch 调用及页面导航完成耗时。确认原实现已在首个 Node ≥22.5 候选匹配时立即 return，保留该行为。
+- launch 记录 ensureMonitor、健康检查就绪、总耗时（包括模块加载）；monitor 记录本进程各 GET 路径首次响应耗时与状态码，覆盖首屏 HTML/CSS/JS、执行端目录、会话列表等请求，不持续记录轮询。
+- 若 monitor 已在未开启计时的环境中运行，需用同一环境重启监听服务以记录请求耗时（例如 `CLEF_STARTUP_TIMING=1 node monitor/launch.mjs --restart`）；desktop 自身的计时取决于启动 desktop 时的环境。
+- 相关测试：`node tests/run-regressions.mjs startup-timing startup-timing-selftest.mjs`，使用临时 HOME/状态目录和动态端口；测试开关、日志内容、冷/热 launch 兼容性，并在 macOS 编译检查完整 desktop 与运行真实 selectNode 的提取测试（失败/旧版候选、首个满足即停）。
+- 本项验收：上述测试通过（1 个脚本、2 组，0 失败/阻塞），完整 Swift 源码使用 `-swift-version 5 -warnings-as-errors -typecheck` 通过；测试临时 HOME/状态目录已清理。实际 WKWebView 页面导航计时待桌面端手动观察日志。
+
+### 3. 仓库内 Git 工作树与合并/放弃
+
+- 新建位置统一为源检出顶层的 `.clef/worktrees/<名称>`，分支 `clef/<任务名 slug>-<短 ID>`。slug 仅含小写英文、数字、连字符；中文标题回退 label/provider。同名路径或分支追加数字后缀。经 `git rev-parse --git-common-dir` 定位 common dir，在其 `info/exclude` 幂等追加 `.clef/`，不改 `.gitignore`；linked worktree 源检出同样适用。
+- isolation 保存 `baseBranch`、`baseCommit`（保留旧 `base` 字段兼容）、源检出、相对子目录。基于提交创建，保留子目录 cwd；源检出脏状态只提示，不复制、不阻止。提示进入 HTTP/MCP 返回文本、会话事件和 UI。
+- `/api/session/merge-worktree`（`confirm`）及 MCP `agent_merge_worktree` 默认仅预览提交数、diff、文件；用户确认后，自动提交 `clef: <标题>`，检查源检出当前分支与涉及文件的未提交状态，再 `git merge --no-ff <branch> -m "merge <branch>: <标题>"`。冲突时 abort，报告冲突文件并保留工作树/分支；成功删除工作树和分支，记录 `mergedAtMs/cleanedAtMs`。源检出不涉及合并的未暂存改动可保留。
+- `/api/session/discard-worktree`（`force`）及 MCP `agent_discard_worktree`（`confirm`）预览并二次确认后执行 `worktree remove --force` 与 `branch -D`。旧 session cleanup 与 batch cleanup 接口兼容新旧布局，统一采用确认放弃语义：**未合并提交不再保留分支**，原测试同步更新该预期。旧版全局工作树仍可清理，删除后续接迁移到仓库内的 `clef/` 分支。
+- 续接已合并/放弃/外部移除的工作树时，从 baseBranch 最新提交重建；原分支或路径仍存在则保留并创建带后缀的新分支/目录。会话显示「已重新创建工作树」，清除旧操作提示。后代与嵌套 batch 共享根 Worker 工作树及原写锁，顶层 batch 即使同 label 也各自独立。共享工作树仍有活动任务时拒绝合并/放弃；生命周期同步更新相关会话、live 和 batch。
+- 会话详情及 hub 展示工作分支 → baseBranch，提供合并/放弃按钮；合并确认含提交、diff、自动提交说明，放弃确认列出将丢失的改动和未合并提交。拒绝原因与冲突文件在会话/hub 持续可见。README 中英文同步。
+
+沙箱内提交（主会话验收时修订）：
+
+- 实测 codex-cli 0.173.0（`codex sandbox -P :workspace`）：workspace-write 沙箱在普通仓库中同样拒绝写入 `.git/index.lock`；工作树场景下即使把 common dir 甚至 `.git/worktrees/<name>` 显式列入 `sandbox_workspace_write.writable_roots`，`.git/worktrees/<name>` 仍被保护，`git add/commit` 失败。Codex 是有意保护 Git 元数据，靠 writable_roots 无法解决。
+- 把 common dir 设为可写还会让沙箱进程能改写主仓库 `.git/hooks`、`.git/config`；这些 hook 之后会在沙箱外的普通 git 操作中执行，等于绕过沙箱。因此撤回 Codex/Antigravity/dsh 的 common dir 可写参数，执行端 argv 与 v1.1.0 保持一致。
+- Worker 不需要自己提交：「合并回 baseBranch」由 Clef 在沙箱外自动提交 `clef: <标题>` 再合并。需要 Worker 在会话中自行提交时，可对该会话使用 turbo（Codex danger-full-access）。
+
+本项验证：全部使用临时 HOME/状态目录、临时 Git 仓库、动态监听端口和 fake CLI，无真实模型请求；未操作主检出、提交、切换工作分支或 push。
+
+- 相关测试共 8 个脚本、52 组通过：`worktrees-selftest`（6）、`workspace-selftest`（9）、`nested-dispatch-selftest`（7）、`optimization-selftest`（8）、`desktop-ui-selftest`（15）、`provider-equivalence-selftest`（1）、`providers-selftest`（5）、`registry-selftest`（1）。通过后仅对后续修正涉及的 worktrees/UI 用例复验。
+- 工作树专项覆盖：位置/exclude/linked 源检出/子目录/脏源提示；预览无写入、token 鉴权、自动提交、no-ff 合并后删除、无关源改动保留、分支错误/脏相关文件拒绝、冲突 abort 后保留、确认放弃、合并/放弃/外部移除后续接、同名分支后缀、旧布局迁移；后代与 nested batch 共享、顶层 batch 独立；MCP 提示及操作、旧 batch 接口。
+- 旧三端 144 组等价快照、新三端 256 组 argv/config 快照均未修改并通过。只更改了清理行为相关断言（确认放弃后分支删除），未更新任何快照。
+- 注册表回归发现第 1 项版本检查依赖 `package.json`，原临时源副本未复制该文件；补齐测试夹具后通过，未改变产品行为。
+- 本轮按主会话要求只跑相关测试，未跑全量；桌面端需手动确认 hub/详情按钮、二次确认、冲突展示、合并后续接与真实 CLI 沙箱内提交。实际 CLI 模型执行不在 fake 测试结论内。
+
+主会话验收修订（第 3 项）：
+
+- 撤回执行端 common dir 可写参数，原因见上方「沙箱内提交」。
+- 嵌套派发的 cwd 优先级恢复为显式 cwd 优先；根 Worker 有工作树时后代仍共享该工作树。
+- 桌面端补充 WKUIDelegate 的 confirm/alert 面板。此前 WKWebView 中 `window.confirm()` 会直接返回 false，合并、放弃和批量清理的确认会静默失败。需要重新构建桌面端才会生效。
+
+### 4. 六个执行端的安装引导
+
+- codex、claude、antigravity、opencode、pi、dsh 的 descriptor 增加 `install` 与实际 `resolveBin`，共享数据/探测实现位于 `core/cli-install.mjs`。包含安装要求、官方命令、已测试/未确认版本、认证方式、文档、搜索顺序及安装生效说明。未确认的最低版本明确标记，不把「已测试版本」用作最低版本门禁。
+- `cli-auth` 先异步探测可执行文件/版本，再复用各端认证探测，区分 `missing`、`version-unmet`、`unauthenticated`、`ok`。保留既有 `warn` 表达超时或暂未确认，避免把网络波动当成未登录。沿用 30 秒缓存、in-flight 合并与 Antigravity 已登录缓存；重新检测同时写入现有失效标记，使其他 MCP 进程观察到更新。
+- Node 运行要求只应用于可确认实际 Node 入口的 pi/dsh（检查 CLI 的 Node shebang 及其实际 Node）；能运行的独立安装/包装器不因 Clef 自身的 Node 版本被误拦。Codex/Claude 的 npm 安装要求与原生二进制的运行要求分开显示。AGY 沿用原有 ≥1.1.1 兼容要求，不声称该值是官方最低版本。
+- OpenCode/pi/dsh 缺失时的摘要改为明确未安装，不再和未登录共用一句话。Claude 的原生环境凭据可用、Relay 提示、OAuth 模式保持区分；探测未确认不增加默认限制。
+- `/api/providers` 增加全部执行端的安装信息，保留原可选执行端列表与实验开关行为。设置页全部六个入口均可点击查看，即使未安装或实验功能未开启。详情含状态、✓/✗ 要求、可复制安装/登录命令、官方文档、查找目录、覆盖变量和重新检测。
+- 新建会话页已确认 missing/version-unmet/unauthenticated 时禁用启动并内联展示引导；新的「重新检测」使用全局委托，设置页和新建页都可生效。已保存的 Clef API Key 可替代原生登录，但仍需要 CLI 可运行；未知状态不拦。`agent_start`/`agent_batch` 启动前同样检查并返回带要求、命令、文档、生效方法的明确错误，全部不可用的批次标记 MCP 错误。
+- 实际查找顺序保持：Codex 是覆盖变量 → Clef Node 同目录 → `/usr/local/bin` → `/opt/homebrew/bin` → PATH；Claude/AGY 是覆盖变量 → `~/.local/bin` → `/usr/local/bin` → `/opt/homebrew/bin` → PATH；OpenCode/pi/dsh 是覆盖变量 → PATH → `~/.local/bin` → `/opt/homebrew/bin` → `/usr/local/bin`。执行端本身不遍历全部 nvm；desktop 的 Node 选择器会查 nvm，并将所选 Node 的 bin 加入 PATH。安装进现有目录后重新检测即可；新增 PATH/nvm、切换运行时、设置 `CLEF_*_BIN` 后需从相应环境重启 Clef 及监听服务。AGY 的覆盖变量是 `CLEF_AGY_BIN`。
+
+官方来源核对（2026-12-07；安装命令仅用于展示，未在本机执行全局安装）：
+
+| 执行端 | 命令、版本与认证依据 |
+| --- | --- |
+| Codex | [官方 README](https://github.com/openai/codex#quickstart) 确认 `npm install -g @openai/codex`、`brew install --cask codex`、`curl -fsSL https://chatgpt.com/codex/install.sh \| sh` 及账号登录；[官方 npm 元数据](https://registry.npmjs.org/@openai%2Fcodex/latest) 当前 0.174.0 的 engines 是 Node ≥16。Clef 已测试 0.173.0 取自主会话实测；官方最低 CLI 版本未确认，不据此限制旧版。 |
+| Claude Code | [官方 setup](https://code.claude.com/docs/en/setup) 确认原生脚本 `curl -fsSL https://claude.ai/install.sh \| bash`、Homebrew cask、`npm install -g @anthropic-ai/claude-code@latest`；macOS ≥13/4 GB/x64/ARM64 等要求。当前 [npm 元数据](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest) 2.1.337 与 setup 一致要求 Node ≥22 安装，运行的是原生二进制；未沿用旧文档 Node ≥18。认证见 [官方 authentication](https://code.claude.com/docs/en/authentication)。最低/已测试 CLI 版本未确认，明确显示。 |
+| Antigravity | [官方 getting started](https://antigravity.google/docs/cli/getting-started) 与 [Google Codelab](https://codelabs.developers.google.com/antigravity-cli-hands-on) 确认 `curl -fsSL https://antigravity.google/cli/install.sh \| bash`、运行 `agy` 后浏览器 Google 登录。Clef 已测 1.5.25 见既有 Stage 0 记录；1.1.1 是适配器既有兼容要求，官方系统/CLI 最低版本未确认。不提供未确认的 npm/brew 安装命令。 |
+| OpenCode | [官方 V1 安装文档](https://opencode.ai/v1/docs/) 确认 `curl -fsSL https://opencode.ai/install \| bash`、`npm install -g opencode-ai`、`brew install anomalyco/tap/opencode`。使用 V1 tap，避免把当前 Homebrew 主公式的 V2 当成实测 V1；已测 1.2.9 见 Stage 4 记录。[官方 CLI 文档](https://opencode.ai/v1/docs/cli/) 提供 `opencode auth login`；npm 包未声明可靠 Node 下限，因此未编造版本条件。 |
+| pi | [官方 README](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) 确认脚本 `curl -fsSL https://pi.dev/install.sh \| sh` 和 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`；[官方 1.8.0 元数据](https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/1.8.0) 明确 Node ≥22.19，bin 为 `pi`。不是旧的 `@mariozechner/pi-coding-agent` 包。[官方 providers](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md) 确认 `/login`、OAuth/API Key。最低 CLI 版本未确认；已测 1.8.0 见 Stage 4。 |
+| dsh | [官方仓库](https://github.com/deepseek-ai/deepseek-harness) 与 [官方 npm 0.2.2-rc.5 元数据](https://registry.npmjs.org/@deepseek-ai%2Fdsh/0.2.2-rc.5) 确认真实发布包 `@deepseek-ai/dsh`、全局 bin `dsh` 和 Node ≥24.9，因此提供 `npm install -g @deepseek-ai/dsh`。headless `DEEPSEEK_API_KEY`/原生账号凭据服务禁用情况依据此前核对的官方 0.2.2-rc.5 headless 发布包与 Stage 4 实测；TUI 账号登录不能被当成 headless 凭据。已测 0.2.2-rc.5，最低 CLI 版本未确认。 |
+
+验证结果（均为临时 HOME/状态目录、fake bin/PATH，未使用模型凭据）：
+
+- 新增 `tests/cli-install-selftest.mjs`：六端 missing/unauthenticated/ok；AGY 低 CLI 版本和 pi/dsh 低 Node 的 version-unmet；要求与检测值；缓存/重新检测；PATH 与覆盖变量；独立包装器和未确认最低版本不被误拦；六端 MCP 错误、批次错误、HTTP 重新检测使 MCP 缓存失效并成功启动 fake Worker；实验关闭时仍返回六个设置入口。2 组通过。
+- 前端真实源码 DOM 测试新增六端可查看、要求/复制/文档/生效说明、四状态、禁用与内联引导、重新检测恢复启动、自定义 Key 替代原生登录、未知状态不拦。全部 UI 测试 16 组通过。测试夹具补齐正确的 providers/allProviders 关系、事件传播及新建页设置加载；真实发现并修复了内联重新检测按钮未绑定的问题。
+- `provider-equivalence-selftest` 旧 144 组等价快照、`providers-selftest` 新 256 组快照均原样通过，未修改任何快照文件。
+- fake dsh 显式使用 fixture API Key，以匹配新增的真实认证检查；认证缓存测试计入版本探测调用；V3 工具列表断言补齐第 3 项已新增的 merge/discard 工具。未回退主会话对第 3 项的修改。
+- 首轮全量：`node tests/run-regressions.mjs installation`，日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-installation-rjdBzf`。修复失败用例后仅定向复验；累计 15/17 个脚本通过、78 组通过，另 1 个 monitor 启动测试失败、1 个浏览器冒烟被阻塞。没有重复运行已通过的整套回归。
+- monitor 启动测试在此受限沙箱中不能通过：直接验证 `/bin/ps -p $$ -o comm=` 得到 `Operation not permitted`，安全重启逻辑因此无法验证旧监听 PID，指纹更新后 PID 未变化。未改第 1 项进程验证逻辑，需主会话在宿主环境重跑 `monitor-startup-selftest.mjs`。
+- 本机 Chrome 无 DevTools；另从 [官方 Chrome for Testing 元数据](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json) 下载 158.0.8127.107 mac-arm64 headless shell，路径 `/private/tmp/clef-installation-chrome-umvs1jyz/chrome-headless-shell-mac-arm64/chrome-headless-shell`。用 `CLEF_TEST_CHROME_BIN` 指向该路径复验，仍被 macOS `bootstrap_check_in ... MachPortRendezvousServer: Permission denied (1100)` 阻塞。未尝试绕过沙箱，需宿主环境运行浏览器冒烟。
+- 手动验证：在六端未安装/旧 Node/未登录的桌面环境查看引导，复制安装命令，安装后重新检测；设置新 PATH/覆盖变量后重启验证；已配置 API Key 的服务商无需原生登录。未执行本分支 add/commit、切分支或 push，未动主检出。
+
+主会话验收修订（第 4 项）：未登录（unauthenticated）不再阻止启动。登录探测可能漏判 API Key、中转或自定义配置；按开放默认原则，只有 missing / version-unmet（CLI 确实无法运行）才阻止。未登录时新建页显示引导但启动按钮可用，MCP 启动结果附带认证命令提示（authNotice）。
+
+### 5. 工作树仅在冲突时使用（用户补充）
+
+- 用户要求："不是所有子会话都需要使用工作树模式，只有会话冲突的时候才需要（比如还有其它会话在更改相关文件），否则直接更改即可。"
+- 单会话原本已是冲突时才处理（按 `workspaceConflictPolicy` 排队或建工作树），不变。
+- `agent_batch` 的 `isolation: auto` 不再为每个可写任务预建工作树：任务直接在原目录修改；冲突策略为 auto 时，批量任务改用 worktree 冲突策略，启动时若同一检出已有其他写入会话，才为该任务创建工作树。显式 `isolation: worktree` 仍强制独立。
+- 冲突以"同一检出是否有其他会话正在写入"判定：启动前无法得知会话将修改哪些文件，因此不做文件级判断。
+- 测试：单个 batch 任务直接修改原目录；两个并发写入任务中只有冲突的一个获得工作树；已有写入会话时两个任务都隔离。

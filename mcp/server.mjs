@@ -15,6 +15,8 @@ import {
   checkDispatchActor,
   checkDispatchTarget,
   setDispatchWaiting,
+  mergeSessionWorktree,
+  cleanupSessionWorktree,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS } from "../adapters/index.mjs";
 import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta } from "../core/store.mjs";
@@ -37,7 +39,7 @@ function checkPinnedOwnership(targetSessionId) {
 }
 
 const ONE_SESSION_HELP =
-  "默认原则：每个需求只开 1 个子会话，不要擅自拆成多个并行子会话。若任务明显可拆分为独立部分，先向用户提议拆分方案（子任务清单、可写任务独立 git worktree 与分支、独立额度消耗），征得同意后再调 agent_batch。";
+  "默认原则：每个需求只开 1 个子会话，不要擅自拆成多个并行子会话。若任务明显可拆分为独立部分，先向用户提议拆分方案（子任务清单、冲突时自动使用独立 git worktree、独立额度消耗），征得同意后再调 agent_batch。";
 
 const WAIT_STRATEGY = process.env.AGENT_BRIDGE_ROLE ? "blocking" : getDescriptor(CALLER)?.callerWaitStrategy || "background-generic";
 const WAIT_HELP =
@@ -175,7 +177,7 @@ const TOOLS = [
   {
     name: "agent_batch",
     description:
-      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务在 Git 仓库内自动分配独立 git worktree 与分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP}`,
+      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务默认直接在原目录修改；仅当启动时同一检出已有其他会话在写入（冲突）才自动分配独立 git worktree 与 clef/ 分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -200,7 +202,7 @@ const TOOLS = [
               isolation: {
                 type: "string",
                 enum: ["auto", "worktree", "shared"],
-                description: "auto（默认）：Git 仓库内可写任务自动独立 worktree；worktree：强制；shared：共享 cwd。",
+                description: "auto（默认）：直接修改原目录，启动时与其他写入会话冲突才自动独立 worktree；worktree：强制独立；shared：共享 cwd 不检测冲突。",
               },
             },
             required: ["prompt"],
@@ -282,6 +284,16 @@ const TOOLS = [
     },
   },
   {
+    name: "agent_merge_worktree",
+    description: "合并工作树回创建时的 baseBranch。默认仅返回提交数和 diff 摘要；向用户展示并确认后传 confirm=true。自动提交工作树改动，主检出分支错误或涉及文件有未提交改动时拒绝；冲突时 abort 并报告文件；成功后删除工作树和分支。",
+    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean", description: "用户确认本次合并后传 true。" } }, required: ["session_id"] },
+  },
+  {
+    name: "agent_discard_worktree",
+    description: "放弃会话工作树。默认仅返回将丢失的改动与提交；向用户说明并二次确认后传 confirm=true，删除工作树和分支，未合并提交与未提交改动将丢失。",
+    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean", description: "用户明确确认丢失列出的改动与提交后传 true。" } }, required: ["session_id"] },
+  },
+  {
     name: "agent_check_update",
     description: "检查 Clef 当前版本与远端 GitHub Releases 更新状态；默认只读检查，仅当明确传入 apply=true（且用户确认）时才触发安装更新并重启。",
     inputSchema: {
@@ -308,6 +320,9 @@ function formatSyncResult(r) {
     `session_id: ${r.sessionId}${r.nativeSessionId ? ` (native: ${r.nativeSessionId})` : ""}`,
     `provider: ${r.provider} | title: ${r.title} | status: ${r.status}${r.durationMs ? ` | duration: ${Math.round(r.durationMs / 1000)}s` : ""}`,
     `[桌面端打开](clef://session/${r.sessionId}) · [浏览器查看](${r.monitorUrl})`,
+    ...(r.workspaceWarning ? [r.workspaceWarning] : []),
+    ...(r.workspaceNotice ? [r.workspaceNotice] : []),
+    ...(r.authNotice ? [r.authNotice] : []),
   ];
   if (r.deniedActions?.length) {
     lines.push(`⚠ 被权限模式拒绝的操作: ${JSON.stringify(r.deniedActions)}`);
@@ -344,8 +359,10 @@ function formatBgResult(r) {
           ];
   return [
     r.queued ? `子会话已排队，等待工作区释放（阻塞者：${(r.blockedBy || []).join(", ") || "前序任务"}）。` : `已后台启动子会话（脱离 MCP 运行，重启不中断）。`,
-    ...(r.isolation?.worktree ? [`worktree: ${r.isolation.worktree} · branch: ${r.isolation.branch}`] : []),
+    ...(r.isolation?.worktree ? [`worktree: ${r.isolation.worktree} · branch: ${r.isolation.branch} · baseBranch: ${r.isolation.baseBranch || "未记录"}`] : []),
     ...(r.workspaceWarning ? [r.workspaceWarning] : []),
+    ...(r.workspaceNotice ? [r.workspaceNotice] : []),
+    ...(r.authNotice ? [r.authNotice] : []),
     `session_id: ${r.sessionId}`,
     `turn_id: ${r.turnId}`,
     `provider: ${r.provider}`,
@@ -369,6 +386,17 @@ async function callTool(id, name, a = {}, meta = {}) {
   }
 
   switch (name) {
+    case "agent_merge_worktree":
+    case "agent_discard_worktree": {
+      const ownErr = checkPinnedOwnership(a.session_id);
+      if (ownErr) return textResult(id, ownErr, true);
+      const result = name === "agent_merge_worktree" ? mergeSessionWorktree({ sessionId: a.session_id, confirm: a.confirm === true }) : cleanupSessionWorktree({ sessionId: a.session_id, force: a.confirm === true });
+      const summary = result.summary;
+      return textResult(id, result.ok ? result.needsConfirm
+        ? `请先征得用户确认：${name === "agent_merge_worktree" ? `合并回 ${summary.baseBranch}` : "放弃工作树，以下改动和未合并提交将丢失"}。\n${JSON.stringify(summary, null, 2)}`
+        : result.merged ? "已合并并删除工作树及分支" : "已放弃并删除工作树及分支"
+        : result.error, !result.ok);
+    }
     case "agent_start": {
       const ownErr = checkPinnedOwnership(a.session_id);
       if (ownErr) return textResult(id, ownErr, true);
@@ -531,7 +559,7 @@ async function callTool(id, name, a = {}, meta = {}) {
             t.state === "failed"
               ? `未启动（${t.error}）`
               : `${t.state === "queued" ? "排队中" : "启动中"} · ${t.readOnly ? "只读" : "可写"}` +
-                (t.worktree ? ` · worktree ${t.worktree}（分支 ${t.branch}）` : ` · ${t.cwd}`)
+                (t.worktree ? ` · worktree ${t.worktree}（分支 ${t.branch}，基于 ${t.baseBranch || "HEAD"}）` : ` · ${t.cwd}`) + (t.workspaceWarning ? `\n  ${t.workspaceWarning}` : "")
           }`
       );
       const batchWaitHint =
@@ -542,7 +570,8 @@ async function callTool(id, name, a = {}, meta = {}) {
             : `0-token 等待全部完成（后台运行后结束当前轮次）：\n${r.waitCommand}`;
       return textResult(
         id,
-        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n${r.message || ""}\n${batchWaitHint}`
+        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n${r.message || ""}\n${batchWaitHint}`,
+        b.tasks.every((task) => task.state === "failed")
       );
     }
 

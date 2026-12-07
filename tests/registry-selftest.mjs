@@ -17,6 +17,7 @@ Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), CODEX_H
 installFakeClis(root);
 mkdirSync(project);
 for (const dir of ["adapters", "core", "mcp", "monitor"]) cpSync(new URL(`../${dir}`, import.meta.url), join(project, dir), { recursive: true });
+cpSync(new URL("../package.json", import.meta.url), join(project, "package.json"));
 writeFileSync(join(project, "adapters", "fake.mjs"), `
 import { parseStreamLine, normalizeUsage, descriptor as codex } from "./codex.mjs";
 import { quoteShell } from "../core/shell.mjs";

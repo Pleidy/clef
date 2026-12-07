@@ -319,7 +319,7 @@ appendEvent(sessionId, {
   masterCaller,
   provider,
 });
-for (const warning of cmdSpec.warnings || []) appendEvent(sessionId, { type: "message", phase: "commentary", turnId, text: warning });
+for (const warning of [job.workspaceWarning, job.workspaceNotice, ...(cmdSpec.warnings || [])].filter(Boolean)) appendEvent(sessionId, { type: "message", phase: "commentary", turnId, text: warning });
 
 syncLive("running", { sandbox: cmdSpec.sandbox });
 writeMeta({

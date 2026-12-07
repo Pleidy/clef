@@ -76,7 +76,11 @@ Each Worker dispatched directly by a Master or user is the **root of its own dis
 
 The Master's own top-level dispatches **do not consume nested budget and are not subject to nested depth, repeated-prompt, or tree concurrency rules**. Existing `agent_batch` parallelism and workspace conflict behavior still apply. Stopping a Master does not introduce a new cascade to all its Workers.
 
-A Worker and its descendants share the tree's workspace write lock, avoiding a parent-waits-for-child deadlock. Different top-level Workers, even under the same Master, follow `workspaceConflictPolicy`: FIFO queue by default, or independent Git worktrees when configured. Non-Git directories queue. Master, Read-only, and analysis turns retain their existing writer-slot behavior. Descendant parallelism uses the existing `maxParallel`; excess tasks queue.
+A Worker and its descendants share the tree's workspace write lock, avoiding a parent-waits-for-child deadlock. Different top-level Workers, even under the same Master, follow `workspaceConflictPolicy`: FIFO queue by default, or independent Git worktrees when configured. Non-Git directories queue. Without a conflict a session edits the checkout directly and no worktree is created; writable `agent_batch` tasks (`isolation: auto`) get their own worktree only if another session is writing to the same checkout when they launch. Master, Read-only, and analysis turns retain their existing writer-slot behavior. Descendant parallelism uses the existing `maxParallel`; excess tasks queue.
+
+Git worktrees live in `<repository>/.clef/worktrees/<name>` on `clef/<task-slug>-<short-id>` branches. Clef adds `.clef/` to the common Git directory's `info/exclude`, without changing `.gitignore`. A worktree starts from the source checkout's latest commit and preserves subdirectory mappings; uncommitted source changes stay in that checkout and produce a visible notice. Metadata records the source branch and commit. Descendants share their root Worker's worktree; top-level batch tasks get separate worktrees.
+
+Session details and hub cards offer **Merge back to <baseBranch>** and **Discard worktree**, with confirmation showing commits and changed files. Merge commits pending worktree changes first, requires the source checkout to be on its recorded branch with no uncommitted changes in affected files, and uses `git merge --no-ff`. Conflicts abort the merge and report their files. A successful merge removes the worktree and branch. Confirmed discard removes both too, losing pending changes and unmerged commits. Continuing a session recreates its worktree from the latest base branch; an existing branch/path gets a suffix. Codex, Antigravity, and dsh receive the shared Git metadata directory as an additional writable directory in their writable sandbox modes, so Workers can commit inside linked worktrees.
 
 ## Hub, Split View & Settings
 
@@ -114,6 +118,8 @@ Run `bash desktop/build.sh` without `--install` to compile only. The build reads
 | `agent_reply` | Resume a session with a follow-up or confirmation decision. |
 | `agent_review` | Deep-model analysis/review with inherited permissions. |
 | `agent_batch` | Run parallel tasks, worktree isolation, and queued slots; can resume `tasks[].session_id`. |
+| `agent_merge_worktree` | Preview commits/diff; merge into the recorded base branch after user confirmation and clean up. |
+| `agent_discard_worktree` | Preview pending changes/unmerged commits; discard the worktree and branch after confirmation. |
 | `agent_wait` | One blocking, zero-model-token wait for sessions/a batch; default 12h, maximum 24h. |
 | `agent_view` | Inspect execution steps/results on demand. |
 | `agent_list_sessions` | List managed sessions and status. |

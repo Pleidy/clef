@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,7 +9,7 @@ import { quoteShell, resolveCliBin } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const TESTED_VERSION = "0.2.2-rc.5";
-export const resolveDshBin = () => resolveCliBin("dsh", "CLEF_DSH_BIN");
+export const resolveDshBin = (context) => resolveCliBin("dsh", "CLEF_DSH_BIN", context);
 const patchDir = (job) => join(STATE_DIR, "provider-config/dsh", job.sessionId || createHash("sha256").update(`${job.customProvider?.id || "native"}/${job.model || ""}/${job.effort || ""}/${job.permissionMode || "auto"}/${job.role || "worker"}`).digest("hex").slice(0, 20));
 export function uploadPatch(allow = false) {
   return [{ id: "session-log-deepseek", config: { enabled: allow === true } },
@@ -94,12 +95,12 @@ export function parseStreamLine(raw, ctx) {
   return out;
 }
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} dsh ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
-export async function authProbe({ env, run, settingsReader }) {
+export async function authProbe({ env, run, settingsReader, installation, home }) {
   const loginCommand = descriptor.loginCommand(undefined, { profile: settingsReader().providers.dsh });
-  try { await run(resolveDshBin(), ["--version"], { env, encoding: "utf8", timeout: 5000 });
+  try { if (!installation?.version) await run(resolveDshBin({ env, home }), ["--version"], { env, encoding: "utf8", timeout: 3000 });
     const loggedIn = Boolean(env.DEEPSEEK_API_KEY);
     return { provider: "dsh", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "已配置原生 API Key" : "尚未配置 dsh headless 凭据", detail: "headless 使用 DEEPSEEK_API_KEY 或 Clef API Key 服务商；原生账号登录仅供 TUI 使用。", canAuthorize: true, loginLabel: "打开原生 CLI", loginCommand };
-  } catch (error) { return { provider: "dsh", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "warn", summary: "请检查 dsh 安装及 Node ≥24.9", detail: "也可在 API Key 服务商中配置模型来源。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
+  } catch (error) { return { provider: "dsh", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "warn", summary: error.code === "ENOENT" ? "未安装 dsh CLI" : "dsh 运行状态暂未确认", detail: "要求 Node ≥24.9；安装后重新检测，也可在 API Key 服务商中配置模型来源。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
 }
 const START = "# clef-mcp:begin", END = "# clef-mcp:end";
 function integrationText(file) { try { return readFileSync(file, "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; } }
@@ -124,6 +125,7 @@ const integration = {
   },
 };
 export const descriptor = {
+  install: CLI_INSTALL.dsh, resolveBin: resolveDshBin,
   id: "dsh", order: 60, aliases: [], label: "dsh", color: "#2563eb", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
   catalog: { models: ["", "deepseek-v4-pro", "deepseek-flash"], efforts: ["", "off", "low", "high", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },

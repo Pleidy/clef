@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { join } from "node:path";
 import { resolvePermissionMode, PERMISSION_MODES } from "../core/permissions.mjs";
 import { APP_ROOT } from "../core/store-base.mjs";
@@ -5,7 +6,7 @@ import { quoteShell, resolveCliBin } from "../core/shell.mjs";
 import { CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS, CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
-export const resolveOpenCodeBin = () => resolveCliBin("opencode", "CLEF_OPENCODE_BIN");
+export const resolveOpenCodeBin = (context) => resolveCliBin("opencode", "CLEF_OPENCODE_BIN", context);
 export function permissionConfig(mode = "auto", version = "1.2.9") {
   const bash = mode === "turbo" ? "allow" : {
     "*": mode === "auto" ? "allow" : "deny",
@@ -85,12 +86,16 @@ export async function listModels({ run, item, validModel }) {
   const result = await run(resolveOpenCodeBin(), ["models"], { encoding: "utf8", timeout: 15000 });
   return String(result.stdout).split(/\r?\n/).map((s) => s.trim()).filter((id) => validModel(id) && id.includes("/")).map((id) => item(id));
 }
-export async function authProbe({ run, env }) {
+export async function authProbe({ run, env, home }) {
   const loginCommand = descriptor.loginCommand();
-  try { const result = await run(resolveOpenCodeBin(), ["auth", "list"], { env, encoding: "utf8", timeout: 10000 });
+  try { const result = await run(resolveOpenCodeBin({ env, home }), ["auth", "list"], { env, encoding: "utf8", timeout: 5000 });
     const loggedIn = /[1-9]\d* credentials?|●|✓/.test(result.stdout || "");
     return { provider: "opencode", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "本机已配置服务商" : "尚未配置 OpenCode 服务商", detail: "使用本机 OpenCode 配置，或选择 Clef API Key 服务商。", canAuthorize: true, loginLabel: "终端登录", loginCommand };
-  } catch (error) { return { provider: "opencode", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "unauthenticated", summary: "请在本机检查 OpenCode 登录状态", detail: "检查 CLI 安装，或选择 Clef API Key 服务商。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
+  } catch (error) {
+    const missing = error.code === "ENOENT", unknown = error.killed || error.code === "ETIMEDOUT";
+    return { provider: "opencode", installed: !missing, loggedIn: false, status: missing ? "missing" : unknown ? "warn" : "unauthenticated",
+      summary: missing ? "未安装 OpenCode CLI" : unknown ? "OpenCode 授权暂未确认" : "尚未配置 OpenCode 服务商", detail: missing ? "请安装后重新检测。" : "运行 opencode auth login，或选择 Clef API Key 服务商。", canAuthorize: !missing, loginCommand };
+  }
 }
 const integration = {
   files: (home) => ({ opencode: join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "opencode/opencode.json") }),
@@ -105,6 +110,7 @@ const integration = {
   },
 };
 export const descriptor = {
+  install: CLI_INSTALL.opencode, resolveBin: resolveOpenCodeBin,
   id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#3b82f6", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },

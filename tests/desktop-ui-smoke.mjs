@@ -174,7 +174,7 @@ try {
   assert(await evaluate(`!document.getElementById('detail-stream').textContent.includes('agent_bridge_question') && !document.getElementById('detail-stream').textContent.includes('"waitingInput"')`));
   await evaluate("document.getElementById('btn-bridge-info').click()");
   await waitFor("document.querySelectorAll('.integration-row').length===3");
-  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('[data-guardrails-text]').length===3"));
+  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('[data-guardrails-text]').length===6"));
   assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker').open"));
   await evaluate("document.getElementById('btn-add-custom-provider').click()");
   assert(await evaluate("document.getElementById('custom-provider-picker').open && document.querySelector('[data-custom-template=deepseek]')?.textContent==='DeepSeek' && document.querySelectorAll('[data-custom-template]').length===2"));

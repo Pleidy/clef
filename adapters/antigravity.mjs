@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 /**
  * Antigravity CLI (`agy`) adapter.
  *
@@ -74,10 +75,10 @@ const AGY_WRITABLE_ALLOW = [
   "command(curl *)",
 ];
 
-export function resolveAgyBin() {
-  if (process.env.CLEF_AGY_BIN) return process.env.CLEF_AGY_BIN;
+export function resolveAgyBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
+  if (env.CLEF_AGY_BIN) return env.CLEF_AGY_BIN;
   const candidates = [
-    join(homedir(), ".local", "bin", "agy"),
+    join(home, ".local", "bin", "agy"),
     "/usr/local/bin/agy",
     "/opt/homebrew/bin/agy",
   ];
@@ -451,7 +452,7 @@ function isTimeoutOrTransientErr(err) {
 }
 
 export async function authProbe({ home, run, env, now, stateDir, previousOk = null }) {
-  const bin = resolveAgyBin();
+  const bin = resolveAgyBin({ env, home });
   const loginCommand = descriptor.loginCommand();
   const localOnboarded = readAgyLocalOnboarding(home);
   try {
@@ -584,6 +585,7 @@ const integration = {
 };
 
 export const descriptor = {
+  install: CLI_INSTALL.antigravity, resolveBin: resolveAgyBin,
   id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#4285f4", binEnv: "CLEF_AGY_BIN", binName: "agy",
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },

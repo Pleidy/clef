@@ -37,13 +37,16 @@ import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.m
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
 import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
-import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
+import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
+import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
+import { monitorIdentity } from "../core/monitor-runtime.mjs";
+import { logStartupTiming } from "../core/startup-timing.mjs";
 import { updater } from "../core/updater.mjs";
 import { normalizeUsage } from "../core/usage.mjs";
 import {
@@ -71,6 +74,8 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
 const HOST = "127.0.0.1";
+const MONITOR_IDENTITY = monitorIdentity();
+const startupRequests = process.env.CLEF_STARTUP_TIMING === "1" ? new Set() : null;
 const THINKING_GAP_MS = 10_000;
 const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -431,6 +436,8 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     worktreeRoot: meta.worktreeRoot || live?.worktreeRoot || "",
     queueInfo: live?.queueInfo || meta.queueInfo || null,
     isolation: meta.isolation ? { ...meta.isolation, ...(includeDetail ? { diff: inspectWorktreeDiff(meta.isolation) } : {}) } : null,
+    workspaceWarning: meta.workspaceWarning || "",
+    workspaceNotice: meta.workspaceNotice || "",
     roleLabel: meta.roleLabel || "", runId: meta.runId || "", runTitle: meta.runTitle || "", workflowStage: meta.workflowStage || "",
     ...Object.fromEntries(["rootSessionId", "parentSessionId", "depth", "promptHash"].filter((key) => meta[key] !== undefined).map((key) => [key, meta[key]])),
     dispatchBudget: (() => { const tree = !isDispatchMaster(meta) && readDispatchTree(meta.rootSessionId); return tree?.schemaVersion === 2 ? { used: tree.used, limit: tree.limit } : undefined; })(),
@@ -561,7 +568,7 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
   const runningCount = sessions.filter(running).length;
   const waitingHighCount = sessions.filter(waitingHigh).length;
   const sig = sessions.map((s) => [s.sessionId, s.source, s.status, s.title, s.provider, s.chainOwner, s.updatedAtMs, s.totalTurns,
-    s.fileSize, s.lastTurnStepsCount, s.currentStep?.kind, s.currentStep?.label, s.currentStep?.lastActionLabel, s.deniedCount].join(":" )).join("|");
+    s.fileSize, s.lastTurnStepsCount, s.currentStep?.kind, s.currentStep?.label, s.currentStep?.lastActionLabel, s.deniedCount, JSON.stringify(s.isolation)].join(":" )).join("|");
   const etag = createHash("sha256").update(JSON.stringify([masterSessionId, scope, source, provider, caller, statusFilter, counts, desktop, sig])).digest("hex");
   return { masterSessionId: masterSessionId || null, scope, source, provider, caller, statusFilter, counts,
     sourceCounts: { bridge: bridge.length, native: nativeCount }, runningCount, waitingHighCount, desktop,
@@ -606,6 +613,9 @@ function buildBatchInfo(batchId) {
       branch: t.retainedBranch || t.branch,
       worktree: t.worktree,
       base: t.base,
+      baseBranch: t.baseBranch,
+      baseCommit: t.baseCommit,
+      mergedAtMs: t.mergedAtMs || null,
       cleanedAtMs: t.cleanedAtMs || null,
       branchRetained: Boolean(t.branchRetained),
       durationMs: live?.durationMs || t.durationMs || null,
@@ -733,14 +743,15 @@ function validateProfile(cfg, provider, extra = []) {
 
 export function providersPayload() {
   const settings = readSettings(), visible = visibleProviderIds(settings);
-  return { ok: true, defaultProvider: settings.defaultProvider,
-    providers: visible.map((id) => {
+  const allProviders = PROVIDER_IDS.map((id) => {
       const d = getDescriptor(id);
-      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview,
+      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview, install: d.install,
         catalog: d.catalog, defaults: d.defaults, customProtocols: d.customProtocols, capabilities: d.capabilities,
         successRule: d.successRule, interruptSignal: d.interruptSignal, callerWaitStrategy: d.callerWaitStrategy,
         loginCommand: d.loginCommand?.(undefined, { profile: settings.providers[id] }) || "", auth: Boolean(d.authProbe), integration: Boolean(d.integration) };
-    }),
+    });
+  return { ok: true, defaultProvider: settings.defaultProvider, installActivation: INSTALL_ACTIVATION,
+    providers: allProviders.filter((provider) => visible.includes(provider.id)), allProviders,
     templates: CUSTOM_PROVIDER_TEMPLATES,
     protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)), requiresExperimental: driversForProtocol(id).length > 0 && !driversForProtocol(id).some((driver) => visible.includes(driver)) })),
   };
@@ -1104,6 +1115,12 @@ export const server = createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
   const p = url.pathname;
 
+  if (startupRequests && req.method === "GET" && !startupRequests.has(p)) {
+    startupRequests.add(p);
+    const started = performance.now();
+    res.once("finish", () => logStartupTiming("monitor.firstRequest", performance.now() - started, { path: p, status: res.statusCode }));
+  }
+
   if (req.method === "GET" && (p === "/" || p === "/index.html")) {
     return sendStatic(res, "index.html", "text/html; charset=utf-8", (html) =>
       html.replace("</head>", `  <meta name="bridge-token" content="${BRIDGE_TOKEN}" />\n</head>`)
@@ -1126,7 +1143,7 @@ export const server = createServer(async (req, res) => {
     }
   }
   if (req.method === "GET" && p === "/api/health") {
-    return sendJson(res, { ok: true, pid: process.pid, port: PORT });
+    return sendJson(res, { ok: true, pid: process.pid, port: PORT, ...MONITOR_IDENTITY });
   }
   if (req.method === "GET" && p === "/api/quota") return sendJson(res, { ok: true, quotas: quotaReader.inspect() });
   if (req.method === "POST" && p === "/api/batch/cleanup") {
@@ -1318,6 +1335,7 @@ export const server = createServer(async (req, res) => {
     try {
       const provider = (url.searchParams.get("provider") || "").trim();
       const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
+      if (force) cliAuth.clearCache(provider);
       const data = await cliAuth.inspect({ provider, force });
       return sendJson(res, { ok: true, ...data });
     } catch (error) {
@@ -1374,12 +1392,12 @@ export const server = createServer(async (req, res) => {
     try { return sendJson(res, await toggleIntegration(body.target, body.enabled)); }
     catch (e) { return sendJson(res, { ok: false, error: e.message, state: getIntegrations() }, 400); }
   }
-  if (req.method === "POST" && ["/api/session/promote-worktree", "/api/session/cleanup-worktree"].includes(p)) {
+  if (req.method === "POST" && ["/api/session/promote-worktree", "/api/session/cleanup-worktree", "/api/session/discard-worktree", "/api/session/merge-worktree"].includes(p)) {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     const body = await readJsonBody(req, 4096);
-    objectFields(body, p.endsWith("cleanup-worktree") ? ["sessionId", "force"] : ["sessionId"], "worktree 请求");
-    if (typeof body.sessionId !== "string" || (body.force !== undefined && typeof body.force !== "boolean")) return sendJson(res, { ok: false, error: "会话或 force 参数无效" }, 400);
-    const result = p.endsWith("promote-worktree") ? await promoteQueuedToWorktree(body.sessionId) : cleanupSessionWorktree(body);
+    objectFields(body, p.endsWith("promote-worktree") ? ["sessionId"] : p.endsWith("merge-worktree") ? ["sessionId", "confirm"] : ["sessionId", "force"], "worktree 请求");
+    if (typeof body.sessionId !== "string" || (body.force !== undefined && typeof body.force !== "boolean") || (body.confirm !== undefined && typeof body.confirm !== "boolean")) return sendJson(res, { ok: false, error: "会话或确认参数无效" }, 400);
+    const result = p.endsWith("promote-worktree") ? await promoteQueuedToWorktree(body.sessionId) : p.endsWith("merge-worktree") ? mergeSessionWorktree(body) : cleanupSessionWorktree(body);
     return sendJson(res, result, result.ok ? 200 : 400);
   }
   if (req.method === "POST" && p === "/api/session/resolve-waiting") {

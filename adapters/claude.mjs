@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { open, readFile, readdir, stat } from "node:fs/promises";
 /**
  * Claude Code CLI adapter (`claude -p --output-format stream-json --verbose`).
@@ -27,10 +28,10 @@ export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
   env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: "" },
 });
 
-export function resolveClaudeBin() {
-  if (process.env.CLEF_CLAUDE_BIN) return process.env.CLEF_CLAUDE_BIN;
+export function resolveClaudeBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
+  if (env.CLEF_CLAUDE_BIN) return env.CLEF_CLAUDE_BIN;
   const candidates = [
-    join(homedir(), ".local", "bin", "claude"),
+    join(home, ".local", "bin", "claude"),
     "/usr/local/bin/claude",
     "/opt/homebrew/bin/claude",
   ];
@@ -390,7 +391,7 @@ const CLAUDE_STRIP_ENV = [
 ];
 
 export async function authProbe({ home, run, settingsReader, env }) {
-  const bin = resolveClaudeBin();
+  const bin = resolveClaudeBin({ env, home });
   const settings = settingsReader();
   const claudeCfg = settings.providers?.claude || {};
   const { relayHost, hasRelayCreds } = readClaudeRelayHint(home);
@@ -402,6 +403,7 @@ export async function authProbe({ home, run, settingsReader, env }) {
 
   let oauthStatus = null;
   let missing = false;
+  let probeUnknown = false;
   try {
     const { stdout = "" } = await run(bin, ["--settings", CLAUDE_OAUTH_SETTINGS, "auth", "status"], {
       env: cleanEnv,
@@ -415,6 +417,7 @@ export async function authProbe({ home, run, settingsReader, env }) {
     else if (err?.stdout) {
       try { oauthStatus = JSON.parse(err.stdout); } catch {}
     }
+    probeUnknown = !missing && !oauthStatus;
   }
 
   if (missing) {
@@ -458,7 +461,7 @@ export async function authProbe({ home, run, settingsReader, env }) {
     };
   }
 
-  if (relayHost || hasRelayCreds) {
+  if (authMode !== "oauth" && (relayHost || hasRelayCreds)) {
     return {
       provider: "claude",
       installed: true,
@@ -475,16 +478,19 @@ export async function authProbe({ home, run, settingsReader, env }) {
     };
   }
 
+  if (authMode !== "oauth" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((key) => env[key])) {
+    return { provider: "claude", installed: true, loggedIn: true, status: "ok", method: "native_env", summary: "本机环境认证已配置", detail: "CLI 将使用本机环境中的认证配置；未远端校验密钥。", canAuthorize: true, loginCommand, loginLabel: "发起官方 OAuth 授权" };
+  }
   return {
     provider: "claude",
     installed: true,
     loggedIn: false,
     oauthLoggedIn: false,
     relayHost: "",
-    status: "unauthenticated",
+    status: probeUnknown ? "warn" : "unauthenticated",
     method: "none",
-    summary: "尚未授权 Claude Code CLI",
-    detail: "无需安装 Claude 桌面版，点击右侧按钮将拉起浏览器完成官方 OAuth 登录。",
+    summary: probeUnknown ? "Claude Code 授权暂未确认" : "尚未授权 Claude Code CLI",
+    detail: probeUnknown ? "授权探测失败或超时，请重新检测。" : "无需安装 Claude 桌面版，点击右侧按钮将拉起浏览器完成官方 OAuth 登录。",
     loginCommand,
     loginLabel: "发起官方 OAuth 授权",
     canAuthorize: true,
@@ -606,6 +612,7 @@ const integration = {
 };
 
 export const descriptor = {
+  install: CLI_INSTALL.claude, resolveBin: resolveClaudeBin,
   id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#d97757", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
   catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
