@@ -1740,3 +1740,5 @@ dialog.provider-template-picker { width:300px; max-width:calc(100vw - 40px); ins
 .custom-template-field select { width: 100%; }
 
 .provider-preview { font-size: 10px; color: var(--text-muted, #64748b); font-weight: 400; margin-left: 4px; }
+/* Visible across settings and the new-session dialog when the registry is unavailable. */
+.registry-error { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10000; max-width: 90vw; padding: 12px 16px; border: 1px solid #e3a043; border-radius: 8px; background: #fff4dc; color: #6d4511; box-shadow: 0 4px 20px #0002; }

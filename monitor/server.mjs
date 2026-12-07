@@ -44,6 +44,7 @@ import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
+import { monitorIdentity } from "../core/monitor-runtime.mjs";
 import { updater } from "../core/updater.mjs";
 import { normalizeUsage } from "../core/usage.mjs";
 import {
@@ -71,6 +72,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
 const HOST = "127.0.0.1";
+const MONITOR_IDENTITY = monitorIdentity();
 const THINKING_GAP_MS = 10_000;
 const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -1126,7 +1128,7 @@ export const server = createServer(async (req, res) => {
     }
   }
   if (req.method === "GET" && p === "/api/health") {
-    return sendJson(res, { ok: true, pid: process.pid, port: PORT });
+    return sendJson(res, { ok: true, pid: process.pid, port: PORT, ...MONITOR_IDENTITY });
   }
   if (req.method === "GET" && p === "/api/quota") return sendJson(res, { ok: true, quotas: quotaReader.inspect() });
   if (req.method === "POST" && p === "/api/batch/cleanup") {

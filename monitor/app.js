@@ -2275,8 +2275,11 @@
     if (force) registryRequest = null;
     registryRequest ||= (async () => {
       const response = await fetch("/api/providers");
-      const data = await response.json();
+      let data;
+      try { data = await response.json(); }
+      catch { throw new Error("监听服务版本与页面不一致，请重新打开 Clef 或点击重试"); }
       if (!response.ok || !data.ok) throw new Error(data.error || "执行端目录读取失败");
+      $("provider-registry-error").classList.add("hidden");
       state.providers = data.providers;
       state.protocols = data.protocols;
       state.providerTemplates = data.templates || [];
@@ -2293,9 +2296,23 @@
       $("provider-filters").innerHTML = '<button class="filter-chip active" data-provider="all">全部</button>' + state.providers.map((provider) => `<button class="filter-chip" data-provider="${esc(provider.id)}" title="${esc(provider.label)}">${esc(provider.shortLabel || provider.label)}</button>`).join("");
       updateFilterUI();
       return data;
-    })();
+    })().catch((error) => {
+      registryRequest = null;
+      $("provider-registry-message").textContent = `执行端目录读取失败：${error.message}。请点击重试。`;
+      $("provider-registry-error").classList.remove("hidden");
+      throw error;
+    });
     return registryRequest;
   }
+
+  $("provider-registry-retry").addEventListener("click", async () => {
+    try {
+      await loadProviderRegistry(true);
+      await loadSettingsData(true);
+      renderSettingsProviders();
+      populateProviderChoices();
+    } catch {}
+  });
 
   async function loadSettingsData(force = false) {
     if (state.settingsLoaded && !force) return state.settings;

@@ -711,3 +711,12 @@ tests/workspace-selftest.mjs
 ```
 
 最终工作分支仍为 feat/provider-expansion。全部修改保持未提交，未push、未切分支、未发布、未打tag；未动主检出和全局配置。
+
+## v1.1.x 稳定性与工作树
+
+### 1. 监听服务升级检测
+
+- 健康检查公开 package version 与 monitor/core/adapters/mcp 源文件 mtime+size 指纹；服务启动时计算一次，启动端按磁盘重新计算。
+- 版本/指纹不一致时沿用已验证 monitor PID 与 LISTEN 查询重启，只终止监听服务，不触碰 detached worker。desktop --restart 与自动检测共用实现。
+- 执行端目录失败清除请求缓存，非 JSON 响应显示版本不一致提示与重试入口。
+- 新增临时副本集成测试（指纹/版本变化、复用、独立进程存活）与前端失败重试测试；统一在全部改动后运行回归。

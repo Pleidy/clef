@@ -166,6 +166,7 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/batch/cleanup") return response(cleanupNeedsConfirm && !JSON.parse(options.body).force
     ? { ok: true, needsConfirm: true, summary: { changedFiles: ["?? unsaved.txt"], unmergedCommits: ["abc new commit"] } }
     : { ok: true, cleaned: true, branchRetained: true });
+  if (url.pathname === "/api/providers" && registryFailure) return { ok: false, json: async () => { throw new SyntaxError("Unexpected token <"); } };
   if (url.pathname === "/api/providers") return response({ ok: true, defaultProvider: "codex", providers: [
     ...PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || window.__testUi?.state?.settings?.experimentalProviders).map((id) => getDescriptor(id)),
     { ...getDescriptor("codex"), id: "fake", aliases: [], label: "Fixture Driver", customProtocols: ["anthropic"], capabilities: { ...getDescriptor("codex").capabilities, master: false } },
@@ -200,6 +201,7 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
   return response({ ok: true });
 };
+let registryFailure = false;
 const window = { innerWidth: 1300, addEventListener() {}, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
 let timer = 0;
 function boot(search = "", width = 1300) {
@@ -1044,3 +1046,12 @@ window.__testUi.state.settings.experimentalProviders = false;
 await window.__testUi.loadProviderRegistry(true); window.__testUi.populateProviderChoices();
 assert(!$("new-provider-tabs").innerHTML.includes("OpenCode"));
 console.log("PASS stage4 UI: registry experimental visibility on/off; dsh preview/upload switch; generic deniedAction and immediate turbo resume");
+
+registryFailure = true;
+await assert.rejects(window.__testUi.loadProviderRegistry(true), /监听服务版本与页面不一致/);
+assert(!$('provider-registry-error').classList.contains('hidden'));
+registryFailure = false;
+await window.__testUi.loadProviderRegistry();
+assert($('provider-registry-error').classList.contains('hidden'));
+assert(window.__testUi.state.providers.length > 0);
+console.log("PASS registry UI: non-JSON failure is visible and a subsequent request succeeds without a cached rejection");

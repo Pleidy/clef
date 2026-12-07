@@ -15,6 +15,7 @@ import { resolvePermissionMode } from "./permissions.mjs";
 import { readSettings } from "./store.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
+import { monitorIdentity, stopMonitorListener } from "./monitor-runtime.mjs";
 import { canQueueSession, enqueueMessage, readQueuedMessages, removeQueuedMessage, updateQueue } from "./store.mjs";
 import { getDescriptor, driversForProtocol, normalizeProvider } from "../adapters/index.mjs";
 import {
@@ -68,15 +69,18 @@ export function buildEffectivePrompt(prompt, { isNew, readOnly, role = "worker",
   return parts.join("\n\n");
 }
 
-export async function ensureMonitorRunning() {
+export async function ensureMonitorRunning({ restart = false } = {}) {
   if (!existsSync(MONITOR_SCRIPT)) return false;
+  const expected = monitorIdentity();
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 800);
-    const res = await fetch(`${MONITOR_URL}/api/health`, { signal: ctrl.signal });
-    clearTimeout(t);
-    if (res.ok) return true;
+    const res = await fetch(`${MONITOR_URL}/api/health`, { signal: AbortSignal.timeout(800) });
+    if (res.ok) {
+      const health = await res.json();
+      if (!restart && health.version === expected.version && health.fingerprint === expected.fingerprint) return true;
+      restart = true;
+    }
   } catch {}
+  if (restart) await stopMonitorListener(MONITOR_PORT);
 
   try {
     ensureDirs();
