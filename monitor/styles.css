@@ -386,6 +386,9 @@ html, body { height: 100%; width: 100%; background: var(--bg); color: var(--fg);
 }
 .meta-left { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.detail-worktree { flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.detail-worktree > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.worktree-note { margin-top: 6px; font-size: 12px; color: var(--warn); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .detail-chain-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 6px; overflow-x: auto;

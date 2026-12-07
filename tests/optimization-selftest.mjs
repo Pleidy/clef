@@ -238,18 +238,18 @@ try {
   const makeTask = (label) => ({ index: 0, state: "done", label, provider: "codex", ...runner.makeWorktree(repo, "codex", label, label) });
   const batch = (id, task) => json(store.batchPath(id), { id, tasks: [task] });
   const clean = makeTask("clean"); batch("clean", clean);
-  assert(runner.cleanupBatchWorktree({ batchId: "clean", taskIndex: 0 }).cleaned); assert(!existsSync(clean.worktree)); assert(!git(repo, "branch", "--list", clean.branch));
+  assert(runner.cleanupBatchWorktree({ batchId: "clean", taskIndex: 0, force: true }).cleaned); assert(!existsSync(clean.worktree)); assert(!git(repo, "branch", "--list", clean.branch));
   const dirty = makeTask("dirty"); put(join(dirty.worktree, "unsaved.txt"), "retain until confirmed"); batch("dirty", dirty);
   const dirtyResult = runner.cleanupBatchWorktree({ batchId: "dirty", taskIndex: 0 }); assert(dirtyResult.needsConfirm); assert(dirtyResult.summary.changedFiles.length); assert(existsSync(dirty.worktree));
   assert((await post("/api/batch/cleanup", { batchId: "dirty", taskIndex: 0, force: true })).data.cleaned);
   const committed = makeTask("committed"); put(join(committed.worktree, "new.txt"), "new commit"); git(committed.worktree, "add", ".");
   const newCommit = commitTree(committed.worktree, git(committed.worktree, "write-tree"), git(committed.worktree, "rev-parse", "HEAD")); git(committed.worktree, "update-ref", "HEAD", newCommit); batch("committed", committed);
   const needsConfirm = await post("/api/batch/cleanup", { batchId: "committed", taskIndex: 0 }); assert(needsConfirm.data.needsConfirm); assert.equal(needsConfirm.data.summary.unmergedCommits.length, 1);
-  assert((await post("/api/batch/cleanup", { batchId: "committed", taskIndex: 0, force: true })).data.branchRetained); assert.equal(git(repo, "rev-parse", committed.branch), newCommit);
+  assert.equal((await post("/api/batch/cleanup", { batchId: "committed", taskIndex: 0, force: true })).data.branchRetained, false); assert(!git(repo, "branch", "--list", committed.branch));
   const detached = makeTask("detached"); git(detached.worktree, "switch", "--detach"); put(join(detached.worktree, "detached.txt"), "detached commit"); git(detached.worktree, "add", ".");
   const detachedHead = commitTree(detached.worktree, git(detached.worktree, "write-tree"), git(detached.worktree, "rev-parse", "HEAD")); git(detached.worktree, "update-ref", "HEAD", detachedHead); batch("detached", detached);
   assert(runner.cleanupBatchWorktree({ batchId: "detached", taskIndex: 0 }).needsConfirm);
-  const recovered = runner.cleanupBatchWorktree({ batchId: "detached", taskIndex: 0, force: true }); assert(recovered.retainedBranch); assert.equal(git(repo, "rev-parse", recovered.retainedBranch), detachedHead);
+  const discarded = runner.cleanupBatchWorktree({ batchId: "detached", taskIndex: 0, force: true }); assert(discarded.cleaned); assert(!git(repo, "branch", "--list", detached.branch)); assert(!existsSync(detached.worktree));
   const active = makeTask("active"); batch("active", { ...active, state: "running" }); assert.equal(runner.cleanupBatchWorktree({ batchId: "active", taskIndex: 0, force: true }).ok, false);
   store.upsertSessionMeta("worktree-detail", { provider: "codex", cwd: root, batchId: "active", status: "completed" }); await buildSingleDetail("worktree-detail");
   const waitId = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -260,7 +260,7 @@ try {
   const waitResult = await waitForTargets({ batchId: "wait-readonly", timeoutSec: 1 });
   assert.match(waitResult.text, /1 项工作区变更/); assert(beforeIndex.equals(readFileSync(indexFile)), "wait must never intent-to-add untracked files");
   assert(!existsSync(join(root, "UNSAFE_FSMONITOR")));
-  console.log("PASS optimization worktree: clean removal/branch -d; dirty+new-commit confirmation; force preserves new-commit branch; active rejected; fsmonitor/hooks suppressed");
+  console.log("PASS optimization worktree: clean removal/branch -d; dirty+new-commit confirmation; confirmed discard removes branch and unmerged commits; active rejected; fsmonitor/hooks suppressed");
 
   const osc = "before\x1b]52;c;clipboard\x07middle\x1b]7701;unsafe\x1b\\after\x1b[31mred";
   assert.equal(store.stripTerminalOsc(osc), "beforemiddleafter\x1b[31mred");

@@ -729,3 +729,32 @@ tests/workspace-selftest.mjs
 - 若 monitor 已在未开启计时的环境中运行，需用同一环境重启监听服务以记录请求耗时（例如 `CLEF_STARTUP_TIMING=1 node monitor/launch.mjs --restart`）；desktop 自身的计时取决于启动 desktop 时的环境。
 - 相关测试：`node tests/run-regressions.mjs startup-timing startup-timing-selftest.mjs`，使用临时 HOME/状态目录和动态端口；测试开关、日志内容、冷/热 launch 兼容性，并在 macOS 编译检查完整 desktop 与运行真实 selectNode 的提取测试（失败/旧版候选、首个满足即停）。
 - 本项验收：上述测试通过（1 个脚本、2 组，0 失败/阻塞），完整 Swift 源码使用 `-swift-version 5 -warnings-as-errors -typecheck` 通过；测试临时 HOME/状态目录已清理。实际 WKWebView 页面导航计时待桌面端手动观察日志。
+
+### 3. 仓库内 Git 工作树与合并/放弃
+
+- 新建位置统一为源检出顶层的 `.clef/worktrees/<名称>`，分支 `clef/<任务名 slug>-<短 ID>`。slug 仅含小写英文、数字、连字符；中文标题回退 label/provider。同名路径或分支追加数字后缀。经 `git rev-parse --git-common-dir` 定位 common dir，在其 `info/exclude` 幂等追加 `.clef/`，不改 `.gitignore`；linked worktree 源检出同样适用。
+- isolation 保存 `baseBranch`、`baseCommit`（保留旧 `base` 字段兼容）、源检出、相对子目录。基于提交创建，保留子目录 cwd；源检出脏状态只提示，不复制、不阻止。提示进入 HTTP/MCP 返回文本、会话事件和 UI。
+- `/api/session/merge-worktree`（`confirm`）及 MCP `agent_merge_worktree` 默认仅预览提交数、diff、文件；用户确认后，自动提交 `clef: <标题>`，检查源检出当前分支与涉及文件的未提交状态，再 `git merge --no-ff <branch> -m "merge <branch>: <标题>"`。冲突时 abort，报告冲突文件并保留工作树/分支；成功删除工作树和分支，记录 `mergedAtMs/cleanedAtMs`。源检出不涉及合并的未暂存改动可保留。
+- `/api/session/discard-worktree`（`force`）及 MCP `agent_discard_worktree`（`confirm`）预览并二次确认后执行 `worktree remove --force` 与 `branch -D`。旧 session cleanup 与 batch cleanup 接口兼容新旧布局，统一采用确认放弃语义：**未合并提交不再保留分支**，原测试同步更新该预期。旧版全局工作树仍可清理，删除后续接迁移到仓库内的 `clef/` 分支。
+- 续接已合并/放弃/外部移除的工作树时，从 baseBranch 最新提交重建；原分支或路径仍存在则保留并创建带后缀的新分支/目录。会话显示「已重新创建工作树」，清除旧操作提示。后代与嵌套 batch 共享根 Worker 工作树及原写锁，顶层 batch 即使同 label 也各自独立。共享工作树仍有活动任务时拒绝合并/放弃；生命周期同步更新相关会话、live 和 batch。
+- 会话详情及 hub 展示工作分支 → baseBranch，提供合并/放弃按钮；合并确认含提交、diff、自动提交说明，放弃确认列出将丢失的改动和未合并提交。拒绝原因与冲突文件在会话/hub 持续可见。README 中英文同步。
+
+沙箱内提交（主会话验收时修订）：
+
+- 实测 codex-cli 0.173.0（`codex sandbox -P :workspace`）：workspace-write 沙箱在普通仓库中同样拒绝写入 `.git/index.lock`；工作树场景下即使把 common dir 甚至 `.git/worktrees/<name>` 显式列入 `sandbox_workspace_write.writable_roots`，`.git/worktrees/<name>` 仍被保护，`git add/commit` 失败。Codex 是有意保护 Git 元数据，靠 writable_roots 无法解决。
+- 把 common dir 设为可写还会让沙箱进程能改写主仓库 `.git/hooks`、`.git/config`；这些 hook 之后会在沙箱外的普通 git 操作中执行，等于绕过沙箱。因此撤回 Codex/Antigravity/dsh 的 common dir 可写参数，执行端 argv 与 v1.1.0 保持一致。
+- Worker 不需要自己提交：「合并回 baseBranch」由 Clef 在沙箱外自动提交 `clef: <标题>` 再合并。需要 Worker 在会话中自行提交时，可对该会话使用 turbo（Codex danger-full-access）。
+
+本项验证：全部使用临时 HOME/状态目录、临时 Git 仓库、动态监听端口和 fake CLI，无真实模型请求；未操作主检出、提交、切换工作分支或 push。
+
+- 相关测试共 8 个脚本、52 组通过：`worktrees-selftest`（6）、`workspace-selftest`（9）、`nested-dispatch-selftest`（7）、`optimization-selftest`（8）、`desktop-ui-selftest`（15）、`provider-equivalence-selftest`（1）、`providers-selftest`（5）、`registry-selftest`（1）。通过后仅对后续修正涉及的 worktrees/UI 用例复验。
+- 工作树专项覆盖：位置/exclude/linked 源检出/子目录/脏源提示；预览无写入、token 鉴权、自动提交、no-ff 合并后删除、无关源改动保留、分支错误/脏相关文件拒绝、冲突 abort 后保留、确认放弃、合并/放弃/外部移除后续接、同名分支后缀、旧布局迁移；后代与 nested batch 共享、顶层 batch 独立；MCP 提示及操作、旧 batch 接口。
+- 旧三端 144 组等价快照、新三端 256 组 argv/config 快照均未修改并通过。只更改了清理行为相关断言（确认放弃后分支删除），未更新任何快照。
+- 注册表回归发现第 1 项版本检查依赖 `package.json`，原临时源副本未复制该文件；补齐测试夹具后通过，未改变产品行为。
+- 本轮按主会话要求只跑相关测试，未跑全量；桌面端需手动确认 hub/详情按钮、二次确认、冲突展示、合并后续接与真实 CLI 沙箱内提交。实际 CLI 模型执行不在 fake 测试结论内。
+
+主会话验收修订（第 3 项）：
+
+- 撤回执行端 common dir 可写参数，原因见上方「沙箱内提交」。
+- 嵌套派发的 cwd 优先级恢复为显式 cwd 优先；根 Worker 有工作树时后代仍共享该工作树。
+- 桌面端补充 WKUIDelegate 的 confirm/alert 面板。此前 WKWebView 中 `window.confirm()` 会直接返回 false，合并、放弃和批量清理的确认会静默失败。需要重新构建桌面端才会生效。

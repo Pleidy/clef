@@ -132,6 +132,7 @@ const nativeID = "abcdef12-abcd-1234-abcd-123456789012";
 let modelRevision = 0;
 let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
 let cleanupNeedsConfirm = false, paneDeferred = null;
+let worktreeFailure = "";
 const paneUnchanged = new Set();
 const requests = [], calls = [];
 const usage = { input: 9000, cacheRead: 7500, cacheWrite: 500, output: 1000, reasoning: 400, total: 10000 };
@@ -166,6 +167,14 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/batch/cleanup") return response(cleanupNeedsConfirm && !JSON.parse(options.body).force
     ? { ok: true, needsConfirm: true, summary: { changedFiles: ["?? unsaved.txt"], unmergedCommits: ["abc new commit"] } }
     : { ok: true, cleaned: true, branchRetained: true });
+  if (["/api/session/merge-worktree", "/api/session/discard-worktree"].includes(url.pathname)) {
+    const payload = JSON.parse(options.body);
+    if (!payload.confirm && !payload.force) return response({ ok: true, needsConfirm: true, summary: { branch: "clef/upload-abcd1234", baseBranch: "main", commitCount: 2, unmergedCommits: ["abc feature", "def tests"], changedFiles: ["?? pending.txt"], files: ["upload.js", "pending.txt"], shortstat: "1 file changed, 2 insertions(+)" } });
+    if (worktreeFailure) return response({ ok: false, error: worktreeFailure });
+    const row = fixtureRows.find((session) => session.sessionId === payload.sessionId);
+    if (row) Object.assign(row.isolation, { cleanedAtMs: Date.now(), ...(payload.confirm ? { mergedAtMs: Date.now() } : {}) });
+    return response({ ok: true, cleaned: true, merged: payload.confirm === true });
+  }
   if (url.pathname === "/api/providers" && registryFailure) return { ok: false, json: async () => { throw new SyntaxError("Unexpected token <"); } };
   if (url.pathname === "/api/providers") return response({ ok: true, defaultProvider: "codex", providers: [
     ...PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || window.__testUi?.state?.settings?.experimentalProviders).map((id) => getDescriptor(id)),
@@ -787,10 +796,10 @@ fixtureRows = [{ ...bridge(), sessionId: "cleanup-ui", status: "completed", batc
 cleanupNeedsConfirm = true;
 let confirmation = ""; window.confirm = (message) => { confirmation = message; return true; };
 boot("?sessionId=cleanup-ui"); await settle();
-assert($("detail-batch-card").innerHTML.includes("清理 Worktree"));
+assert($("detail-batch-card").innerHTML.includes("放弃工作树"));
 const cleanupButton = new Element(); Object.assign(cleanupButton.dataset, { action: "cleanup-worktree", batchId: "cleanup-batch", taskIndex: "0" });
 await listeners.click({ target: cleanupButton }); await settle();
-assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("分支会保留"));
+assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("未合并提交及分支将被删除"));
 const cleanupRequests = requests.filter((r) => r.path === "/api/batch/cleanup");
 assert.equal(cleanupRequests.length, 2); assert.equal(JSON.parse(cleanupRequests[1].body).force, true); assert.equal(cleanupButton.disabled, false);
 console.log("PASS optimization UI queue/quota/status: running queue+Cmd-Enter; retract; external-master disabled; platform-master allowed; interrupting/silence; failed queue retention; signed-out advice; used-percent/stale/reset bars");
@@ -1055,3 +1064,39 @@ await window.__testUi.loadProviderRegistry();
 assert($('provider-registry-error').classList.contains('hidden'));
 assert(window.__testUi.state.providers.length > 0);
 console.log("PASS registry UI: non-JSON failure is visible and a subsequent request succeeds without a cached rejection");
+
+fixtureRows = [session("worktree-master", { sessionRole: "master", masterSessionId: "worktree-master", status: "completed" }),
+  session("worktree-ui", { masterSessionId: "worktree-master", status: "completed", workspaceWarning: "主工作区有 1 项未提交改动，工作树基于最新提交创建，子会话看不到这些改动；如需包含请先提交", isolation: { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main" } })];
+boot("?sessionId=worktree-ui"); await settle();
+assert($("detail-worktree").innerHTML.includes("clef/upload-abcd1234 → main"));
+assert($("detail-worktree").innerHTML.includes("合并回 main") && $("detail-worktree").innerHTML.includes("放弃工作树"));
+assert($("detail-worktree").innerHTML.includes("子会话看不到这些改动"));
+const mergeUiButton = new Element(); mergeUiButton.dataset = { action: "merge-worktree", id: "worktree-ui" };
+window.confirm = (message) => { confirmation = message; return false; };
+await listeners.click({ target: mergeUiButton }); await settle();
+assert(confirmation.includes("2 个未合并提交") && confirmation.includes("1 file changed") && confirmation.includes("abc feature"));
+assert(!requests.some((request) => request.path === "/api/session/merge-worktree" && JSON.parse(request.body).confirm));
+window.confirm = () => true;
+worktreeFailure = "合并冲突，已中止合并：\nupload.js";
+await listeners.click({ target: mergeUiButton }); await settle();
+assert($("detail-worktree").innerHTML.includes("合并冲突，已中止合并") && $("detail-worktree").innerHTML.includes("upload.js"));
+window.__testUi.selectSessionGroup("worktree-master"); await settle();
+assert($("hub-board").innerHTML.includes("clef/upload-abcd1234 → main"));
+assert($("hub-board").innerHTML.includes("合并回 main") && $("hub-board").innerHTML.includes("放弃工作树"));
+assert($("hub-board").innerHTML.includes("合并冲突，已中止合并"));
+worktreeFailure = "";
+await window.__testUi.handleHubAction({ dataset: { hubAction: "merge", id: "worktree-ui" } }); await settle();
+assert(fixtureRows[1].isolation.cleanedAtMs && fixtureRows[1].isolation.mergedAtMs);
+assert(requests.some((request) => request.path === "/api/session/merge-worktree" && JSON.parse(request.body).confirm === true));
+fixtureRows[1].isolation = { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main" };
+window.confirm = (message) => { confirmation = message; return true; };
+await window.__testUi.handleHubAction({ dataset: { hubAction: "cleanup", id: "worktree-ui" } }); await settle();
+assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("未合并提交及分支将被删除") && confirmation.includes("pending.txt"));
+assert(requests.some((request) => request.path === "/api/session/discard-worktree" && JSON.parse(request.body).force === true));
+console.log("PASS worktree UI: detail/hub show branch and base; commit/diff confirmation; cancel; visible conflict; confirmed merge/discard; loss disclosure and source dirty notice");
+
+fixtureRows[1].isolation = { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main", recreatedAtMs: Date.now() + 1 };
+fixtureRows[1].workspaceNotice = "已重新创建工作树";
+await window.__testUi.selectSession("worktree-ui"); await settle();
+assert($("detail-worktree").innerHTML.includes("已重新创建工作树"));
+assert(!$("detail-worktree").innerHTML.includes("已放弃并删除工作树及分支"));

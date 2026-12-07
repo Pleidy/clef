@@ -95,6 +95,7 @@
     selectedId: initialSessionId || null,
     detailEtag: "",
     detailSession: null,
+    worktreeFeedback: {},
     lastListPollAtMs: 0,
     menuOpen: false,
     userBackedOut: false,
@@ -1372,8 +1373,8 @@
                 }
               </span>
             </summary>
-            <div class="batch-task-files">${t.branch ? `分支: ${esc(t.branch)}\n` : ""}${t.worktree ? `目录: ${esc(t.worktree)}\n\n` : ""}${esc(filesText)}</div>
-            ${t.worktree ? t.cleanedAtMs ? `<div class="batch-cleanup-note">已清理${t.branchRetained ? " · 分支已保留" : ""}</div>` : `<button type="button" class="copy-btn batch-cleanup-btn" data-action="cleanup-worktree" data-batch-id="${esc(b.id)}" data-task-index="${t.index}" ${["queued", "starting", "running", "interrupting"].includes(t.state) ? "disabled" : ""}>清理 Worktree</button>` : ""}
+            <div class="batch-task-files">${t.branch ? `分支: ${esc(t.branch)} → ${esc(t.baseBranch || "原分支")}\n` : ""}${t.worktree ? `目录: ${esc(t.worktree)}\n\n` : ""}${esc(filesText)}</div>
+            ${t.worktree ? t.cleanedAtMs ? `<div class="batch-cleanup-note">${t.mergedAtMs ? "已合并并清理" : "已放弃"}</div>` : `<button type="button" class="copy-btn batch-cleanup-btn" data-action="cleanup-worktree" data-batch-id="${esc(b.id)}" data-task-index="${t.index}" ${["queued", "starting", "running", "interrupting"].includes(t.state) ? "disabled" : ""}>放弃工作树</button>` : ""}
           </details>
         `;
       })
@@ -1646,6 +1647,9 @@
 
     renderDetailChain(session);
     renderDetailUsage(session);
+    const iso = session.isolation;
+    $("detail-worktree").classList.toggle("hidden", !iso?.worktree);
+    $("detail-worktree").innerHTML = iso?.worktree ? `<div><code>${esc(iso.branch)} → ${esc(iso.baseBranch || "原分支")}</code> ${iso.cleanedAtMs ? iso.mergedAtMs ? "已合并并清理" : "已放弃" : `<button type="button" class="copy-btn" data-action="merge-worktree" data-id="${esc(session.sessionId)}" ${isBusySession(session) ? "disabled" : ""}>合并回 ${esc(iso.baseBranch || "原分支")}</button> <button type="button" class="copy-btn danger-btn" data-action="discard-worktree" data-id="${esc(session.sessionId)}" ${isBusySession(session) ? "disabled" : ""}>放弃工作树</button>`}</div>${[session.workspaceWarning, session.workspaceNotice, worktreeFeedback(session)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}` : "";
 
     const isRo = isReadOnlySession(session);
     const alertEl = $("detail-alert");
@@ -1883,9 +1887,44 @@
     if (isBusySession(s)) return '<span class="hub-pill is-running">● 运行中</span>';
     return `<span class="hub-pill ${s.status === "failed" ? "is-danger" : "is-done"}">${esc(s.status === "completed" ? "✓ 已完成" : ({ failed: "失败", interrupted: "已中断", idle: "空闲" })[s.status] || s.status)}</span>`;
   }
+  function worktreeFeedback(session) {
+    const feedback = state.worktreeFeedback[session.sessionId];
+    return feedback && feedback.atMs >= (session.isolation?.recreatedAtMs || 0) ? feedback.text : "";
+  }
+
+  async function handleWorktreeAction(button, action) {
+    const id = button.dataset.id || state.selectedId;
+    const batch = button.dataset.batchId;
+    const url = batch ? "/api/batch/cleanup" : `/api/session/${action === "merge" ? "merge" : "discard"}-worktree`;
+    const payload = batch ? { batchId: batch, taskIndex: Number(button.dataset.taskIndex) } : { sessionId: id };
+    button.disabled = true;
+    try {
+      let data = await (await apiPost(url, payload)).json();
+      if (!data.ok) throw new Error(data.error || "工作树操作失败");
+      if (data.needsConfirm) {
+        const summary = data.summary;
+        const message = [action === "merge" ? `确认合并 ${summary.branch} 回 ${summary.baseBranch}？` : `确认放弃 ${summary.branch || "此工作树"}？`,
+          `${summary.commitCount ?? summary.unmergedCommits.length} 个未合并提交，${summary.changedFiles.length} 项未提交改动。`,
+          summary.shortstat || "无已跟踪差异", (summary.files || []).join("\n"),
+          summary.unmergedCommits.join("\n"), summary.changedFiles.join("\n"),
+          action === "merge" ? "工作树改动将先自动提交，合并成功后删除工作树和分支。" : "未提交变更将丢失，以上未合并提交及分支将被删除。"].filter(Boolean).join("\n");
+        if (!window.confirm(message)) return;
+        data = await (await apiPost(url, { ...payload, ...(action === "merge" ? { confirm: true } : { force: true }) })).json();
+        if (!data.ok) throw new Error(data.error || "工作树操作失败");
+      }
+      state.worktreeFeedback[id] = { atMs: Date.now(), text: data.merged ? "已合并并删除工作树及分支" : "已放弃并删除工作树及分支" };
+      state.listEtag = state.detailEtag = "";
+      await pollList(true); await pollDetail(true);
+      if (state.viewMode === "split") await pollPanes(true);
+    } catch (error) {
+      state.worktreeFeedback[id] = { atMs: Date.now(), text: String(error.message || error) };
+      desktopFeedback(state.worktreeFeedback[id].text);
+    } finally { button.disabled = false; render(); }
+  }
+
   function hubSessionActions(s) {
     const id = esc(s.sessionId), queued = s.status === "queued";
-    const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">终止</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="cleanup" data-id="${id}">清理 worktree</button>` : ""}`;
+    const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">终止</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
     return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button>${queued ? `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">取消排队</button>` : `<details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${extra}</div></details>`}</div>`;
   }
   function hubNestedSessions(s, sessions, level = 0) {
@@ -1905,7 +1944,8 @@
     const preview = needsUserInput(s) ? "需要你的决定，点击查看上方问题" : s.status === "waiting_input" ? "由主会话继续处理" : s.status === "queued" ? "等待工作区释放" : cleanHubTitle(isBusySession(s) ? formatSummaryStatus(s) : s.lastPreview || s.roleLabel || s.title);
     return `<article class="hub-flow-card hub-task-card ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}"${needsUserInput(s) ? ` data-hub-action="attention" data-id="${esc(s.sessionId)}" tabindex="0" role="button"` : ""}>
       <div class="hub-card-title"><strong>${taskNumber ? `<span class="hub-task-number">${esc(taskNumber)}</span><span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span> ` : `<span class="hub-stage-number">${stageNumber(stage)}</span> `}${esc(label)}</strong></div>
-      <div class="hub-card-tags">${!taskNumber ? `<span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")}</span>` : badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${hubStatus(s)}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
+      <div class="hub-card-tags">${!taskNumber ? `<span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</span>` : badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${hubStatus(s)}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
+      ${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}
       <p class="hub-card-preview">${esc(formatCompactActionLabel(preview, 90))}</p>
       <div class="hub-card-foot"><span>${s.totalCommands ? `${s.totalCommands} 命令 · ` : ""}${s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)} tokens` : ""}</span>${hubSessionActions(s)}</div>${s.depth === 1 && s.rootSessionId === s.sessionId && s.dispatchBudget ? `<div class="hub-node-budget"><span class="hub-pill" title="此会话后代的派发额度，当前会话不计入">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${esc(s.sessionId)}">追加 8 个额度</button>` : ""}</div>` : ""}${hubNestedSessions(s, sessions)}
     </article>`;
@@ -2082,7 +2122,7 @@
     const article = pane.element, scroll = article.querySelector(".live-pane-scroll"), stream = article.querySelector(".live-pane-stream");
     article.classList.toggle("is-queued", session.status === "queued");
     const provider = providerInfo(session.provider)?.label || session.providerLabel || session.provider;
-    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">■</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
+    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")} → ${esc(session.isolation.baseBranch || "原分支")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">■</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
     if (pane.renderedEtag === pane.etag) return;
     pane.renderedEtag = pane.etag;
     const turns = session.turns || [], last = turns.at(-1), hasActive = last?.status === "running";
@@ -2161,13 +2201,14 @@
       node.innerHTML = `<summary>工作区 diff · ${results.length} 个独立分支</summary>${results.length ? results.map((s) => `<h4>${esc(s.roleLabel || s.title)}</h4><pre>${esc(s.isolation?.diff?.shortstat || "无已跟踪改动")}\n${esc((s.isolation?.diff?.files || []).join("\n"))}</pre>`).join("") : "暂无独立 worktree"}`;
       $("hub-board").appendChild(node); return;
     }
-    if (["stop", "promote", "cleanup"].includes(action)) {
+    if (["merge", "cleanup"].includes(action)) { await handleWorktreeAction(button, action === "merge" ? "merge" : "discard"); return; }
+    if (["stop", "promote"].includes(action)) {
       button.disabled = true;
       try {
-        const url = action === "stop" ? `/api/interrupt?id=${encodeURIComponent(button.dataset.id)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}` : `/api/session/${action === "promote" ? "promote-worktree" : "cleanup-worktree"}`;
-        const response = await apiPost(url, action === "stop" ? undefined : { sessionId: button.dataset.id, ...(action === "cleanup" ? { force: button.dataset.confirm === "1" } : {}) });
+        const url = action === "stop" ? `/api/interrupt?id=${encodeURIComponent(button.dataset.id)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}` : "/api/session/promote-worktree";
+        const response = await apiPost(url, action === "stop" ? undefined : { sessionId: button.dataset.id });
         const data = await response.json(); if (!data.ok) throw new Error(data.error || "操作失败");
-        if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = action === "stop" ? data.message : "确认移除工作区（保留提交分支）"; button.title = action === "stop" ? data.message : JSON.stringify(data.summary); return; }
+        if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = data.message; button.title = data.message; return; }
         state.listEtag = ""; await pollList(true); if (state.viewMode === "split") await pollPanes(true);
       } catch (error) { button.textContent = String(error.message || error); }
       finally { button.disabled = false; }
@@ -3747,24 +3788,9 @@
       }).catch((error) => showComposerMsg(error.message, "is-error"));
       return;
     }
-    const cleanup = e.target.closest('[data-action="cleanup-worktree"]');
-    if (cleanup) {
-      cleanup.disabled = true;
-      const payload = { batchId: cleanup.dataset.batchId, taskIndex: Number(cleanup.dataset.taskIndex) };
-      void (async () => {
-        try {
-          let data = await (await apiPost("/api/batch/cleanup", payload)).json();
-          if (data.needsConfirm) {
-            const summary = data.summary;
-            const confirm = window.confirm(`此 Worktree 有 ${summary.changedFiles.length} 项未提交变更、${summary.unmergedCommits.length} 个未合并提交。\n${summary.changedFiles.slice(0, 6).join("\n")}\n确认移除工作区？未提交变更将丢失，新提交所在分支会保留。`);
-            if (!confirm) return;
-            data = await (await apiPost("/api/batch/cleanup", { ...payload, force: true })).json();
-          }
-          if (!data.ok) desktopFeedback(data.error || "清理失败");
-          state.detailEtag = ""; poll(true);
-        } catch (error) { desktopFeedback(error.message); }
-        finally { cleanup.disabled = false; }
-      })();
+    const worktreeAction = e.target.closest('[data-action="merge-worktree"], [data-action="discard-worktree"], [data-action="cleanup-worktree"]');
+    if (worktreeAction) {
+      void handleWorktreeAction(worktreeAction, worktreeAction.dataset.action === "merge-worktree" ? "merge" : "discard");
       return;
     }
     if (state.menuOpen && !e.target.closest(".switcher-wrap")) {

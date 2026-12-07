@@ -37,7 +37,7 @@ import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.m
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
 import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
-import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
+import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
@@ -435,6 +435,8 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     worktreeRoot: meta.worktreeRoot || live?.worktreeRoot || "",
     queueInfo: live?.queueInfo || meta.queueInfo || null,
     isolation: meta.isolation ? { ...meta.isolation, ...(includeDetail ? { diff: inspectWorktreeDiff(meta.isolation) } : {}) } : null,
+    workspaceWarning: meta.workspaceWarning || "",
+    workspaceNotice: meta.workspaceNotice || "",
     roleLabel: meta.roleLabel || "", runId: meta.runId || "", runTitle: meta.runTitle || "", workflowStage: meta.workflowStage || "",
     ...Object.fromEntries(["rootSessionId", "parentSessionId", "depth", "promptHash"].filter((key) => meta[key] !== undefined).map((key) => [key, meta[key]])),
     dispatchBudget: (() => { const tree = !isDispatchMaster(meta) && readDispatchTree(meta.rootSessionId); return tree?.schemaVersion === 2 ? { used: tree.used, limit: tree.limit } : undefined; })(),
@@ -565,7 +567,7 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
   const runningCount = sessions.filter(running).length;
   const waitingHighCount = sessions.filter(waitingHigh).length;
   const sig = sessions.map((s) => [s.sessionId, s.source, s.status, s.title, s.provider, s.chainOwner, s.updatedAtMs, s.totalTurns,
-    s.fileSize, s.lastTurnStepsCount, s.currentStep?.kind, s.currentStep?.label, s.currentStep?.lastActionLabel, s.deniedCount].join(":" )).join("|");
+    s.fileSize, s.lastTurnStepsCount, s.currentStep?.kind, s.currentStep?.label, s.currentStep?.lastActionLabel, s.deniedCount, JSON.stringify(s.isolation)].join(":" )).join("|");
   const etag = createHash("sha256").update(JSON.stringify([masterSessionId, scope, source, provider, caller, statusFilter, counts, desktop, sig])).digest("hex");
   return { masterSessionId: masterSessionId || null, scope, source, provider, caller, statusFilter, counts,
     sourceCounts: { bridge: bridge.length, native: nativeCount }, runningCount, waitingHighCount, desktop,
@@ -610,6 +612,9 @@ function buildBatchInfo(batchId) {
       branch: t.retainedBranch || t.branch,
       worktree: t.worktree,
       base: t.base,
+      baseBranch: t.baseBranch,
+      baseCommit: t.baseCommit,
+      mergedAtMs: t.mergedAtMs || null,
       cleanedAtMs: t.cleanedAtMs || null,
       branchRetained: Boolean(t.branchRetained),
       durationMs: live?.durationMs || t.durationMs || null,
@@ -1384,12 +1389,12 @@ export const server = createServer(async (req, res) => {
     try { return sendJson(res, await toggleIntegration(body.target, body.enabled)); }
     catch (e) { return sendJson(res, { ok: false, error: e.message, state: getIntegrations() }, 400); }
   }
-  if (req.method === "POST" && ["/api/session/promote-worktree", "/api/session/cleanup-worktree"].includes(p)) {
+  if (req.method === "POST" && ["/api/session/promote-worktree", "/api/session/cleanup-worktree", "/api/session/discard-worktree", "/api/session/merge-worktree"].includes(p)) {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     const body = await readJsonBody(req, 4096);
-    objectFields(body, p.endsWith("cleanup-worktree") ? ["sessionId", "force"] : ["sessionId"], "worktree 请求");
-    if (typeof body.sessionId !== "string" || (body.force !== undefined && typeof body.force !== "boolean")) return sendJson(res, { ok: false, error: "会话或 force 参数无效" }, 400);
-    const result = p.endsWith("promote-worktree") ? await promoteQueuedToWorktree(body.sessionId) : cleanupSessionWorktree(body);
+    objectFields(body, p.endsWith("promote-worktree") ? ["sessionId"] : p.endsWith("merge-worktree") ? ["sessionId", "confirm"] : ["sessionId", "force"], "worktree 请求");
+    if (typeof body.sessionId !== "string" || (body.force !== undefined && typeof body.force !== "boolean") || (body.confirm !== undefined && typeof body.confirm !== "boolean")) return sendJson(res, { ok: false, error: "会话或确认参数无效" }, 400);
+    const result = p.endsWith("promote-worktree") ? await promoteQueuedToWorktree(body.sessionId) : p.endsWith("merge-worktree") ? mergeSessionWorktree(body) : cleanupSessionWorktree(body);
     return sendJson(res, result, result.ok ? 200 : 400);
   }
   if (req.method === "POST" && p === "/api/session/resolve-waiting") {
