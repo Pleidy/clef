@@ -90,8 +90,8 @@ try {
   assert.equal(inspected.auth.antigravity.quotas.length, 4);
   let authCalls = 0;
   const cachedAuth = createCliAuth({ run: async () => { authCalls++; return { stdout: usageText }; }, quota: reader });
-  await cachedAuth.inspect({ provider: "antigravity" }); await cachedAuth.inspect({ provider: "antigravity" }); assert.equal(authCalls, 1);
-  createCliAuth().clearCache("antigravity"); await cachedAuth.inspect({ provider: "antigravity" }); assert.equal(authCalls, 2, "worker invalidation is observed by another auth instance");
+  await cachedAuth.inspect({ provider: "antigravity" }); await cachedAuth.inspect({ provider: "antigravity" }); assert.equal(authCalls, 2);
+  createCliAuth().clearCache("antigravity"); await cachedAuth.inspect({ provider: "antigravity" }); assert.equal(authCalls, 4, "worker invalidation is observed by another auth instance");
   put(join(root, "quota-unwritable"), "not a directory"); assert.doesNotThrow(() => observeQuota(agyQuota, join(root, "quota-unwritable")));
   assert((await (await fetch(base + "/api/quota")).json()).quotas.length >= 8);
   console.log("PASS optimization quota: 4-column/two-family agy; epoch/null; primary weekly; Claude fractions; dual homes/archive offsets/partial lines; TTL/stale; adapters/API");

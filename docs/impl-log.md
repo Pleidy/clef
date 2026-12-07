@@ -758,3 +758,37 @@ tests/workspace-selftest.mjs
 - 撤回执行端 common dir 可写参数，原因见上方「沙箱内提交」。
 - 嵌套派发的 cwd 优先级恢复为显式 cwd 优先；根 Worker 有工作树时后代仍共享该工作树。
 - 桌面端补充 WKUIDelegate 的 confirm/alert 面板。此前 WKWebView 中 `window.confirm()` 会直接返回 false，合并、放弃和批量清理的确认会静默失败。需要重新构建桌面端才会生效。
+
+### 4. 六个执行端的安装引导
+
+- codex、claude、antigravity、opencode、pi、dsh 的 descriptor 增加 `install` 与实际 `resolveBin`，共享数据/探测实现位于 `core/cli-install.mjs`。包含安装要求、官方命令、已测试/未确认版本、认证方式、文档、搜索顺序及安装生效说明。未确认的最低版本明确标记，不把「已测试版本」用作最低版本门禁。
+- `cli-auth` 先异步探测可执行文件/版本，再复用各端认证探测，区分 `missing`、`version-unmet`、`unauthenticated`、`ok`。保留既有 `warn` 表达超时或暂未确认，避免把网络波动当成未登录。沿用 30 秒缓存、in-flight 合并与 Antigravity 已登录缓存；重新检测同时写入现有失效标记，使其他 MCP 进程观察到更新。
+- Node 运行要求只应用于可确认实际 Node 入口的 pi/dsh（检查 CLI 的 Node shebang 及其实际 Node）；能运行的独立安装/包装器不因 Clef 自身的 Node 版本被误拦。Codex/Claude 的 npm 安装要求与原生二进制的运行要求分开显示。AGY 沿用原有 ≥1.1.1 兼容要求，不声称该值是官方最低版本。
+- OpenCode/pi/dsh 缺失时的摘要改为明确未安装，不再和未登录共用一句话。Claude 的原生环境凭据可用、Relay 提示、OAuth 模式保持区分；探测未确认不增加默认限制。
+- `/api/providers` 增加全部执行端的安装信息，保留原可选执行端列表与实验开关行为。设置页全部六个入口均可点击查看，即使未安装或实验功能未开启。详情含状态、✓/✗ 要求、可复制安装/登录命令、官方文档、查找目录、覆盖变量和重新检测。
+- 新建会话页已确认 missing/version-unmet/unauthenticated 时禁用启动并内联展示引导；新的「重新检测」使用全局委托，设置页和新建页都可生效。已保存的 Clef API Key 可替代原生登录，但仍需要 CLI 可运行；未知状态不拦。`agent_start`/`agent_batch` 启动前同样检查并返回带要求、命令、文档、生效方法的明确错误，全部不可用的批次标记 MCP 错误。
+- 实际查找顺序保持：Codex 是覆盖变量 → Clef Node 同目录 → `/usr/local/bin` → `/opt/homebrew/bin` → PATH；Claude/AGY 是覆盖变量 → `~/.local/bin` → `/usr/local/bin` → `/opt/homebrew/bin` → PATH；OpenCode/pi/dsh 是覆盖变量 → PATH → `~/.local/bin` → `/opt/homebrew/bin` → `/usr/local/bin`。执行端本身不遍历全部 nvm；desktop 的 Node 选择器会查 nvm，并将所选 Node 的 bin 加入 PATH。安装进现有目录后重新检测即可；新增 PATH/nvm、切换运行时、设置 `CLEF_*_BIN` 后需从相应环境重启 Clef 及监听服务。AGY 的覆盖变量是 `CLEF_AGY_BIN`。
+
+官方来源核对（2026-12-07；安装命令仅用于展示，未在本机执行全局安装）：
+
+| 执行端 | 命令、版本与认证依据 |
+| --- | --- |
+| Codex | [官方 README](https://github.com/openai/codex#quickstart) 确认 `npm install -g @openai/codex`、`brew install --cask codex`、`curl -fsSL https://chatgpt.com/codex/install.sh \| sh` 及账号登录；[官方 npm 元数据](https://registry.npmjs.org/@openai%2Fcodex/latest) 当前 0.174.0 的 engines 是 Node ≥16。Clef 已测试 0.173.0 取自主会话实测；官方最低 CLI 版本未确认，不据此限制旧版。 |
+| Claude Code | [官方 setup](https://code.claude.com/docs/en/setup) 确认原生脚本 `curl -fsSL https://claude.ai/install.sh \| bash`、Homebrew cask、`npm install -g @anthropic-ai/claude-code@latest`；macOS ≥13/4 GB/x64/ARM64 等要求。当前 [npm 元数据](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest) 2.1.337 与 setup 一致要求 Node ≥22 安装，运行的是原生二进制；未沿用旧文档 Node ≥18。认证见 [官方 authentication](https://code.claude.com/docs/en/authentication)。最低/已测试 CLI 版本未确认，明确显示。 |
+| Antigravity | [官方 getting started](https://antigravity.google/docs/cli/getting-started) 与 [Google Codelab](https://codelabs.developers.google.com/antigravity-cli-hands-on) 确认 `curl -fsSL https://antigravity.google/cli/install.sh \| bash`、运行 `agy` 后浏览器 Google 登录。Clef 已测 1.5.25 见既有 Stage 0 记录；1.1.1 是适配器既有兼容要求，官方系统/CLI 最低版本未确认。不提供未确认的 npm/brew 安装命令。 |
+| OpenCode | [官方 V1 安装文档](https://opencode.ai/v1/docs/) 确认 `curl -fsSL https://opencode.ai/install \| bash`、`npm install -g opencode-ai`、`brew install anomalyco/tap/opencode`。使用 V1 tap，避免把当前 Homebrew 主公式的 V2 当成实测 V1；已测 1.2.9 见 Stage 4 记录。[官方 CLI 文档](https://opencode.ai/v1/docs/cli/) 提供 `opencode auth login`；npm 包未声明可靠 Node 下限，因此未编造版本条件。 |
+| pi | [官方 README](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) 确认脚本 `curl -fsSL https://pi.dev/install.sh \| sh` 和 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`；[官方 1.8.0 元数据](https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/1.8.0) 明确 Node ≥22.19，bin 为 `pi`。不是旧的 `@mariozechner/pi-coding-agent` 包。[官方 providers](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md) 确认 `/login`、OAuth/API Key。最低 CLI 版本未确认；已测 1.8.0 见 Stage 4。 |
+| dsh | [官方仓库](https://github.com/deepseek-ai/deepseek-harness) 与 [官方 npm 0.2.2-rc.5 元数据](https://registry.npmjs.org/@deepseek-ai%2Fdsh/0.2.2-rc.5) 确认真实发布包 `@deepseek-ai/dsh`、全局 bin `dsh` 和 Node ≥24.9，因此提供 `npm install -g @deepseek-ai/dsh`。headless `DEEPSEEK_API_KEY`/原生账号凭据服务禁用情况依据此前核对的官方 0.2.2-rc.5 headless 发布包与 Stage 4 实测；TUI 账号登录不能被当成 headless 凭据。已测 0.2.2-rc.5，最低 CLI 版本未确认。 |
+
+验证结果（均为临时 HOME/状态目录、fake bin/PATH，未使用模型凭据）：
+
+- 新增 `tests/cli-install-selftest.mjs`：六端 missing/unauthenticated/ok；AGY 低 CLI 版本和 pi/dsh 低 Node 的 version-unmet；要求与检测值；缓存/重新检测；PATH 与覆盖变量；独立包装器和未确认最低版本不被误拦；六端 MCP 错误、批次错误、HTTP 重新检测使 MCP 缓存失效并成功启动 fake Worker；实验关闭时仍返回六个设置入口。2 组通过。
+- 前端真实源码 DOM 测试新增六端可查看、要求/复制/文档/生效说明、四状态、禁用与内联引导、重新检测恢复启动、自定义 Key 替代原生登录、未知状态不拦。全部 UI 测试 16 组通过。测试夹具补齐正确的 providers/allProviders 关系、事件传播及新建页设置加载；真实发现并修复了内联重新检测按钮未绑定的问题。
+- `provider-equivalence-selftest` 旧 144 组等价快照、`providers-selftest` 新 256 组快照均原样通过，未修改任何快照文件。
+- fake dsh 显式使用 fixture API Key，以匹配新增的真实认证检查；认证缓存测试计入版本探测调用；V3 工具列表断言补齐第 3 项已新增的 merge/discard 工具。未回退主会话对第 3 项的修改。
+- 首轮全量：`node tests/run-regressions.mjs installation`，日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-installation-rjdBzf`。修复失败用例后仅定向复验；累计 15/17 个脚本通过、78 组通过，另 1 个 monitor 启动测试失败、1 个浏览器冒烟被阻塞。没有重复运行已通过的整套回归。
+- monitor 启动测试在此受限沙箱中不能通过：直接验证 `/bin/ps -p $$ -o comm=` 得到 `Operation not permitted`，安全重启逻辑因此无法验证旧监听 PID，指纹更新后 PID 未变化。未改第 1 项进程验证逻辑，需主会话在宿主环境重跑 `monitor-startup-selftest.mjs`。
+- 本机 Chrome 无 DevTools；另从 [官方 Chrome for Testing 元数据](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json) 下载 158.0.8127.107 mac-arm64 headless shell，路径 `/private/tmp/clef-installation-chrome-umvs1jyz/chrome-headless-shell-mac-arm64/chrome-headless-shell`。用 `CLEF_TEST_CHROME_BIN` 指向该路径复验，仍被 macOS `bootstrap_check_in ... MachPortRendezvousServer: Permission denied (1100)` 阻塞。未尝试绕过沙箱，需宿主环境运行浏览器冒烟。
+- 手动验证：在六端未安装/旧 Node/未登录的桌面环境查看引导，复制安装命令，安装后重新检测；设置新 PATH/覆盖变量后重启验证；已配置 API Key 的服务商无需原生登录。未执行本分支 add/commit、切分支或 push，未动主检出。
+
+主会话验收修订（第 4 项）：未登录（unauthenticated）不再阻止启动。登录探测可能漏判 API Key、中转或自定义配置；按开放默认原则，只有 missing / version-unmet（CLI 确实无法运行）才阻止。未登录时新建页显示引导但启动按钮可用，MCP 启动结果附带认证命令提示（authNotice）。

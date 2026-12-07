@@ -14,6 +14,7 @@ import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/ind
 
 import { readSettings, STATE_DIR, atomicWriteJson, readJsonSafe, withDirLock } from "./store.mjs";
 import { quotaReader } from "./quota.mjs";
+import { probeInstallation } from "./cli-install.mjs";
 
 const runAsync = promisify(execFile);
 const authProviders = () => PROVIDER_IDS.filter((id) => getDescriptor(id).authProbe);
@@ -48,7 +49,11 @@ export function createCliAuth({
     const previousOk = existing?.data?.loggedIn && existing?.data?.status === "ok" ? existing.data : null;
     const p = (async () => {
       try {
-        const data = await getDescriptor(provider).authProbe({ home, run, settingsReader, ensureCodexHome, env, now, stateDir, previousOk });
+        const descriptor = getDescriptor(provider);
+        const installation = await probeInstallation(descriptor, { run, env, home });
+        const data = ["missing", "version-unmet"].includes(installation.status) ? installation : {
+          ...installation, ...await descriptor.authProbe({ home, run, settingsReader, ensureCodexHome, env, now, stateDir, previousOk, installation }),
+        };
         cache.set(provider, { at: now(), data, invalidatedAt });
         return data;
       } finally {

@@ -1,3 +1,4 @@
+import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { readFile } from "node:fs/promises";
 /**
  * Codex CLI adapter (`codex exec --json` / `resume` / `fork`) + lossless
@@ -71,10 +72,10 @@ export function ensureBridgeCodexHome() {
   return BRIDGE_CODEX_HOME;
 }
 
-export function resolveCodexBin() {
-  if (process.env.CLEF_CODEX_BIN) return process.env.CLEF_CODEX_BIN;
+export function resolveCodexBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
+  if (env.CLEF_CODEX_BIN) return env.CLEF_CODEX_BIN;
   const candidates = [
-    join(dirname(process.execPath), "codex"),
+    join(dirname(nodePath), "codex"),
     "/usr/local/bin/codex",
     "/opt/homebrew/bin/codex",
   ];
@@ -740,8 +741,8 @@ export function normalizeUsage(raw) {
     output, reasoning: tokenCount(raw.reasoning_output_tokens), total: tokenCount(raw.total_tokens) || input + output };
 }
 
-export async function authProbe({ run, env, ensureCodexHome = ensureBridgeCodexHome }) {
-  const bin = resolveCodexBin();
+export async function authProbe({ run, env, home, ensureCodexHome = ensureBridgeCodexHome }) {
+  const bin = resolveCodexBin({ env, home });
   const loginCommand = descriptor.loginCommand();
   try {
     const { stdout = "", stderr = "" } = await run(bin, ["login", "status"], {
@@ -775,13 +776,14 @@ export async function authProbe({ run, env, ensureCodexHome = ensureBridgeCodexH
     };
   } catch (err) {
     const missing = err?.code === "ENOENT";
+    const unknown = err?.killed || err?.code === "ETIMEDOUT";
     return {
       provider: "codex",
       installed: !missing,
       loggedIn: false,
-      status: missing ? "missing" : "unauthenticated",
+      status: missing ? "missing" : unknown ? "warn" : "unauthenticated",
       method: "none",
-      summary: missing ? "未安装 Codex CLI" : "尚未授权 Codex CLI",
+      summary: missing ? "未安装 Codex CLI" : unknown ? "Codex 授权暂未确认" : "尚未授权 Codex CLI",
       detail: missing
         ? "请先安装 codex CLI 后再刷新检测。"
         : "无需安装 Codex 桌面版，点击「发起授权」将在终端启动浏览器 OAuth 登录。",
@@ -835,6 +837,7 @@ const integration = {
 };
 
 export const descriptor = {
+  install: CLI_INSTALL.codex, resolveBin: resolveCodexBin,
   id: "codex", order: 10, aliases: [], label: "Codex", color: "#10a37f", binEnv: "CLEF_CODEX_BIN", binName: "codex",
   catalog: { models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
     efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },

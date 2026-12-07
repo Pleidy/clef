@@ -322,6 +322,7 @@ function formatSyncResult(r) {
     `[桌面端打开](clef://session/${r.sessionId}) · [浏览器查看](${r.monitorUrl})`,
     ...(r.workspaceWarning ? [r.workspaceWarning] : []),
     ...(r.workspaceNotice ? [r.workspaceNotice] : []),
+    ...(r.authNotice ? [r.authNotice] : []),
   ];
   if (r.deniedActions?.length) {
     lines.push(`⚠ 被权限模式拒绝的操作: ${JSON.stringify(r.deniedActions)}`);
@@ -361,6 +362,7 @@ function formatBgResult(r) {
     ...(r.isolation?.worktree ? [`worktree: ${r.isolation.worktree} · branch: ${r.isolation.branch} · baseBranch: ${r.isolation.baseBranch || "未记录"}`] : []),
     ...(r.workspaceWarning ? [r.workspaceWarning] : []),
     ...(r.workspaceNotice ? [r.workspaceNotice] : []),
+    ...(r.authNotice ? [r.authNotice] : []),
     `session_id: ${r.sessionId}`,
     `turn_id: ${r.turnId}`,
     `provider: ${r.provider}`,
@@ -568,7 +570,8 @@ async function callTool(id, name, a = {}, meta = {}) {
             : `0-token 等待全部完成（后台运行后结束当前轮次）：\n${r.waitCommand}`;
       return textResult(
         id,
-        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n${r.message || ""}\n${batchWaitHint}`
+        `Agent batch ${b.id}: 共 ${b.tasks.length} 个任务（最大并行 ${b.maxParallel}）。\n${lines.join("\n")}\nmonitor: ${r.monitorUrl}\n${r.message || ""}\n${batchWaitHint}`,
+        b.tasks.every((task) => task.state === "failed")
       );
     }
 

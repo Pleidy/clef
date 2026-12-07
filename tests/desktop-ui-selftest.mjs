@@ -132,6 +132,8 @@ const nativeID = "abcdef12-abcd-1234-abcd-123456789012";
 let modelRevision = 0;
 let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
 let cleanupNeedsConfirm = false, paneDeferred = null;
+let allInstallProviders = false, cliAuthFixture = null;
+const copiedTexts = [];
 let worktreeFailure = "";
 const paneUnchanged = new Set();
 const requests = [], calls = [];
@@ -176,7 +178,8 @@ const fetch = async (path, options = {}) => {
     return response({ ok: true, cleaned: true, merged: payload.confirm === true });
   }
   if (url.pathname === "/api/providers" && registryFailure) return { ok: false, json: async () => { throw new SyntaxError("Unexpected token <"); } };
-  if (url.pathname === "/api/providers") return response({ ok: true, defaultProvider: "codex", providers: [
+  if (url.pathname === "/api/cli-auth") return response({ ok: true, auth: cliAuthFixture || {} });
+  if (url.pathname === "/api/providers") return response({ ok: true, allProviders: allInstallProviders ? [...PROVIDER_IDS.map((id) => getDescriptor(id)), { ...getDescriptor("codex"), id: "fake", label: "Fixture Driver" }] : undefined, defaultProvider: "codex", providers: [
     ...PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || window.__testUi?.state?.settings?.experimentalProviders).map((id) => getDescriptor(id)),
     { ...getDescriptor("codex"), id: "fake", aliases: [], label: "Fixture Driver", customProtocols: ["anthropic"], capabilities: { ...getDescriptor("codex").capabilities, master: false } },
   ], templates: CUSTOM_PROVIDER_TEMPLATES, protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
@@ -216,8 +219,8 @@ let timer = 0;
 function boot(search = "", width = 1300) {
   window.innerWidth = width;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
-  const context = vm.createContext({ document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async () => {} } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, drawHubFlows, applySettingsTab, questionDetails, loadProviderRegistry, renderSettingsProviders, populateProviderChoices };})();");
+  const context = vm.createContext({ document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, drawHubFlows, applySettingsTab, questionDetails, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, renderNewAuthHint, renderInstallGuideHtml, loadCliAuth };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 boot();
@@ -1100,3 +1103,52 @@ fixtureRows[1].workspaceNotice = "已重新创建工作树";
 await window.__testUi.selectSession("worktree-ui"); await settle();
 assert($("detail-worktree").innerHTML.includes("已重新创建工作树"));
 assert(!$("detail-worktree").innerHTML.includes("已放弃并删除工作树及分支"));
+
+allInstallProviders = true;
+cliAuthFixture = Object.fromEntries(PROVIDER_IDS.map((id) => [id, { status: "missing", installed: false, summary: `未安装 ${id}`, detail: "请安装后重新检测", requirements: [{ label: "可执行文件", ok: false }] }]));
+boot(); await settle();
+await window.__testUi.loadProviderRegistry(true);
+window.__testUi.renderSettingsProviders();
+assert.equal($("settings-providers-body").querySelectorAll(".provider-zone-card").length, 7);
+for (const id of PROVIDER_IDS) {
+  assert($("settings-nav-builtin").innerHTML.includes(`data-settings-tab="${id}"`));
+  window.__testUi.applySettingsTab(id); await settle();
+  assert.equal(window.__testUi.state.settingsTab, id);
+  const guide = window.__testUi.renderInstallGuideHtml(id);
+  const install = getDescriptor(id).install;
+  assert(guide.includes(install.docsUrl)); assert(guide.includes("重新检测") && guide.includes("安装后如何生效"));
+  assert(guide.includes("✗") && guide.includes(getDescriptor(id).binEnv));
+  assert(guide.includes('data-action="copy"'));
+}
+assert(!$("new-provider-tabs").innerHTML.includes("dsh"), "viewing install guides does not enable experimental drivers");
+window.__testUi.state.settings.experimentalProviders = true;
+await window.__testUi.loadProviderRegistry(true); window.__testUi.populateProviderChoices();
+for (const id of PROVIDER_IDS) {
+  $("new-provider").value = id;
+  for (const status of ["missing", "version-unmet", "unauthenticated", "ok"]) {
+    window.__testUi.state.cliAuth[id] = { status, summary: `${id} ${status}`, detail: "安装/认证引导", version: "1.0.0", requirements: [{ label: "已检测要求", ok: status === "ok" }] };
+    window.__testUi.populateNewChatControlsForProvider(id);
+    assert.equal($("btn-start-session").disabled, ["missing", "version-unmet"].includes(status), `${id}/${status}`);
+    if (status !== "ok") assert($("new-auth-hint").innerHTML.includes(getDescriptor(id).install.docsUrl));
+  }
+}
+const installCopy = new Element(); installCopy.dataset = { action: "copy", text: getDescriptor("pi").install.commands[0].command };
+await listeners.click({ target: installCopy, stopPropagation() {} }); await settle();
+assert(copiedTexts.includes(installCopy.dataset.text));
+$("new-provider").value = "codex";
+window.__testUi.state.cliAuth.codex = { status: "missing", summary: "未安装 Codex" }; window.__testUi.renderNewAuthHint();
+assert($("btn-start-session").disabled);
+cliAuthFixture = { codex: { status: "ok", summary: "已授权", requirements: [{ label: "可执行文件", ok: true }] } };
+const redetect = new Element(); redetect.dataset = { action: "refresh-cli-auth", provider: "codex" };
+await listeners.click({ target: redetect }); await settle();
+assert(!$("btn-start-session").disabled); assert.equal(window.__testUi.state.cliAuth.codex.status, "ok");
+assert(requests.some((request) => request.path.includes("/api/cli-auth?force=1&provider=codex")));
+await window.__agentBridgeNewSession(); await settle();
+window.__testUi.state.cliAuth.claude = { status: "unauthenticated", summary: "原生未登录" };
+$("new-provider").value = "custom:fixture-custom"; window.__testUi.populateNewChatControlsForProvider($("new-provider").value);
+assert(!$("btn-start-session").disabled, "configured custom API Key does not need native login");
+window.__testUi.state.cliAuth.claude.status = "missing"; window.__testUi.renderNewAuthHint();
+assert($("btn-start-session").disabled, "custom credentials still require the executable");
+window.__testUi.state.cliAuth.claude.status = "warn"; window.__testUi.renderNewAuthHint();
+assert(!$("btn-start-session").disabled, "an unknown probe does not add a default restriction");
+console.log("PASS install UI: all six settings entries open while missing; requirements/commands/copy/docs/activation; four states, start disabled only when the CLI cannot run; inline guidance; re-detection enables start; custom API Key and unknown state remain open");

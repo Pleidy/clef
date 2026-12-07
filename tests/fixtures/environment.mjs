@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 export function installFakeClis(root) {
+  process.env.DEEPSEEK_API_KEY = "clef-fixture-dsh-key";
   mkdirSync(join(root, "bin"), { recursive: true });
   process.env.CLEF_FIXTURE_DIR = join(root, "processes");
   for (const [key, source] of [["CLEF_AGY_BIN", "fake-cli.mjs"], ["CLEF_CODEX_BIN", "fake-cli.mjs"], ["CLEF_CLAUDE_BIN", "fake-cli.mjs"], ["CLEF_OPENCODE_BIN", "fake-cli.mjs"], ["CLEF_PI_BIN", "fake-cli.mjs"], ["CLEF_DSH_BIN", "fake-cli.mjs"], ["CLEF_PS_BIN", "fake-ps.mjs"]]) {

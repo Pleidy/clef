@@ -16,6 +16,8 @@ import { readSettings } from "./store.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
 import { monitorIdentity, stopMonitorListener } from "./monitor-runtime.mjs";
+import { cliAuth } from "./cli-auth.mjs";
+import { unavailableReason, installationHelp } from "./cli-install.mjs";
 import { makeWorktree, mergeWorktree, discardWorktree } from "./worktrees.mjs";
 export { makeWorktree } from "./worktrees.mjs";
 import { canQueueSession, enqueueMessage, readQueuedMessages, removeQueuedMessage, updateQueue } from "./store.mjs";
@@ -448,6 +450,11 @@ export async function startWorkerSession({
   const turnId = reserved?.turnId || newTurnId();
   const targetNativeId = existing?.nativeSessionId || (inputSessionId && !existing ? inputSessionId : "");
   if (isResume && existing && isTurnActive(readLiveState(sessionId), existing).active) return { ok: false, error: `会话 ${sessionId} 当前正在运行中或排队，请等待当前轮次结束或先中断后再续接。` };
+  const auth = (await cliAuth.inspect({ provider })).auth[provider];
+  if (unavailableReason(auth)) return { ok: false, status: auth.status, error: installationHelp(descriptor, auth) };
+  const usesApiKey = Boolean(settings.customProviders.find((entry) => entry.id === effectiveCustomProviderId)?.apiKey);
+  const authNotice = auth?.status === "unauthenticated" && !usesApiKey
+    ? `${auth.summary}。如运行失败，请先完成认证：${descriptor.install?.authCommand || descriptor.loginCommand?.() || ""}` : "";
   // Native lock checks, monitor startup, git resolution and worktree creation all happen outside locks.
   if (descriptor.preflight) {
     const result = await descriptor.preflight({ isResume, isFork, targetNativeId, waitLockSec });
@@ -563,7 +570,7 @@ export async function startWorkerSession({
   if (effectiveMasterSessionId) trackMasterAssociation(effectiveMasterSessionId, { sessionId, cwd: workDir, masterTitle: effectiveMasterTitle });
   const waitCommand = buildWaitCommand({ sessionId, turnId, sinceMs: startedAtMs });
   const monitorUrl = `${MONITOR_URL}/?${effectiveMasterSessionId ? `masterSessionId=${encodeURIComponent(effectiveMasterSessionId)}&` : ""}sessionId=${encodeURIComponent(sessionId)}`;
-  const result = { ok: true, sessionId, turnId, provider, title: finalTitle, pid, cwd: workDir, startedAtMs, waitCommand, monitorUrl, queued, blockedBy, isolation: isolationInfo, workspaceWarning: job.workspaceWarning, workspaceNotice };
+  const result = { ok: true, sessionId, turnId, provider, title: finalTitle, pid, cwd: workDir, startedAtMs, waitCommand, monitorUrl, queued, blockedBy, isolation: isolationInfo, workspaceWarning: job.workspaceWarning, workspaceNotice, authNotice };
   if (queued) { void drainDispatchTree(lineage.rootSessionId).catch(() => {}); if (!waitForCompletion) return result; }
   if (!waitForCompletion) return result;
   if (dispatchFrom) await setDispatchWaiting(dispatchFrom, true);
@@ -678,8 +685,8 @@ export async function startBatch({
     tasks: [],
   };
 
-  tasks.forEach((t, i) => {
-    if (budgetNotice) return;
+  for (const [i, t] of tasks.entries()) {
+    if (budgetNotice) break;
     const resumeSessionId = t.session_id || t.resumeSessionId || "";
     const existing = resumeSessionId ? getSessionMeta(resumeSessionId) || findSessionByNativeId(resumeSessionId) : null;
     const options = resolveSessionOptions({ provider: t.provider || (resumeSessionId ? undefined : defaultProvider),
@@ -726,10 +733,14 @@ export async function startBatch({
       error: null,
     };
 
+    const auth = (await cliAuth.inspect({ provider: prov })).auth[prov];
+    if (unavailableReason(auth)) {
+      entry.state = "failed"; entry.error = installationHelp(getDescriptor(prov), auth); batch.tasks.push(entry); continue;
+    }
     const reservation = reserveDispatchSession({ sessionId: entry.sessionId || existing?.sessionId || resumeSessionId, turnId: entry.turnId, prompt: t.prompt,
       role: "worker", existing, isNew: !existing, masterSessionId, actor: dispatchFrom, maxParallel: limit });
-    if (reservation.exhausted) { budgetNotice = reservation.message; return; }
-    if (!reservation.ok) { entry.state = "failed"; entry.error = reservation.error; batch.tasks.push(entry); return; }
+    if (reservation.exhausted) { budgetNotice = reservation.message; break; }
+    if (!reservation.ok) { entry.state = "failed"; entry.error = reservation.error; batch.tasks.push(entry); continue; }
     Object.assign(entry, { rootSessionId: reservation.rootSessionId, parentSessionId: reservation.parentSessionId, depth: reservation.depth, promptHash: reservation.promptHash });
 
     try {
@@ -759,7 +770,7 @@ export async function startBatch({
       }
     }
     batch.tasks.push(entry);
-  });
+  }
 
   if (!batch.tasks.length && budgetNotice) return { ok: true, exhausted: true, message: budgetNotice };
   batch.budgetNotice = budgetNotice;

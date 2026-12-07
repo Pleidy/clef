@@ -115,7 +115,7 @@
     updaterApplying: false,
     updaterError: "",
     settingsTab: "",
-    providers: [], protocols: [], providerTemplates: [], newSource: "",
+    providers: [], installProviders: [], installActivation: "", protocols: [], providerTemplates: [], newSource: "", newSessionStarting: false,
     settingsLoaded: false,
     metaMoreOpen: false,
     sidebarCollapsed: loadSidebarCollapsed(),
@@ -2305,7 +2305,8 @@
   }
 
   const providerIds = () => state.providers.map((provider) => provider.id);
-  const providerInfo = (id) => state.providers.find((provider) => provider.id === id);
+  const settingsProviderIds = () => (state.installProviders.length ? state.installProviders : state.providers).map((provider) => provider.id);
+  const providerInfo = (id) => state.providers.find((provider) => provider.id === id) || state.installProviders.find((provider) => provider.id === id);
   const compatibleDrivers = (protocol) => state.providers.filter((provider) => provider.customProtocols.includes(protocol)).map((provider) => provider.id);
   const protocolLabel = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.label || protocol;
   const driverUnavailable = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.requiresExperimental ? "请在常规中开启实验性执行端" : "暂无兼容执行端";
@@ -2322,12 +2323,14 @@
       if (!response.ok || !data.ok) throw new Error(data.error || "执行端目录读取失败");
       $("provider-registry-error").classList.add("hidden");
       state.providers = data.providers;
+      state.installProviders = data.allProviders || data.providers;
+      state.installActivation = data.installActivation || "安装到现有搜索目录后点击「重新检测」；修改 PATH、nvm 或 CLEF_*_BIN 后重启 Clef 及监听服务。";
       state.protocols = data.protocols;
       state.providerTemplates = data.templates || [];
       if (state.provider !== "all" && !providerIds().includes(state.provider)) state.provider = "all";
       $("custom-provider-templates").innerHTML = '<button type="button" class="custom-template-option" data-custom-template="">空白服务商</button>' + state.providerTemplates.map((template) => `<button type="button" class="custom-template-option" data-custom-template="${esc(template.id)}">${esc(template.name)}</button>`).join("");
-      Object.assign(DEFAULT_CATALOG, Object.fromEntries(state.providers.map((provider) => [provider.id, { label: provider.label, ...provider.catalog }])));
-      Object.assign(DEFAULT_SETTINGS, { defaultProvider: data.defaultProvider, providers: Object.fromEntries(state.providers.map((provider) => [provider.id, {
+      Object.assign(DEFAULT_CATALOG, Object.fromEntries(state.installProviders.map((provider) => [provider.id, { label: provider.label, ...provider.catalog }])));
+      Object.assign(DEFAULT_SETTINGS, { defaultProvider: data.defaultProvider, providers: Object.fromEntries(state.installProviders.map((provider) => [provider.id, {
         deep: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
         standard: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
         guardrails: provider.defaults.guardrails, permissionMode: provider.defaults.permissionMode,
@@ -2432,17 +2435,40 @@
       btn.classList.toggle("active", btn.dataset.newMode === mode);
     }
   }
+  function renderInstallGuideHtml(provider, inline = false) {
+    const info = providerInfo(provider), install = info?.install, auth = state.cliAuth?.[provider];
+    if (!install) return "";
+    const status = ({ missing: "未安装", "version-unmet": "版本不满足", unauthenticated: "未登录/未配置认证", ok: "可用", warn: "暂未确认" })[auth?.status] || "正在检测";
+    const command = (label, text) => `<div class="install-command"><span>${esc(label)}</span><code>${esc(text)}</code><button type="button" class="copy-btn" data-action="copy" data-text="${esc(text)}">复制</button></div>`;
+    const body = `<div class="install-status">${esc(status)}${auth?.version ? ` · CLI ${esc(auth.version)}` : ""} · 已测试 ${esc(install.testedVersion)}</div>
+      <ul class="install-requirements">${(auth?.requirements || []).map((entry) => `<li>${entry.ok === true ? "✓" : entry.ok === false ? "✗" : "·"} ${esc(entry.label)}</li>`).join("")}${install.requirements.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>
+      ${install.commands.map((entry) => command(entry.label, entry.command)).join("")}
+      <p>${esc(install.authText)}</p>${command("登录/认证", provider === "dsh" ? install.authCommand : auth?.loginCommand || install.authCommand)}
+      <p><strong>安装后如何生效</strong><br>${esc(install.search)}<br>${esc(state.installActivation)}</p>
+      ${command("指定可执行文件", `export ${info.binEnv}='/absolute/path/to/${info.binName}'`)}
+      <div class="install-actions"><a href="${esc(install.docsUrl)}" target="_blank" rel="noopener noreferrer">官方文档</a><button type="button" class="copy-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}">重新检测</button></div>`;
+    return inline ? `<section class="cli-install-guide">${body}</section>` : `<details class="cli-install-guide" ${["missing", "version-unmet", "unauthenticated"].includes(auth?.status) ? "open" : ""}><summary>安装、要求与生效说明</summary>${body}</details>`;
+  }
   function renderNewAuthHint() {
     const bar = $("new-auth-hint");
     if (!bar) return;
     const choice = providerChoice($("new-provider").value);
+    const auth = state.cliAuth?.[choice.provider];
+    const custom = choice.customProviderId ? state.settings?.customProviders?.find((p) => p.id === choice.customProviderId) : null;
+    // Only a CLI that cannot run blocks starting; login detection can miss API keys or proxies, so it only warns.
+    const unavailable = ["missing", "version-unmet"].includes(auth?.status);
+    const unauthenticated = auth?.status === "unauthenticated" && !custom?.hasApiKey;
+    $("btn-start-session").disabled = state.newSessionStarting || unavailable;
+    if (unavailable || unauthenticated) {
+      bar.className = "new-auth-hint is-warn-bar install-hint";
+      bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-warn">${esc(auth.summary)}</span><span>${esc(auth.detail || "")}</span></div>${renderInstallGuideHtml(choice.provider, true)}`;
+      return;
+    }
     if (choice.customProviderId) {
-      const custom = state.settings?.customProviders?.find((p) => p.id === choice.customProviderId);
       bar.className = "new-auth-hint";
       bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-ok">● API Key 服务商</span><span>${esc(custom?.name || "")} · ${esc(protocolLabel(custom?.protocol))}${choice.provider ? ` · ${esc(providerInfo(choice.provider)?.label || choice.provider)}` : ` · ${esc(driverUnavailable(custom?.protocol))}`}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.customProviderId)}">调整配置 →</button>`;
       return;
     }
-    const auth = state.cliAuth?.[choice.provider];
     const tierLabel = $("new-task-mode").value === "deep" ? "烧脑模式" : "劳工模式";
     const model = currentNewModel() || "跟随默认";
     const effort = $("new-effort").value;
@@ -2476,7 +2502,7 @@
     return state.cliAuth;
   }
   async function launchCliAuthFlow(provider) {
-    if (!providerIds().includes(provider)) return;
+    if (!settingsProviderIds().includes(provider)) return;
     if (isDesktop) {
       const res = await desktopCall("launchCliAuth", { provider });
       if (res) {
@@ -2665,7 +2691,7 @@
   function renderAuthBannerHtml(provider) {
     const auth = state.cliAuth?.[provider];
     if (!auth) {
-      return `<div class="auth-banner is-loading"><div class="auth-info"><div class="auth-title">正在检测 ${esc(DEFAULT_CATALOG[provider]?.label || provider)} CLI 登录状态…</div><div class="auth-desc">支持不依赖桌面端的独立 CLI 授权检测与一键登录。</div></div><div class="auth-actions"><button type="button" class="icon-mini-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}" title="重新检测">↻</button></div></div>`;
+      return `<div class="auth-banner is-loading"><div class="auth-info"><div class="auth-title">正在检测 ${esc(DEFAULT_CATALOG[provider]?.label || provider)} CLI 登录状态…</div><div class="auth-desc">支持不依赖桌面端的独立 CLI 授权检测与一键登录。</div></div><div class="auth-actions"><button type="button" class="icon-mini-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}" title="重新检测">↻</button></div></div>${renderInstallGuideHtml(provider)}`;
     }
     const cls = auth.status === "ok" ? "is-ok" : auth.status === "warn" ? "is-warn" : "is-off";
     const btnCls = auth.status === "ok" ? "copy-btn" : "auth-cta-btn";
@@ -2682,7 +2708,7 @@
         ${auth.canAuthorize ? `<button type="button" class="${btnCls}" data-action="launch-cli-auth" data-provider="${esc(provider)}">${esc(auth.loginLabel || "发起授权")}</button>` : ""}
         <button type="button" class="icon-mini-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}" title="重新检测授权状态">↻</button>
       </div>
-    </div>${renderQuotaPanelHtml(quotas)}`;
+    </div>${renderInstallGuideHtml(provider)}${renderQuotaPanelHtml(quotas)}`;
   }
   function renderQuotaPanelHtml(records) {
     if (!records.length) return '<div class="quota-empty">尚无额度读数，使用 CLI 后自动同步</div>';
@@ -2692,7 +2718,7 @@
     }).join("")}</div>`;
   }
   function syncSettingsAuthBanners() {
-    for (const key of providerIds()) {
+    for (const key of settingsProviderIds()) {
       const slot = document.querySelector(`[data-auth-slot="${key}"]`);
       if (slot) slot.innerHTML = renderAuthBannerHtml(key);
     }
@@ -2809,14 +2835,14 @@
     const customEl = $("settings-nav-custom");
     if (!builtEl || !customEl) return;
     const defProv = $("settings-default-provider")?.value || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
-    builtEl.innerHTML = providerIds().map((key) => {
+    builtEl.innerHTML = settingsProviderIds().map((key) => {
       const auth = state.cliAuth?.[key];
       const dot = authDotClass(key);
       const isDef = defProv === key;
       const badge = isDef
         ? '<span class="snav-badge is-default">默认</span>'
         : auth && auth.status !== "ok"
-          ? '<span class="snav-badge is-warn">待授权</span>'
+          ? `<span class="snav-badge is-warn">${({ missing: "未安装", "version-unmet": "需升级", unauthenticated: "待授权", warn: "待检测" })[auth.status] || "待检测"}</span>`
           : "";
       return `<button type="button" class="snav-item ${state.settingsTab === key ? "active" : ""}" data-settings-tab="${key}">
         <span class="snav-left"><span class="pdot ${dot}"></span>${esc(DEFAULT_CATALOG[key].label)}</span>${badge}
@@ -2835,11 +2861,12 @@
     }
   }
   function applySettingsTab(tab = state.settingsTab) {
-    const validBuiltIn = providerIds();
+    const validBuiltIn = settingsProviderIds();
     const customZones = [...($("settings-custom-providers-body")?.querySelectorAll(".custom-provider-card") || [])].map((c) => c.dataset.zone);
     const allValid = [...validBuiltIn, ...customZones, "general", "integrations", "system"];
     if (!allValid.includes(tab)) tab = state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
     state.settingsTab = tab;
+    if (validBuiltIn.includes(tab) && !state.cliAuth[tab]) void loadCliAuth({ provider: tab });
 
     const isProv = tab !== "integrations" && tab !== "system" && tab !== "general";
     $("settings-pane-general")?.classList.toggle("hidden", tab !== "general");
@@ -2863,7 +2890,7 @@
     $("settings-dispatch-allow").checked = settings.dispatch?.allowNested !== false;
     $("settings-dispatch-budget").value = settings.dispatch?.budget ?? 16;
     $("settings-dispatch-depth").value = settings.dispatch?.maxDepth ?? 3;
-    $("settings-providers-body").innerHTML = providerIds().map((key) => {
+    $("settings-providers-body").innerHTML = settingsProviderIds().map((key) => {
       const cfg = settings.providers?.[key] || DEFAULT_SETTINGS.providers[key], isDef = settings.defaultProvider === key;
       const ver = state.cliVersions?.[key];
       return `<div class="provider-zone-card ${isDef ? "is-default" : ""}" data-zone="${key}" data-driver="${key}">
@@ -3443,13 +3470,6 @@
       await launchCliAuthFlow(authLaunch.dataset.provider);
       return;
     }
-    const authRefresh = event.target.closest('[data-action="refresh-cli-auth"]');
-    if (authRefresh?.dataset.provider) {
-      authRefresh.disabled = true;
-      try { await loadCliAuth({ force: true, provider: authRefresh.dataset.provider }); }
-      finally { authRefresh.disabled = false; }
-      return;
-    }
     const refresh = event.target.closest('[data-action="refresh-zone-models"]');
     if (refresh) {
       refresh.disabled = true;
@@ -3778,6 +3798,13 @@
   });
 
   document.addEventListener("click", (e) => {
+    const authRefresh = e.target.closest('[data-action="refresh-cli-auth"]');
+    if (authRefresh?.dataset.provider) {
+      authRefresh.disabled = true;
+      void loadCliAuth({ force: true, provider: authRefresh.dataset.provider }).finally(() => { authRefresh.disabled = false; });
+      return;
+    }
+
     const hubAction = e.target.closest("[data-hub-action], [data-workspace-view]");
     if (hubAction && !(hubAction.dataset.hubAction === "attention" && e.target.closest("button,summary,a"))) { void handleHubAction(hubAction); return; }
     const queued = e.target.closest('[data-action="remove-queued"]');
@@ -4217,6 +4244,7 @@
     const button = $("btn-start-session");
     if (button.disabled) return;
     const error = $("new-session-error");
+    state.newSessionStarting = true;
     button.disabled = true;
     button.textContent = "启动中…";
     error.classList.add("hidden");
@@ -4250,7 +4278,7 @@
       selectSession(data.sessionId);
       await pollList(true);
     } catch (e) { error.textContent = e.message; error.classList.remove("hidden"); }
-    finally { button.disabled = false; button.textContent = "发起主会话"; }
+    finally { state.newSessionStarting = false; renderNewAuthHint(); button.textContent = "发起主会话"; }
   });
 
   $("hub-board").addEventListener("toggle", () => requestAnimationFrame(drawHubFlows), true);

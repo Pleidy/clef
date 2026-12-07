@@ -44,6 +44,7 @@ import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
+import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
 import { monitorIdentity } from "../core/monitor-runtime.mjs";
 import { logStartupTiming } from "../core/startup-timing.mjs";
 import { updater } from "../core/updater.mjs";
@@ -742,14 +743,15 @@ function validateProfile(cfg, provider, extra = []) {
 
 export function providersPayload() {
   const settings = readSettings(), visible = visibleProviderIds(settings);
-  return { ok: true, defaultProvider: settings.defaultProvider,
-    providers: visible.map((id) => {
+  const allProviders = PROVIDER_IDS.map((id) => {
       const d = getDescriptor(id);
-      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview,
+      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview, install: d.install,
         catalog: d.catalog, defaults: d.defaults, customProtocols: d.customProtocols, capabilities: d.capabilities,
         successRule: d.successRule, interruptSignal: d.interruptSignal, callerWaitStrategy: d.callerWaitStrategy,
         loginCommand: d.loginCommand?.(undefined, { profile: settings.providers[id] }) || "", auth: Boolean(d.authProbe), integration: Boolean(d.integration) };
-    }),
+    });
+  return { ok: true, defaultProvider: settings.defaultProvider, installActivation: INSTALL_ACTIVATION,
+    providers: allProviders.filter((provider) => visible.includes(provider.id)), allProviders,
     templates: CUSTOM_PROVIDER_TEMPLATES,
     protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)), requiresExperimental: driversForProtocol(id).length > 0 && !driversForProtocol(id).some((driver) => visible.includes(driver)) })),
   };
@@ -1333,6 +1335,7 @@ export const server = createServer(async (req, res) => {
     try {
       const provider = (url.searchParams.get("provider") || "").trim();
       const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
+      if (force) cliAuth.clearCache(provider);
       const data = await cliAuth.inspect({ provider, force });
       return sendJson(res, { ok: true, ...data });
     } catch (error) {

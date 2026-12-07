@@ -3,9 +3,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export function resolveCliBin(name, binEnv) {
-  if (process.env[binEnv]) return process.env[binEnv];
-  for (const directory of [...(process.env.PATH || "").split(":"), join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean)) {
+export function resolveCliBin(name, binEnv, { env = process.env, home = homedir() } = {}) {
+  if (env[binEnv]) return env[binEnv];
+  for (const directory of [...(env.PATH || "").split(":"), join(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean)) {
     const file = join(directory, name);
     if (existsSync(file)) return file;
   }
