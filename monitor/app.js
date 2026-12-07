@@ -52,7 +52,7 @@
       const high = session.status === "waiting_input" && session.riskLevel === "high";
       if (high && (previous?.status !== "waiting_input" || previous?.riskLevel !== "high")) {
         desktopCall("notify", { sessionId: session.sessionId, title: "任务需要确认", body: session.title });
-      } else if (previous && ["running", "starting"].includes(previous.status) && ["completed", "failed"].includes(session.status)) {
+      } else if (previous && ["running", "starting", "interrupting"].includes(previous.status) && ["completed", "failed"].includes(session.status)) {
         desktopCall("notify", { sessionId: session.sessionId, title: session.status === "completed" ? "任务已完成" : "任务执行失败", body: session.title });
       }
     }
@@ -63,19 +63,8 @@
   const initialMasterId = explicitMasterId || sidecarConvId;
   const initialSessionId = urlParams.get("sessionId") || "";
 
-  const DEFAULT_CATALOG = {
-    codex: { label: "Codex", models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"], efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },
-    claude: { label: "Claude Code", models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-    antigravity: { label: "Antigravity", models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  };
-  const DEFAULT_SETTINGS = {
-    defaultProvider: "codex", customProviders: [],
-    providers: Object.fromEntries(["codex", "claude", "antigravity"].map((key) => [key, {
-      plan: { model: DEFAULT_CATALOG[key].defaultModel, effort: DEFAULT_CATALOG[key].defaultEffort },
-      build: { model: DEFAULT_CATALOG[key].defaultModel, effort: DEFAULT_CATALOG[key].defaultEffort },
-      permissionMode: "auto", defaultCwd: "", allowMasterOrchestration: true,
-    }])),
-  };
+  const DEFAULT_CATALOG = {};
+  const DEFAULT_SETTINGS = { defaultProvider: "", workspaceConflictPolicy: "queue", customProviders: [], providers: {} };
   function loadCollapsedChains() {
     try {
       const raw = globalThis.localStorage?.getItem("ab.collapsedChains");
@@ -113,6 +102,7 @@
     followChainLatest: true,
     initialSelectionResolved: false,
     lastFilterKey: "",
+    viewMode: "single", panes: [], paneCounter: 0, splitLayout: "horizontal", maximizedPane: null, pickerReplace: null,
     canvas: "detail", // "detail" | "new" | "settings"
     settings: DEFAULT_SETTINGS,
     catalog: DEFAULT_CATALOG,
@@ -123,7 +113,8 @@
     updaterChecking: false,
     updaterApplying: false,
     updaterError: "",
-    settingsTab: "codex",
+    settingsTab: "",
+    providers: [], protocols: [], providerTemplates: [], newSource: "",
     settingsLoaded: false,
     metaMoreOpen: false,
     sidebarCollapsed: loadSidebarCollapsed(),
@@ -192,14 +183,31 @@
     return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text;
   }
 
+  function questionDetails(s) {
+    const info = s.questionInfo || {};
+    let body = info.question || "";
+    if (typeof body === "object") return { ...info, ...body };
+    body = String(body).replace(/^[\s\S]*?<agent_bridge_question[^>]*>([\s\S]*?)<\/agent_bridge_question>[\s\S]*$/i, "$1").replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+    if (/^[{\[]/.test(body)) {
+      try { return { ...info, ...JSON.parse(body) }; }
+      catch {
+        const question = body.match(/"question"\s*:\s*"([\s\S]*?)"\s*(?:,\s*"(?:options|impact|risk)"|\s*})/)?.[1];
+        const options = body.match(/"options"\s*:\s*\[([\s\S]*?)\]/)?.[1];
+        return { ...info, question: question || body.replace(/"(?:question|options|impact|risk)"\s*:/g, "").replace(/[{}\[\]"]/g, "").trim(), options: options ? [...options.matchAll(/"((?:\\.|[^"\\])*)"/g)].map((m) => m[1]) : info.options || [] };
+      }
+    }
+    return { ...info, question: body };
+  }
+
   function formatSummaryStatus(s) {
+    if (s.status === "queued") return s.queueInfo?.reason === "dispatch" ? "排队等待树内并发名额" : "排队等待工作区释放";
     if (s.status === "waiting_input") {
-      return s.questionInfo?.riskLevel === "high"
-        ? `待用户确认：${formatCompactActionLabel(s.questionInfo?.question || "", 44)}`
-        : `待主会话确认：${formatCompactActionLabel(s.questionInfo?.question || "", 44)}`;
+      return needsUserInput(s)
+        ? `待用户确认：${formatCompactActionLabel(questionDetails(s).question, 44)}`
+        : `待主会话确认：${formatCompactActionLabel(questionDetails(s).question, 44)}`;
     }
     const cs = s.currentStep;
-    if (s.status === "running" || s.status === "starting") {
+    if (isBusySession(s)) {
       if (!cs) return "正在执行中…";
       if (cs.kind === "thinking") {
         const hint = formatCompactActionLabel(cs.lastActionLabel, 42);
@@ -277,6 +285,19 @@
       if (i + 2 < parts.length) html += `<pre><code>${esc(parts[i + 2])}</code></pre>`;
     }
     return html;
+  }
+
+  function renderAssistantMarkdown(raw, sessionId = state.selectedId || "") {
+    const parts = String(raw || "").split(/(<agent_bridge_question\b[^>]*>[\s\S]*?<\/agent_bridge_question>)/gi);
+    return parts.map((part) => {
+      const match = part.match(/^<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>$/i);
+      if (!match) return renderMarkdown(part, sessionId);
+      let info;
+      try { info = JSON.parse(match[1]); }
+      catch { info = { question: match[1] }; }
+      const question = questionDetails({ questionInfo: info });
+      return `<div class="bridge-question-summary"><strong>${esc(question.question)}</strong>${question.options?.length ? `<ol>${question.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ol>` : ""}</div>`;
+    }).join("");
   }
 
   function renderInline(line, sessionId = state.selectedId || "") {
@@ -436,17 +457,20 @@
   }
 
   function dotStatusClass(s) {
-    if (s.status === "waiting_input" && s.questionInfo?.riskLevel === "high") return "waiting_high";
+    if (needsUserInput(s)) return "waiting_high";
     return s.status;
   }
 
-  const isActiveSession = (s) => ["running", "starting", "waiting_input"].includes(s.status);
+  const isBusySession = (s) => ["queued", "running", "starting", "interrupting"].includes(s?.status);
+  const isActiveSession = (s) => ["queued", "running", "starting", "interrupting", "waiting_input"].includes(s.status);
   const isBridgeSession = (s) => !s.readonlyNative && s.source !== "native";
-  const sessionPriority = (s) => s.status === "waiting_input" && s.questionInfo?.riskLevel === "high" ? 3
-    : ["running", "starting"].includes(s.status) ? 2 : s.status === "waiting_input" ? 1 : 0;
+  const needsUserInput = (s) => s?.status === "waiting_input" && s.questionInfo?.riskLevel !== "normal";
+  const sessionPriority = (s) => needsUserInput(s) ? 3
+    : ["queued", "running", "starting", "interrupting"].includes(s.status) ? 2 : s.status === "waiting_input" ? 1 : 0;
   const compareSessions = (a, b) => sessionPriority(b) - sessionPriority(a) || (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
   const chronological = (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || (a.updatedAtMs || 0) - (b.updatedAtMs || 0) || a.sessionId.localeCompare(b.sessionId);
-  const isPlatformMaster = (s) => Boolean(s && (s.sessionRole === "master" || (s.masterSessionId && s.sessionId === s.masterSessionId)));
+  const isPlatformMaster = (s) => Boolean(s && s.sessionRole === "master" && s.masterSessionId === s.sessionId);
+  const canQueueSession = (s) => Boolean(s && isBridgeSession(s) && !s.legacy && (!s.masterSessionId || isPlatformMaster(s)));
   const chronologicalChain = (a, b) => {
     const am = isPlatformMaster(a) ? 1 : 0;
     const bm = isPlatformMaster(b) ? 1 : 0;
@@ -455,8 +479,9 @@
   };
 
   function chainSiblings(session, sessions = state.snapshot?.sessions || []) {
-    if (!isBridgeSession(session) || !session.masterSessionId) return [];
-    return sessions.filter((s) => isBridgeSession(s) && s.masterSessionId === session.masterSessionId).sort(chronologicalChain);
+    if (!isBridgeSession(session)) return [];
+    const groupId = session.masterSessionId || session.rootSessionId || session.sessionId;
+    return sessions.filter((s) => isBridgeSession(s) && (s.masterSessionId || s.rootSessionId || s.sessionId) === groupId).sort(chronologicalChain);
   }
 
   function isReadOnlySession(session) {
@@ -513,7 +538,7 @@
   }
 
   function maybeAutoFollowChain(nextSnapshot, filterChanged) {
-    if (filterChanged || state.canvas !== "detail" || state.userBackedOut || !state.selectedId || !state.followChainLatest) {
+    if (filterChanged || state.viewMode !== "single" || state.canvas !== "detail" || state.userBackedOut || !state.selectedId || !state.followChainLatest) {
       return false;
     }
     if (state.composerSending) return false;
@@ -546,18 +571,19 @@
   function getFilteredSessionGroups() {
     const groups = [], masters = new Map();
     for (const session of state.snapshot?.sessions || []) {
-      let group = isBridgeSession(session) && session.masterSessionId ? masters.get(session.masterSessionId) : null;
+      const rootId = session.masterSessionId || session.rootSessionId;
+      let group = isBridgeSession(session) && rootId ? masters.get(rootId) : null;
       if (!group) {
         group = { sessions: [] };
         groups.push(group);
-        if (isBridgeSession(session) && session.masterSessionId) masters.set(session.masterSessionId, group);
+        if (isBridgeSession(session) && rootId) masters.set(rootId, group);
       }
       group.sessions.push(session);
     }
     for (const group of groups) {
       group.sessions.sort(chronologicalChain);
       group.isChain = group.sessions.length >= 2;
-      group.masterSessionId = group.sessions[0]?.masterSessionId || "";
+      group.masterSessionId = group.sessions[0]?.masterSessionId || group.sessions[0]?.rootSessionId || "";
       group.latest = group.sessions.at(-1);
       group.priority = group.sessions.slice().sort(compareSessions)[0];
       group.active = group.sessions.some(isActiveSession);
@@ -596,7 +622,7 @@
 
   const exactTokens = (value) => (value || 0).toLocaleString("en-US");
   const usagePercent = (value, total) => total > 0 ? value / total * 100 : 0;
-  const newInput = (usage) => Math.max(0, usage.input - usage.cacheRead - usage.cacheWrite);
+  const newInput = (usage) => Math.max(0, (Number(usage?.input) || 0) - (Number(usage?.cacheRead) || 0) - (Number(usage?.cacheWrite) || 0));
 
   function usageTitle(usage) {
     if (usage.estimatedOnly) return `总计约 ${exactTokens(usage.total)} Token`;
@@ -634,16 +660,19 @@
     if (!btn) return;
     clearTimeout(btn._confirmTimer);
     btn.classList.remove("confirming");
-    if (!state.composerSending) btn.textContent = "发送续接";
+    if (!state.composerSending) btn.textContent = isBusySession(getSelectedSession()) ? "排队发送" : "发送续接";
   }
 
   function selectSession(id) {
     const changed = state.selectedId !== id;
     const target = (state.snapshot?.sessions || []).find((s) => s.sessionId === id)
       || (state.detailSession?.sessionId === id ? state.detailSession : null);
+    const previous = getSelectedSession();
+    if ((previous?.masterSessionId || previous?.rootSessionId || previous?.sessionId) !== (target?.masterSessionId || target?.rootSessionId || target?.sessionId || id)) setPanes([]);
     state.selectedId = id;
     state.followChainLatest = target ? isLatestInChain(target) : true;
     state.canvas = "detail";
+    state.viewMode = "single";
     state.menuOpen = false;
     state.autoFollow = true;
     if (changed) {
@@ -694,7 +723,7 @@
   // ==================== LIST PANE ====================
 
   function renderSessionRow(s, chainIndex = null) {
-    const isRunning = s.status === "running" || s.status === "starting";
+    const isRunning = isBusySession(s);
     const isHigh = s.status === "waiting_input" && s.questionInfo?.riskLevel === "high";
     const isSelected = s.sessionId === state.selectedId;
     const subText = formatSummaryStatus(s);
@@ -733,7 +762,7 @@
         </div>
         <div class="row-bottom">
           <div class="row-meta-line">
-            <span class="flow-tag provider-${esc(s.provider)}">${s.readonlyNative ? `原生 ${esc(s.providerLabel)}` : chainIndex !== null ? esc(s.providerLabel) : isMaster ? esc(s.providerLabel) : `${esc(s.masterCallerLabel)} → ${esc(s.providerLabel)}`}</span>
+            <span class="flow-tag provider-${esc(s.provider)}" style="${esc(providerStyle(s.provider))}">${s.readonlyNative ? `原生 ${esc(s.providerLabel)}` : chainIndex !== null ? esc(s.providerLabel) : isMaster ? esc(s.providerLabel) : `${esc(s.masterCallerLabel)} → ${esc(s.providerLabel)}`}</span>
             ${chainIndex === null && isMaster ? '<span class="master-tag">主</span>' : ""}
             ${s.legacy ? '<span class="legacy-tag">旧桥</span>' : s.readonlyNative ? '<span class="native-tag">只读</span>' : ""}
             <span class="row-sub-text ${isHigh ? "is-alert" : ""}" title="${esc(subText)}">${esc(subText)}</span>
@@ -752,23 +781,24 @@
 
   function renderSessionGroup(group) {
     if (!group.isChain) return renderSessionRow(group.latest);
-    const latest = group.latest;
-    const masterId = group.masterSessionId || latest.masterSessionId;
-    const isCollapsed = !state.search.trim() && state.collapsedChains.has(masterId);
-    const isSelectedChain = isCollapsed && group.sessions.some((s) => s.sessionId === state.selectedId);
-    const started = Math.min(...group.sessions.map((s) => s.createdAtMs || group.updatedAtMs));
-    const span = group.updatedAtMs > started ? formatDuration(group.updatedAtMs - started) : formatRelativeTime(group.updatedAtMs);
-    const title = latest.masterTitle || latest.title || "主会话调用链";
-    const chevronSvg = '<svg class="chain-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>';
-    return `<div class="chain-card ${isCollapsed ? "is-collapsed" : ""} ${isSelectedChain ? "is-selected" : ""}" role="group" aria-label="${esc(title)} 调用链" data-master-id="${esc(masterId)}" data-latest-id="${esc(latest.sessionId)}">
-      <div class="chain-head">
-        <button type="button" class="chain-toggle-btn" data-action="toggle-chain" data-master-id="${esc(masterId)}" aria-expanded="${!isCollapsed}" title="${isCollapsed ? "展开调用链" : "收起调用链"}">${chevronSvg}</button>
-        <div class="chain-head-main" role="button" tabindex="0" data-action="select-chain" data-master-id="${esc(masterId)}" data-latest-id="${esc(latest.sessionId)}" title="点击查看调用链最后一个会话：${esc(latest.title)}">
-          <div class="row-top"><div class="row-title-wrap"><span class="status-dot ${esc(dotStatusClass(group.priority))}"></span><span class="chain-title" title="${esc(title)}">${esc(title)}</span></div><span class="row-time" title="调用链时间跨度">${esc(span)}</span></div>
-          <div class="chain-meta"><span>${esc(latest.masterCallerLabel || latest.masterCaller)} · ${group.sessions.length} 步</span>${renderUsageSummary(group.usage, "chain-usage")}</div>
-        </div>
+    const latest = group.latest, priority = hubPrimarySession(group.sessions);
+    const root = group.sessions.find((s) => s.sessionId === group.masterSessionId);
+    const master = root || latest;
+    const provider = root?.provider || (providerInfo(master.masterCaller) ? master.masterCaller : master.provider);
+    const running = group.sessions.filter((s) => isBusySession(s) && s.status !== "queued").length;
+    const queued = group.sessions.filter((s) => s.status === "queued").length;
+    const selected = group.sessions.some((s) => s.sessionId === state.selectedId);
+    const title = cleanHubTitle(master.masterTitle || master.title || "主会话调用链");
+    const meta = [`<span class="chain-provider" style="${esc(providerStyle(provider))}" title="${esc(providerInfo(provider)?.label || provider)}">${esc(providerInfo(provider)?.shortLabel || providerInfo(provider)?.label || provider)}</span>`, `${group.sessions.length} 步`];
+    if (running) meta.push(`<span class="hub-text-running">${running} 运行</span>`);
+    if (queued) meta.push(`<span class="hub-text-queued">${queued} 排队</span>`);
+    if (group.usage) meta.push(`<span class="chain-token-total" title="${esc(usageTitle(group.usage))}">${group.usage.estimatedOnly ? "约 " : ""}${esc(formatTokens(group.usage.total))}</span>`);
+    if (!running && !queued && group.usage?.input > 0) meta.push(`缓存 ${usagePercent(group.usage.cacheRead, group.usage.input).toFixed(0)}%`);
+    return `<div class="chain-card master-row ${selected ? "is-selected" : ""} ${needsUserInput(priority) ? "is-high-alert" : ""}" role="listitem" data-master-id="${esc(group.masterSessionId)}" title="${esc(priority.status === "waiting_input" ? questionDetails(priority).question : title)}">
+      <div class="chain-head-main" role="button" tabindex="0" data-action="select-chain" data-master-id="${esc(group.masterSessionId)}" data-latest-id="${esc(latest.sessionId)}">
+        <div class="row-top"><div class="row-title-wrap"><span class="status-dot ${esc(dotStatusClass(priority))}"></span><span class="chain-title">${esc(title)}</span></div><span class="row-time ${needsUserInput(priority) ? "hub-text-danger" : running ? "hub-text-running" : queued || priority.status === "waiting_input" ? "hub-text-queued" : ""}">${esc(needsUserInput(priority) ? "待你确认" : running ? "进行中" : queued ? "排队中" : priority.status === "waiting_input" ? "待主会话确认" : formatRelativeTime(group.updatedAtMs))}</span></div>
+        <div class="chain-meta">${meta.join('<span class="chain-sep">·</span>')}</div>
       </div>
-      ${isCollapsed ? "" : `<div class="chain-steps">${group.sessions.map((s, index) => renderSessionRow(s, index)).join("")}</div>`}
     </div>`;
   }
 
@@ -815,7 +845,7 @@
     emptyEl.classList.add("hidden");
     const collapsedSig = [...state.collapsedChains].sort().join(",");
     const listSig =
-      state.search.trim() +
+      state.search.trim() + JSON.stringify(state.providers.map(({ id, label, shortLabel, color }) => [id, label, shortLabel, color])) +
       "||" +
       collapsedSig +
       "||" +
@@ -830,18 +860,17 @@
       listEl.dataset.sig = listSig;
       const activeList = filtered.filter((group) => group.active);
       const historyList = filtered.filter((group) => !group.active);
-      const activeCount = activeList.reduce((n, group) => n + group.sessions.length, 0);
       const historySessions = historyList.flatMap((group) => group.sessions);
       const clearableCount = historySessions.filter(isBridgeSession).length;
 
       const parts = [];
       if (activeList.length) {
-        parts.push(`<div class="list-section-head"><span>进行中 / 待确认（${activeCount}）</span></div>`);
+        parts.push(`<div class="list-section-head"><span>进行中 / 待确认（${activeList.length}）</span></div>`);
         parts.push(...activeList.map(renderSessionGroup));
       }
       if (historyList.length) {
         parts.push(
-          `<div class="list-section-head"><span>历史会话（${historySessions.length}）</span>${clearableCount ? `<button type="button" class="clear-hist-btn" data-action="clear-history" data-count="${clearableCount}" title="清理已结束桥接与旧桥记录">清理已完成</button>` : ""}</div>`
+          `<div class="list-section-head"><span>历史会话（${historyList.length}）</span>${clearableCount ? `<button type="button" class="clear-hist-btn" data-action="clear-history" data-count="${clearableCount}" title="清理已结束桥接与旧桥记录">清理已完成</button>` : ""}</div>`
         );
         parts.push(...historyList.map(renderSessionGroup));
       }
@@ -854,8 +883,7 @@
     }
     const selMaster = getSelectedSession()?.masterSessionId || "";
     for (const card of listEl.querySelectorAll(".chain-card[data-master-id]")) {
-      const collapsed = card.classList.contains("is-collapsed");
-      card.classList.toggle("is-selected", Boolean(collapsed && selMaster && card.dataset.masterId === selMaster));
+      card.classList.toggle("is-selected", Boolean(selMaster && card.dataset.masterId === selMaster));
     }
   }
 
@@ -865,7 +893,7 @@
     if (!step) return "";
     if (step.kind === "agentMessage") {
       const txt = (step.detail || "").trim();
-      return txt ? `<div class="flow-prose">${renderMarkdown(txt, sessionId)}</div>` : "";
+      return txt ? `<div class="flow-prose">${renderAssistantMarkdown(txt, sessionId)}</div>` : "";
     }
     if (step.kind === "imageView") {
       const imgPath = step.imagePath || step.detail || "";
@@ -1113,10 +1141,13 @@
         let bodyHtml = "";
         if (hasProcess && isExpanded) {
           bodyHtml = renderStepSequence(visible, turnKey, false, session.sessionId).join("");
+          if (finalText && !visible.some((step) => step.kind === "agentMessage" && String(step.detail || "").trim() === finalText.trim())) {
+            bodyHtml += `<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
+          }
         } else if (finalText) {
           const deniedSteps = visible.filter((s) => s.denied || s.kind === "deniedAction");
           const deniedHtml = deniedSteps.map((s) => renderFlowItem(s, turnKey, session.sessionId)).join("");
-          bodyHtml = `${deniedHtml}<div class="flow-prose">${renderMarkdown(finalText, session.sessionId)}</div>`;
+          bodyHtml = `${deniedHtml}<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
         } else if (hasProcess) {
           bodyHtml = renderStepSequence(visible, turnKey, false, session.sessionId).join("");
         }
@@ -1179,7 +1210,7 @@
     const renderLiveStream = () => {
       const parts = [];
       if (streamThinking) parts.push(`<div class="live-stream-thinking">${esc(streamThinking)}</div>`);
-      if (streamText) parts.push(`<div class="live-stream-text">${esc(streamText)}<span class="live-stream-cursor" aria-hidden="true"></span></div>`);
+      if (streamText) parts.push(`<div class="live-stream-text">${/<agent_bridge_question\b/i.test(streamText) ? renderAssistantMarkdown(streamText, session.sessionId) : esc(streamText)}<span class="live-stream-cursor" aria-hidden="true"></span></div>`);
       return parts.join("");
     };
     const renderStatus = () => renderLiveStatusRow(cs);
@@ -1311,7 +1342,7 @@
       b.doneCount,
       b.totalCount,
       session.sessionId,
-      ...b.tasks.map((t) => `${t.sessionId}:${t.state}:${t.diff?.shortstat || ""}:${(t.diff?.files || []).length}`),
+      ...b.tasks.map((t) => `${t.sessionId}:${t.state}:${t.cleanedAtMs || ""}:${t.diff?.shortstat || ""}:${(t.diff?.files || []).length}`),
     ].join("|");
     if (wrap.dataset.sig === sig) return;
     wrap.dataset.sig = sig;
@@ -1319,7 +1350,7 @@
     const tasksHtml = b.tasks
       .map((t) => {
         const isCurrent = t.sessionId === session.sessionId;
-        const stCls = t.state === "running" || t.state === "starting" ? "running" : t.state === "failed" ? "failed" : "completed";
+        const stCls = ["running", "starting", "interrupting"].includes(t.state) ? "running" : t.state === "failed" ? "failed" : "completed";
         const filesText = t.diff?.files?.length ? t.diff.files.join("\n") : "（工作区暂无未提交变更）";
         const statText = t.diff?.shortstat || (t.state === "done" || t.state === "completed" ? "已完成" : t.state);
         return `
@@ -1328,7 +1359,7 @@
               <span style="display:inline-flex;align-items:center;gap:7px;min-width:0">
                 <span class="status-dot ${stCls}"></span>
                 <strong>${esc(t.label || `任务 #${t.index + 1}`)}</strong>
-                <span class="flow-tag provider-${esc(t.provider || "codex")}">${esc(t.provider || "codex")}</span>
+                <span class="flow-tag provider-${esc(t.provider || DEFAULT_SETTINGS.defaultProvider)}" style="${esc(providerStyle(t.provider || DEFAULT_SETTINGS.defaultProvider))}">${esc(t.provider || DEFAULT_SETTINGS.defaultProvider)}</span>
               </span>
               <span style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-size:11.5px;color:var(--fg-muted)">
                 <span>${esc(statText)}</span>
@@ -1342,6 +1373,7 @@
               </span>
             </summary>
             <div class="batch-task-files">${t.branch ? `分支: ${esc(t.branch)}\n` : ""}${t.worktree ? `目录: ${esc(t.worktree)}\n\n` : ""}${esc(filesText)}</div>
+            ${t.worktree ? t.cleanedAtMs ? `<div class="batch-cleanup-note">已清理${t.branchRetained ? " · 分支已保留" : ""}</div>` : `<button type="button" class="copy-btn batch-cleanup-btn" data-action="cleanup-worktree" data-batch-id="${esc(b.id)}" data-task-index="${t.index}" ${["queued", "starting", "running", "interrupting"].includes(t.state) ? "disabled" : ""}>清理 Worktree</button>` : ""}
           </details>
         `;
       })
@@ -1394,7 +1426,7 @@
     }
     const latest = siblings.at(-1);
     bar.innerHTML = `<span class="chain-master" title="${esc(latest.masterTitle)}">主: ${esc(latest.masterCallerLabel || latest.masterCaller)}</span>${siblings.map((s, index) => {
-      const running = ["running", "starting"].includes(s.status);
+      const running = ["running", "starting", "interrupting"].includes(s.status);
       const duration = running && s.turnStartedAtMs
         ? `<span class="live-elapsed" data-start="${s.turnStartedAtMs}">${esc(formatDuration(Date.now() - s.turnStartedAtMs))}</span>`
         : esc(formatDuration(s.lastDurationMs));
@@ -1439,21 +1471,133 @@
     bar.innerHTML = `<div class="usage-stats">${stats.join("")}</div><div class="usage-ratio" role="img" aria-label="${esc(usageTitle(usage))}">${segment("cache", usage.cacheRead, `缓存命中 ${exactTokens(usage.cacheRead)} Token`)}${segment("input", fresh + usage.cacheWrite, `新输入 ${exactTokens(fresh)} · 缓存写 ${exactTokens(usage.cacheWrite)} Token`)}${segment("output", usage.output, `输出 ${exactTokens(usage.output)} Token（含思考 ${exactTokens(usage.reasoning)}）`)}</div>`;
   }
 
+  function renderQueuedMessages(session) {
+    const wrap = $("queue-list"), items = session.queuedMessages || [];
+    wrap.classList.toggle("hidden", !items.length);
+    const sig = JSON.stringify([session.sessionId, session.status, items]);
+    if (wrap.dataset.sig === sig) return;
+    wrap.dataset.sig = sig;
+    wrap.innerHTML = `<div class="queue-caption">排队消息 ${items.length}/20${["failed", "interrupted"].includes(session.status) ? " · 已暂停，续接成功后继续发送" : ""}</div>${items.map((item) => `<div class="queue-item"><span title="${esc(item.prompt)}">${esc(item.prompt.slice(0, 160))}</span><button type="button" class="copy-btn" data-action="remove-queued" data-queue-id="${esc(item.id)}">撤回</button></div>`).join("")}`;
+  }
+
+  function updateSilenceBadge(session = getSelectedSession()) {
+    const badge = $("detail-silence");
+    const minutes = Math.floor((Date.now() - (session?.updatedAtMs || Date.now())) / 60_000);
+    const silent = isBusySession(session) && minutes >= 10;
+    badge.classList.toggle("hidden", !silent);
+    if (silent) badge.textContent = `已静默 ${minutes} 分钟`;
+  }
+
+  const sessionSearch = { query: "", hits: [], index: -1, sessionId: "" };
+  function clearSessionSearchMarks() {
+    for (const mark of $("detail-stream").querySelectorAll("mark.session-search-hit")) {
+      const parent = mark.parentNode;
+      mark.replaceWith(document.createTextNode(mark.textContent));
+      parent?.normalize();
+    }
+  }
+  function moveSessionSearch(delta) {
+    const { hits } = sessionSearch;
+    if (!hits.length) { $("session-search-count").textContent = "0/0"; return; }
+    sessionSearch.index = (sessionSearch.index + delta + hits.length) % hits.length;
+    hits.forEach((hit, i) => hit.classList.toggle("is-current", i === sessionSearch.index));
+    const hit = hits[sessionSearch.index];
+    for (let el = hit.parentElement; el; el = el.parentElement) if (el.tagName === "DETAILS") el.open = true;
+    hit.scrollIntoView({ block: "center", behavior: "smooth" });
+    state.autoFollow = false;
+    $("session-search-count").textContent = `${sessionSearch.index + 1}/${hits.length}`;
+  }
+  function highlightSessionSearch(scroll = true) {
+    clearSessionSearchMarks();
+    const oldIndex = sessionSearch.index;
+    sessionSearch.hits = [];
+    const query = sessionSearch.query.toLocaleLowerCase();
+    if (query && document.createTreeWalker) {
+      const walker = document.createTreeWalker($("detail-stream"), 4), nodes = [];
+      let node;
+      while ((node = walker.nextNode())) if (!node.parentElement?.closest("button, .hidden, script, style")) nodes.push(node);
+      for (const textNode of nodes) {
+        const text = textNode.nodeValue, lower = text.toLocaleLowerCase();
+        let start = 0, at = lower.indexOf(query), changed = false;
+        if (at < 0) continue;
+        const fragment = document.createDocumentFragment();
+        while (at >= 0 && sessionSearch.hits.length < 1000) {
+          fragment.appendChild(document.createTextNode(text.slice(start, at)));
+          const mark = document.createElement("mark"); mark.className = "session-search-hit";
+          mark.textContent = text.slice(at, at + query.length); fragment.appendChild(mark);
+          sessionSearch.hits.push(mark); changed = true; start = at + query.length; at = lower.indexOf(query, start);
+        }
+        if (changed) { fragment.appendChild(document.createTextNode(text.slice(start))); textNode.replaceWith(fragment); }
+      }
+    }
+    sessionSearch.index = Math.min(Math.max(0, oldIndex), sessionSearch.hits.length - 1);
+    $("session-search-count").textContent = sessionSearch.hits.length ? `${sessionSearch.index + 1}/${sessionSearch.hits.length}` : "0/0";
+    if (scroll && sessionSearch.hits.length) moveSessionSearch(0);
+    else sessionSearch.hits[sessionSearch.index]?.classList.add("is-current");
+  }
+  function runSessionSearch() {
+    sessionSearch.query = $("session-search-input").value.trim(); sessionSearch.index = -1;
+    const session = getSelectedSession(), query = sessionSearch.query.toLocaleLowerCase();
+    if (session && query) {
+      for (const turn of session.turns || []) {
+        const text = [turn.userMessage, turn.finalMessage, turn.latestMessage, ...(turn.steps || []).flatMap((step) => [step.label, step.detail, step.outputPreview])].filter(Boolean).join("\n").toLocaleLowerCase();
+        if (!text.includes(query)) continue;
+        const key = `${session.sessionId}:${turn.turnId}`;
+        state.expandedTurns.add(key); state.expandedPrompts.add(key);
+        for (const step of turn.steps || []) state.expandedActions.add(`${key}:${step.id}`);
+      }
+      render();
+      // Group bodies are lazy, so expose their contents after expanding the turn.
+      for (const button of $("detail-stream").querySelectorAll("[data-group-key]")) state.expandedGroups.add(button.dataset.groupKey);
+      render();
+    }
+    highlightSessionSearch();
+  }
+  function openSessionSearch() {
+    if (!state.selectedId || state.canvas !== "detail") return;
+    if (sessionSearch.sessionId !== state.selectedId) { sessionSearch.sessionId = state.selectedId; $("session-search-input").value = ""; sessionSearch.query = ""; }
+    $("session-search-bar").classList.remove("hidden"); $("session-search-input").focus();
+  }
+  function closeSessionSearch() {
+    $("session-search-bar").classList.add("hidden"); clearSessionSearchMarks();
+    sessionSearch.query = ""; sessionSearch.hits = []; sessionSearch.index = -1;
+  }
+
   function renderDetailView(session) {
+    if (sessionSearch.sessionId && sessionSearch.sessionId !== session.sessionId) {
+      closeSessionSearch(); sessionSearch.sessionId = session.sessionId; $("session-search-input").value = "";
+    }
     const dotCls = `status-dot ${dotStatusClass(session)}`;
     if ($("switcher-dot").className !== dotCls) $("switcher-dot").className = dotCls;
     if ($("switcher-title").textContent !== session.title) $("switcher-title").textContent = session.title;
 
-    const isRunning = session.status === "running" || session.status === "starting";
+    const isRunning = isBusySession(session);
     $("btn-interrupt").classList.toggle("hidden", !isRunning || Boolean(session.legacy));
+    $("btn-interrupt").disabled = session.status === "interrupting";
+    if ($("btn-interrupt").dataset.id !== session.sessionId) {
+      $("btn-interrupt").dataset.id = session.sessionId;
+      delete $("btn-interrupt").dataset.confirm;
+      $("btn-interrupt").textContent = "中断";
+    }
+    const budgetEl = $("detail-dispatch-budget"), budget = session.dispatchBudget;
+    budgetEl.classList.toggle("hidden", !budget || budget.used < budget.limit);
+    budgetEl.innerHTML = budget && budget.used >= budget.limit ? `顶层会话的派发额度已用完（${budget.used}/${budget.limit}） <button class="copy-btn" data-hub-action="add-budget" data-id="${esc(session.sessionId)}">追加 8 个额度</button>` : "";
+    const denied = session.deniedActions || [], deniedEl = $("detail-denied-actions");
+    deniedEl.classList.toggle("hidden", !denied.length);
+    deniedEl.innerHTML = denied.length ? `<strong>被拒绝的操作 · ${denied.length}</strong><ul>${denied.map((action) => `<li><b>${esc(action.tool_name || action.tool || "工具")}</b> ${esc(action.tool_input?.command || action.tool_input?.path || action.reason || "当前权限模式拒绝了此操作")}</li>`).join("")}</ul>${!session.readonlyNative && !session.legacy ? `<button type="button" class="quick-reply-btn primary" data-action="quick-reply" data-reply="已授权以 turbo 模式继续此前被拒绝的操作并完成当前任务。" data-permission-mode="turbo" ${isRunning ? 'disabled title="本轮结束后可续接"' : ""}>以 turbo 续接</button>` : ""}` : "";
+    updateSilenceBadge(session);
 
     const pill = $("detail-status-pill");
     const pillCls = `status-pill ${dotStatusClass(session)}`;
-    const pillSig = `${pillCls}:${isRunning ? session.turnStartedAtMs || "" : ""}`;
+    const pillSig = `${pillCls}:${session.status}:${isRunning ? session.turnStartedAtMs || "" : ""}`;
     if (pill.dataset.sig !== pillSig) {
       pill.dataset.sig = pillSig;
       pill.className = pillCls;
-      if (isRunning && session.turnStartedAtMs) {
+      if (session.status === "queued") {
+        pill.textContent = "排队中";
+      } else if (session.status === "interrupting") {
+        pill.textContent = "正在中断…";
+      } else if (isRunning && session.turnStartedAtMs) {
         pill.innerHTML = `运行中 <span class="live-elapsed" data-start="${session.turnStartedAtMs}">${formatDuration(Date.now() - session.turnStartedAtMs)}</span>`;
       } else if (session.status === "waiting_input") {
         pill.textContent = session.questionInfo?.riskLevel === "high" ? "待用户确认" : "待主会话确认";
@@ -1506,7 +1650,7 @@
     const isRo = isReadOnlySession(session);
     const alertEl = $("detail-alert");
     if (session.status === "waiting_input" && session.questionInfo) {
-      const q = session.questionInfo;
+      const q = questionDetails(session);
       const isNormal = q.riskLevel === "normal";
       const deniedCount = Number(session.deniedCount || 0);
       const needsPermUpgrade = isRo && deniedCount > 0;
@@ -1552,8 +1696,15 @@
           <div class="alert-question" title="${esc(q.question || "")}">${esc(q.question || "")}</div>
           ${q.impact ? `<div class="alert-impact">影响：${esc(q.impact)}</div>` : ""}
           ${quickHtml}
+          ${!session.readonlyNative && !session.legacy ? `<button type="button" class="copy-btn resolve-waiting-btn" data-hub-action="resolve-waiting" data-id="${esc(session.sessionId)}">标为已处理</button>` : ""}
         `;
       }
+    } else if (session.status === "failed" && session.stopCause) {
+      const cause = session.stopCause;
+      const advice = { quota_exceeded: "等待额度重置后再续接", signed_out: "前往设置重新授权后再续接", open_elsewhere: "关闭占用此会话的终端或窗口后再续接", context_full: "新建会话并提供必要摘要", network: "检查网络连接后再续接", refused: "调整请求内容后再续接" }[cause.cause] || "检查日志后再续接";
+      alertEl.className = "detail-alert is-normal stop-cause-alert";
+      alertEl.dataset.sig = "";
+      alertEl.innerHTML = `<div class="alert-title">${esc(cause.summary)}</div><div class="alert-question">${esc(advice)}${cause.resetsAt ? ` · 重置：${esc(new Date(cause.resetsAt).toLocaleString())}` : ""}</div>${cause.cause === "signed_out" ? `<button type="button" class="copy-btn" data-action="open-settings-tab" data-tab="${esc(session.provider)}">重新授权</button>` : ""}`;
     } else {
       alertEl.className = "detail-alert hidden";
       alertEl.dataset.sig = "";
@@ -1561,8 +1712,14 @@
 
     // P0 Bottom Composer visibility & inherited permission hint
     const composerEl = $("detail-composer");
-    const canReply = !isRunning && !session.legacy && !session.readonlyNative;
+    const canReply = !session.legacy && !session.readonlyNative;
+    const queueAllowed = canQueueSession(session);
+    const composerBlocked = session.status === "queued" || (isRunning && !queueAllowed);
     composerEl.classList.toggle("hidden", !canReply);
+    $("composer-input").disabled = composerBlocked;
+    $("btn-composer-send").disabled = composerBlocked || state.composerSending;
+    if (!state.composerSending) $("btn-composer-send").textContent = isRunning ? "排队发送" : "发送续接";
+    renderQueuedMessages(session);
     if (canReply) {
       const modeBadge = permBadge || {
         label: isRo ? "只读权限" : "可写权限",
@@ -1570,7 +1727,7 @@
         title: isRo ? "只读权限：仅允许读取与检索，禁止修改文件" : "可写权限：允许在工作区内执行操作",
       };
       const modelLabel = session.model ? (session.effort ? `${session.model} ${session.effort}` : session.model) : "";
-      const hintSig = `${session.sessionId}|${modeBadge.cls}|${modeBadge.label}|${modelLabel}`;
+      const hintSig = `${session.sessionId}|${modeBadge.cls}|${modeBadge.label}|${modelLabel}|${isRunning}|${queueAllowed}`;
       const hintEl = $("composer-hint");
       if (hintEl.dataset.sig !== hintSig) {
         hintEl.dataset.sig = hintSig;
@@ -1579,11 +1736,11 @@
             <span class="mode-badge ${modeBadge.cls}" title="${esc(modeBadge.title)}">${esc(modeBadge.label)}</span>
             ${modelLabel ? `<span>继承 ${esc(modelLabel)}</span>` : ""}
           </span>
-          <span>直连子会话 · 不会同步至主会话上下文</span>
+          <span>${composerBlocked ? "外部主会话正在等待此轮完成，请通过主会话续接" : isRunning ? "完成后自动发送 · ⌘↩ 立即打断重发" : "直连子会话 · 不会同步至主会话上下文"}</span>
         `;
       }
       $("composer-input").placeholder =
-        session.status === "waiting_input"
+        composerBlocked ? "由外部主会话控制，运行中暂不支持排队" : isRunning ? "输入消息排队，或按 ⌘↩ 立即打断重发…" : session.status === "waiting_input"
           ? "输入自定义回复或补充说明，发送后立即续接此会话…"
           : isRo
             ? "向此只读会话发送追问（不会修改文件）…"
@@ -1641,6 +1798,7 @@
     }
 
     const mutated = reconcileBlocks(streamEl, session.sessionId, descriptors);
+    if (mutated && sessionSearch.query) highlightSessionSearch(false);
     renderTurnRail(streamEl);
     if (mutated && state.autoFollow) scrollToBottom(false);
   }
@@ -1681,6 +1839,341 @@
     }
   }
 
+  function workspaceSessions(session = getSelectedSession()) {
+    const siblings = session ? chainSiblings(session) : [];
+    return siblings.length ? siblings : session ? [session] : [];
+  }
+
+  function selectSessionGroup(id) {
+    selectSession(id);
+    state.viewMode = workspaceSessions().length > 1 ? "hub" : "single";
+    state.followChainLatest = false;
+    setPanes([]);
+    render();
+  }
+
+  function renderWorkspaceToolbar(session) {
+    $("workspace-title").textContent = cleanHubTitle(session.masterTitle || session.title);
+    $("split-view-label").textContent = state.panes.length ? `分屏 · ${state.panes.length}` : "分屏";
+    $("split-controls").classList.toggle("hidden", state.viewMode !== "split" || !state.panes.length);
+    for (const button of document.querySelectorAll('[data-hub-action="auto-split"]')) {
+      button.textContent = `一键分屏 (${autoSplitCandidates(session).length})`;
+    }
+    for (const button of document.querySelectorAll("[data-workspace-view]")) {
+      button.classList.toggle("active", button.dataset.workspaceView === state.viewMode);
+      button.setAttribute("aria-pressed", String(button.dataset.workspaceView === state.viewMode));
+    }
+  }
+
+  const HUB_STAGES = ["design", "review", "execute", "verify"];
+  const stageLabel = (stage) => ({ design: "方案设计", review: "方案审核", execute: "执行", verify: "验收与整合" }[stage] || "主会话");
+  const stageNumber = (stage) => ["①", "②", "③", "④"][HUB_STAGES.indexOf(stage)];
+  const sessionStage = (s) => s.workflowStage || (isPlatformMaster(s) ? "design" : s.taskIntent === "analysis" ? "review" : "execute");
+  function cleanHubTitle(title) {
+    return String(title || "会话").replace(/^(?:(?:ag|cx|cc)\d+\s*[｜|]\s*)?(?:Clef\s*[｜|]\s*)/i, "").replace(/\s*[（(](?:Claude(?: Code)?|Codex|Antigravity|Agy)[）)]\s*$/i, "");
+  }
+  function sessionTime(s) {
+    if (s.status === "queued") return s.queueInfo?.enqueuedAtMs ? formatDuration(Date.now() - s.queueInfo.enqueuedAtMs) : "";
+    return isBusySession(s) && s.turnStartedAtMs ? formatDuration(Date.now() - s.turnStartedAtMs) : formatDuration(s.lastDurationMs) || formatRelativeTime(s.updatedAtMs);
+  }
+  function hubStatus(s) {
+    if (needsUserInput(s)) return '<span class="hub-pill is-danger">待你确认</span>';
+    if (s.status === "waiting_input") return '<span class="hub-pill is-amber">待主会话确认</span>';
+    if (s.status === "queued") return '<span class="hub-pill is-amber">排队中</span>';
+    if (isBusySession(s)) return '<span class="hub-pill is-running">● 运行中</span>';
+    return `<span class="hub-pill ${s.status === "failed" ? "is-danger" : "is-done"}">${esc(s.status === "completed" ? "✓ 已完成" : ({ failed: "失败", interrupted: "已中断", idle: "空闲" })[s.status] || s.status)}</span>`;
+  }
+  function hubSessionActions(s) {
+    const id = esc(s.sessionId), queued = s.status === "queued";
+    const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">终止</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="cleanup" data-id="${id}">清理 worktree</button>` : ""}`;
+    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button>${queued ? `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">取消排队</button>` : `<details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${extra}</div></details>`}</div>`;
+  }
+  function hubNestedSessions(s, sessions, level = 0) {
+    const children = sessions.filter((child) => child.parentSessionId === s.sessionId && child.rootSessionId === s.rootSessionId && child.depth > 1).sort(chronological);
+    if (!children.length) return "";
+    const running = children.filter(isBusySession).length;
+    return `<details class="hub-descendants" data-preserve="children-${esc(s.sessionId)}"><summary>↳ 派发 ${children.length}${running ? ` · ${running} 运行` : ""}</summary><div>${children.map((child) => `<div class="hub-child"><span class="status-dot ${esc(dotStatusClass(child))}"></span><span style="${esc(providerStyle(child.provider))}">${esc(providerInfo(child.provider)?.label || child.provider)}</span><button class="hub-text-button" data-action="select" data-id="${esc(child.sessionId)}">${esc(cleanHubTitle(child.roleLabel || child.title))}</button>${hubStatus(child)}${hubNestedSessions(child, sessions, level + 1)}</div>`).join("")}</div></details>`;
+  }
+  function hubTaskCard(s, { stage = sessionStage(s), taskNumber = "", sessions = workspaceSessions(), tasks = [] } = {}) {
+    const blocked = s.queueInfo?.blockedBy || [];
+    const wait = s.status === "queued" ? blocked.length ? blocked.map((id) => {
+      const index = tasks.findIndex((task) => task.sessionId === id);
+      return `<button class="hub-dependency" data-hub-action="highlight" data-id="${esc(id)}">等 ${index >= 0 ? `B${index + 1}` : esc(cleanHubTitle(sessions.find((item) => item.sessionId === id)?.roleLabel || id.slice(0, 8)))}</button>`;
+    }).join("、") : "等待批次并发名额" : "";
+    const badge = formatPermissionBadge(s);
+    const label = taskNumber ? cleanHubTitle(s.roleLabel || s.title).replace(/^B\d+\s*[·.、:：-]?\s*/, "") : stageLabel(stage);
+    const preview = needsUserInput(s) ? "需要你的决定，点击查看上方问题" : s.status === "waiting_input" ? "由主会话继续处理" : s.status === "queued" ? "等待工作区释放" : cleanHubTitle(isBusySession(s) ? formatSummaryStatus(s) : s.lastPreview || s.roleLabel || s.title);
+    return `<article class="hub-flow-card hub-task-card ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}"${needsUserInput(s) ? ` data-hub-action="attention" data-id="${esc(s.sessionId)}" tabindex="0" role="button"` : ""}>
+      <div class="hub-card-title"><strong>${taskNumber ? `<span class="hub-task-number">${esc(taskNumber)}</span><span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span> ` : `<span class="hub-stage-number">${stageNumber(stage)}</span> `}${esc(label)}</strong></div>
+      <div class="hub-card-tags">${!taskNumber ? `<span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")}</span>` : badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${hubStatus(s)}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
+      <p class="hub-card-preview">${esc(formatCompactActionLabel(preview, 90))}</p>
+      <div class="hub-card-foot"><span>${s.totalCommands ? `${s.totalCommands} 命令 · ` : ""}${s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)} tokens` : ""}</span>${hubSessionActions(s)}</div>${s.depth === 1 && s.rootSessionId === s.sessionId && s.dispatchBudget ? `<div class="hub-node-budget"><span class="hub-pill" title="此会话后代的派发额度，当前会话不计入">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${esc(s.sessionId)}">追加 8 个额度</button>` : ""}</div>` : ""}${hubNestedSessions(s, sessions)}
+    </article>`;
+  }
+  function collaborationRuns(sessions) {
+    const runs = [], byId = new Map(); let wave = 0, last = null;
+    const masterId = sessions.find((s) => s.masterSessionId === s.sessionId || s.sessionRole === "master")?.sessionId;
+    for (const session of sessions.filter((s) => !isPlatformMaster(s) && s.sessionId !== masterId && !(s.depth > 1 && s.parentSessionId)).sort(chronological)) {
+      if (!session.runId && (!last || (session.createdAtMs || 0) - (last.createdAtMs || 0) > 30 * 60_000 || (sessionStage(session) === "design" && sessionStage(last) !== "design"))) wave++;
+      const id = session.runId || `wave-${wave}`;
+      let run = byId.get(id);
+      if (!run) { run = { id, title: session.runTitle || "协作任务", number: runs.length + 1, sessions: [] }; byId.set(id, run); runs.push(run); }
+      run.sessions.push(session); last = session;
+    }
+    return runs;
+  }
+  function autoSplitCandidates(session = getSelectedSession()) {
+    const sessions = workspaceSessions(session);
+    const current = collaborationRuns(sessions).at(-1)?.sessions || [];
+    return (current.length ? current : sessions).slice()
+      .sort((a, b) => Number(isPlatformMaster(a)) - Number(isPlatformMaster(b)) || compareSessions(a, b)).slice(0, 4);
+  }
+  function hubCounts(sessions) {
+    const counts = [
+      [sessions.filter(needsUserInput).length, "待你确认", "is-danger"],
+      [sessions.filter((s) => isBusySession(s) && s.status !== "queued").length, "运行中", "is-running"],
+      [sessions.filter((s) => s.status === "queued").length, "排队中", "is-amber"],
+      [sessions.filter((s) => s.status === "waiting_input" && !needsUserInput(s)).length, "待主会话确认", "is-amber"],
+    ];
+    return counts.filter(([n]) => n).map(([n, label, cls]) => `<span class="hub-pill ${cls}">${n} ${label}</span>`).join("");
+  }
+  function hubPrimarySession(sessions) {
+    return sessions.find(needsUserInput) || sessions.find((s) => isBusySession(s) && s.status !== "queued") || sessions.find((s) => s.status === "queued") || sessions.slice().sort(compareSessions)[0];
+  }
+  function hubUsage(sessions) {
+    const usage = sumUsage(sessions);
+    return usage ? `<span class="hub-token-total" title="${esc(usageTitle(usage))}">${usage.estimatedOnly ? "约 " : ""}${formatTokens(usage.total)} <small>tokens</small></span>${usage.input > 0 && !usage.estimatedOnly ? `<span class="hub-cache">缓存 ${usagePercent(usage.cacheRead, usage.input).toFixed(0)}%</span>` : ""}` : "";
+  }
+  function renderHubRun(run, sessions, master = null) {
+    const members = run.sessions.slice();
+    if (master?.workflowStage && (!master.runId || master.runId === run.id) && !members.some((s) => sessionStage(s) === master.workflowStage)) members.unshift(master);
+    const stages = HUB_STAGES.filter((stage) => members.some((s) => sessionStage(s) === stage));
+    const lastStage = HUB_STAGES.indexOf(stages.at(-1));
+    if (lastStage < 3) stages.push(HUB_STAGES[lastStage + 1]);
+    const columns = stages.map((stage) => {
+      const items = members.filter((s) => sessionStage(s) === stage).sort(chronological);
+      if (!items.length) return `<div class="hub-flow-stage"><article class="hub-flow-card is-future"><strong><span class="hub-stage-number">${stageNumber(stage)}</span> ${stageLabel(stage)}</strong><p>等待${stageLabel(HUB_STAGES[lastStage])}完成 · 主控</p><span>未开始</span></article></div>`;
+      if (stage === "execute" && items.length > 1) {
+        const task = (s, i) => `<div class="hub-execution-task">${hubTaskCard(s, { stage, taskNumber: `B${i + 1}`, sessions, tasks: items })}</div>`;
+        return `<section class="hub-flow-group"><header><strong>③ 并行执行与队列</strong><span>${hubCounts(items)}</span></header><div class="hub-execution-tasks">${items.slice(0, 8).map(task).join("")}</div>${items.length > 8 ? `<details class="hub-overflow-tasks" data-preserve="more-${esc(run.id)}"><summary>+${items.length - 8} 个任务</summary><div class="hub-execution-tasks">${items.slice(8).map((s, i) => task(s, i + 8)).join("")}</div></details>` : ""}</section>`;
+      }
+      return `<div class="hub-flow-stage">${items.map((s) => hubTaskCard(s, { stage, taskNumber: stage === "execute" ? "B1" : "", sessions, tasks: items })).join("")}</div>`;
+    });
+    return `<div class="hub-flow-diagram" data-flow="${esc(run.id)}" style="--flow-columns:${stages.map((stage) => stages.length <= 2 ? `minmax(0,${stage === "verify" ? 280 : 340}px)` : stage === "execute" && members.filter((s) => sessionStage(s) === stage).length > 1 ? "minmax(270px,1.5fr)" : "minmax(170px,1fr)").join(" ")}"><svg class="hub-flow-lines" aria-hidden="true"></svg>${columns.join("")}</div>`;
+  }
+  function hubRunDuration(run) {
+    const start = Math.min(...run.sessions.map((s) => s.createdAtMs || s.turnStartedAtMs || 0));
+    const end = run.sessions.some(isBusySession) ? Date.now() : Math.max(...run.sessions.map((s) => s.updatedAtMs || 0));
+    return start && end >= start ? formatDuration(end - start) : "";
+  }
+  function hubRunTitle(run) { return `第 ${run.number} 轮 · ${cleanHubTitle(run.title).replace(/^第\s*\d+\s*轮(?:协作)?\s*[·:：-]?\s*/, "") || "协作任务"}`; }
+  function renderHubBoard(session) {
+    const sessions = workspaceSessions(session), masterId = session.masterSessionId || session.rootSessionId || session.sessionId;
+    const master = sessions.find((s) => s.sessionId === masterId);
+    const provider = master?.provider || session.masterCaller || session.provider;
+    const runs = collaborationRuns(sessions), current = runs.at(-1), attention = sessions.filter(needsUserInput);
+    const html = `<header class="hub-summary"><div class="hub-summary-top"><div><h1><span class="status-dot ${esc(dotStatusClass(hubPrimarySession(sessions) || session))}"></span>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="hub-summary-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">主控 · ${esc(providerInfo(provider)?.label || provider)}</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code>${!master ? '<span class="hub-external-master">外部主会话</span>' : ""}</div></div><div class="hub-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button><button class="copy-btn" data-hub-action="diff">查看 diff</button><details class="hub-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></div><div class="hub-summary-bottom"><div class="hub-status-counts">${hubCounts(sessions)}</div><div class="hub-usage">${hubUsage(sessions)}</div></div></header>
+      ${attention.length ? `<section class="hub-attention" aria-label="需要你处理"><header><h2>需要你处理 <span>${attention.length}</span></h2><span>汇总主会话与所有轮次中的待确认事项</span></header>${attention.map((s) => {
+        const q = questionDetails(s), run = runs.find((r) => r.sessions.some((item) => item.sessionId === s.sessionId));
+        return `<article class="hub-attention-item" id="hub-attention-${esc(s.sessionId)}"><div class="hub-attention-meta"><span class="chain-provider" style="${esc(providerStyle(s.provider))}">${esc(providerInfo(s.provider)?.label || s.provider)}</span><strong>${esc(cleanHubTitle(s.roleLabel || s.title))}</strong><span>${run ? `第 ${run.number} 轮` : "主会话"}</span><span class="hub-pill is-danger">待你确认</span></div><p>${esc(q.question || "等待你的确认")}</p>${q.options?.length ? `<ol>${q.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ol>` : ""}${q.impact ? `<p class="hub-question-impact">${esc(q.impact)}</p>` : ""}<div class="hub-actions"><button class="copy-btn primary" data-action="select" data-id="${esc(s.sessionId)}">进入会话回答</button>${!s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${esc(s.sessionId)}">标为已处理</button>` : ""}</div></article>`;
+      }).join("")}</section>` : ""}
+      ${current ? `<section class="hub-current-run"><header class="hub-run-heading"><h2>${esc(hubRunTitle(current))}</h2><span>${current.sessions.length} 个会话${hubRunDuration(current) ? ` · ${hubRunDuration(current)}` : ""}${current.sessions.some((s) => isBusySession(s)) ? " · 执行中" : ""}</span><div class="hub-usage">${hubUsage(current.sessions)}</div></header>${renderHubRun(current, sessions, master)}</section>` : '<p class="hub-empty">此主会话尚无子任务</p>'}
+      ${runs.length > 1 ? `<section class="hub-history"><h2>历史轮次 <span>${runs.length - 1}</span></h2>${runs.slice(0, -1).reverse().map((run) => `<details class="hub-history-run" data-preserve="history-${esc(run.id)}"><summary><strong>${esc(hubRunTitle(run))}</strong><span>${run.sessions.length} 个会话${hubRunDuration(run) ? ` · ${hubRunDuration(run)}` : ""}</span>${hubCounts(run.sessions)}<span>${sumUsage(run.sessions) ? formatTokens(sumUsage(run.sessions).total) + " tokens" : ""}</span></summary><div class="hub-history-graph">${renderHubRun(run, sessions)}</div></details>`).join("")}</section>` : ""}`;
+    const board = $("hub-board");
+    const signature = JSON.stringify([sessions, state.providers, state.settings.workspaceConflictPolicy]);
+    if (board.dataset.sig !== signature) {
+      const opened = new Set(board.dataset.master === masterId ? [...board.querySelectorAll("details[data-preserve]")].filter((node) => node.open).map((node) => node.dataset.preserve) : []);
+      board.innerHTML = html;
+      for (const node of board.querySelectorAll("details[data-preserve]")) node.open = opened.has(node.dataset.preserve);
+      board.dataset.sig = signature; board.dataset.master = masterId;
+    }
+    requestAnimationFrame(drawHubFlows);
+  }
+  function drawHubFlows() {
+    for (const graph of $("hub-board").querySelectorAll(".hub-flow-diagram")) {
+      if (!graph.offsetWidth || !graph.getBoundingClientRect().width) continue;
+      const svg = graph.querySelector(".hub-flow-lines"), bounds = graph.getBoundingClientRect();
+      const scale = bounds.width / graph.offsetWidth;
+      const box = (node) => { const b = node.getBoundingClientRect(); return { x: (b.left - bounds.left) / scale, y: (b.top - bounds.top) / scale, w: b.width / scale, h: b.height / scale }; };
+      const vertical = getComputedStyle(graph).getPropertyValue("--flow-direction").trim() === "vertical";
+      const shapes = [...graph.children].filter((node) => node.matches(".hub-flow-stage,.hub-flow-group")).map((node) => ({ node, group: node.classList.contains("hub-flow-group"), b: box(node.querySelector(":scope > .hub-flow-card") || node) }));
+      const marker = `hub-arrow-${[...$("hub-board").querySelectorAll(".hub-flow-diagram")].indexOf(graph)}`, paths = [];
+      const line = (points, arrow = false) => paths.push(`<path d="${points.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ")}"${arrow ? ` marker-end="url(#${marker})"` : ""}/>`);
+      for (let i = 1; i < shapes.length; i++) {
+        const a = shapes[i - 1], b = shapes[i];
+        if (vertical) {
+          const x1 = a.b.x + a.b.w / 2, x2 = b.b.x + b.b.w / 2, y1 = a.b.y + a.b.h, y2 = b.b.y - 2;
+          line([[x1, y1], [x1, (y1 + y2) / 2], [x2, (y1 + y2) / 2], [x2, y2]], true);
+        } else {
+          const x1 = a.b.x + a.b.w - (a.group ? 8 : 0), x2 = b.b.x + (b.group ? 8 : -2), y1 = a.b.y + a.b.h / 2, y2 = b.b.y + b.b.h / 2;
+          line([[x1, y1], [(x1 + x2) / 2, y1], [(x1 + x2) / 2, y2], [x2, y2]], !b.group);
+        }
+      }
+      if (!vertical) for (const group of shapes.filter((item) => item.group)) {
+        const cards = [...group.node.querySelectorAll(".hub-execution-task > .hub-flow-card")].filter((node) => node.getBoundingClientRect().height).map(box);
+        const left = group.b.x + 8, right = group.b.x + group.b.w - 8, ys = cards.map((b) => b.y + b.h / 2).concat(group.b.y + group.b.h / 2);
+        line([[left, Math.min(...ys)], [left, Math.max(...ys)]]); line([[right, Math.min(...ys)], [right, Math.max(...ys)]]);
+        for (const b of cards) { line([[left, b.y + b.h / 2], [b.x - 2, b.y + b.h / 2]], true); line([[b.x + b.w, b.y + b.h / 2], [right, b.y + b.h / 2]]); }
+      }
+      svg.setAttribute("viewBox", `0 0 ${graph.offsetWidth} ${graph.offsetHeight}`);
+      svg.innerHTML = `<defs><marker id="${marker}" markerWidth="5" markerHeight="5" refX="4.3" refY="2.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L5,2.5 L0,5" fill="none" stroke="#c9d2df" stroke-width="1.2"/></marker></defs><g fill="none" stroke="#c9d2df" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${paths.join("")}</g>`;
+    }
+  }
+
+  function makePane(sessionId) {
+    return { key: `pane-${++state.paneCounter}`, sessionId, etag: "", inFlight: false, seq: 0, autoFollow: true, session: null, element: null, renderedEtag: null };
+  }
+  function setPanes(nextPanes) {
+    for (const pane of state.panes) if (!nextPanes.includes(pane)) pane.element?.remove();
+    state.panes = nextPanes;
+    if (state.splitLayout === "single") state.maximizedPane = nextPanes[0]?.key || null;
+    else if (!nextPanes.some((pane) => pane.key === state.maximizedPane)) state.maximizedPane = null;
+  }
+  function addPane(sessionId, replaceKey = null) {
+    const existing = state.panes.find((pane) => pane.sessionId === sessionId);
+    if (existing && !replaceKey) { state.viewMode = "split"; render(); return; }
+    const pane = makePane(sessionId), index = state.panes.findIndex((item) => item.key === replaceKey);
+    const nextPanes = state.panes.slice();
+    if (index >= 0) nextPanes[index] = pane;
+    else if (state.panes.length < 4) nextPanes.push(pane);
+    else { openPanePicker(state.panes.at(-1).key); return; }
+    state.maximizedPane = null; setPanes(nextPanes);
+    state.viewMode = "split"; render(); void pollPanes(true);
+  }
+  function autoSplit() {
+    const chosen = autoSplitCandidates();
+    state.maximizedPane = null;
+    setPanes(chosen.map((s) => state.panes.find((pane) => pane.sessionId === s.sessionId) || makePane(s.sessionId)));
+    state.viewMode = "split"; render(); void pollPanes(true);
+  }
+  function openPanePicker(replaceKey = null) {
+    state.pickerReplace = replaceKey;
+    $("split-picker-session").innerHTML = workspaceSessions().map((s) => `<option value="${esc(s.sessionId)}">${esc(s.roleLabel || s.title)} · ${esc(s.providerLabel || s.provider)}</option>`).join("");
+    $("split-picker").showModal();
+  }
+  function renderSplitWorkspace() {
+    const count = autoSplitCandidates().length;
+    $("split-empty").classList.toggle("hidden", Boolean(state.panes.length));
+    $("split-empty-title").textContent = `当前轮有 ${count} 个会话可以分屏查看`;
+    $("split-grid").classList.toggle("hidden", !state.panes.length);
+    const grid = $("split-grid"); grid.dataset.layout = state.splitLayout; grid.dataset.count = String(state.panes.length);
+    grid.classList.toggle("has-maximized", Boolean(state.maximizedPane));
+    const activeElements = new Set(state.panes.map((pane) => pane.element));
+    for (const node of [...grid.children]) if (node.classList.contains("live-pane") && !activeElements.has(node)) node.remove();
+    for (const button of document.querySelectorAll('[data-hub-action="layout"]')) {
+      button.classList.toggle("active", button.dataset.layout === state.splitLayout);
+      button.setAttribute("aria-pressed", String(button.dataset.layout === state.splitLayout));
+    }
+    for (const [index, pane] of state.panes.entries()) {
+      if (!pane.element) {
+        pane.element = createElFromHtml(`<article class="live-pane" data-pane-key="${pane.key}"><header class="live-pane-head"></header><div class="live-pane-scroll"><div class="live-pane-stream"></div></div></article>`);
+        pane.element.querySelector(".live-pane-scroll").addEventListener("scroll", (event) => { const node = event.target; pane.autoFollow = node.scrollHeight - node.scrollTop - node.clientHeight < 64; });
+      }
+      if (grid.children[index] !== pane.element) grid.insertBefore(pane.element, grid.children[index] || null);
+      pane.element.classList.toggle("is-maximized", pane.key === state.maximizedPane);
+      pane.element.classList.toggle("hidden", Boolean(state.maximizedPane && pane.key !== state.maximizedPane));
+      renderPane(pane);
+    }
+  }
+  function renderPane(pane) {
+    if (!pane.element) return;
+    const session = pane.session || (state.snapshot?.sessions || []).find((s) => s.sessionId === pane.sessionId);
+    if (!session) return;
+    const article = pane.element, scroll = article.querySelector(".live-pane-scroll"), stream = article.querySelector(".live-pane-stream");
+    article.classList.toggle("is-queued", session.status === "queued");
+    const provider = providerInfo(session.provider)?.label || session.providerLabel || session.provider;
+    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">■</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
+    if (pane.renderedEtag === pane.etag) return;
+    pane.renderedEtag = pane.etag;
+    const turns = session.turns || [], last = turns.at(-1), hasActive = last?.status === "running";
+    const descriptors = (hasActive ? turns.slice(0, -1) : turns).map((turn) => buildCompletedTurnDescriptor(session, turn));
+    if (session.status === "queued") descriptors.push({ key: "queued", type: "static", sig: JSON.stringify(session.queueInfo), renderHtml: () => `<div class="pane-queued-message" data-block-key="queued" data-sig="${esc(JSON.stringify(session.queueInfo))}"><div class="queue-hourglass">⌛</div><h3>${session.queueInfo?.reason === "dispatch" ? "排队等待树内并发名额" : "排队等待主工作区释放"}</h3><p>前序任务到达终态后自动 FIFO 拉起，全程 0-token 等待</p><div class="hub-actions">${session.mode === "new" && session.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${esc(session.sessionId)}">↳ 切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}">取消排队</button></div></div>` });
+    else if (isBusySession(session) || hasActive) descriptors.push(buildActiveTurnDescriptor(session, hasActive ? last : null));
+    else if (session.error) descriptors.push({ key: "error", type: "static", sig: session.error, renderHtml: () => `<p class="error-line" data-block-key="error" data-sig="${esc(session.error)}">${esc(session.error)}</p>` });
+    if (reconcileBlocks(stream, session.sessionId, descriptors) && pane.autoFollow) scroll.scrollTop = scroll.scrollHeight;
+  }
+  async function pollPane(pane, force) {
+    if (pane.inFlight) return;
+    pane.inFlight = true; const seq = ++pane.seq;
+    try {
+      const params = new URLSearchParams({ id: pane.sessionId }); if (!force && pane.etag) params.set("etag", pane.etag);
+      const response = await fetch(`/api/session?${params}`, { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!state.panes.includes(pane) || pane.seq !== seq) return;
+      if (!data.unchanged && data.session) { pane.etag = data.etag || ""; pane.session = data.session; if (state.viewMode === "split") renderPane(pane); }
+    } finally { if (pane.seq === seq) pane.inFlight = false; }
+  }
+  function pollPanes(force = false) { return Promise.allSettled(state.panes.map((pane) => pollPane(pane, force))); }
+
+  async function handleHubAction(button) {
+    const view = button.dataset.workspaceView, action = button.dataset.hubAction;
+    if (view) {
+      state.viewMode = view; state.canvas = "detail";
+      render(); if (view === "split") await pollPanes(); if (view === "single") await pollDetail(true);
+      return;
+    }
+    if (action === "attention" || action === "highlight") {
+      const board = $("hub-board");
+      const node = action === "attention" ? document.getElementById(`hub-attention-${button.dataset.id}`) : board.querySelector(`[data-flow-session="${CSS.escape(button.dataset.id)}"]`);
+      if (node) { node.scrollIntoView({ behavior: "smooth", block: "center" }); node.classList.add("hub-highlight"); setTimeout(() => node.classList.remove("hub-highlight"), 1800); }
+      return;
+    }
+    if (action === "auto-split") { autoSplit(); return; }
+    if (action === "add-budget") {
+      button.disabled = true;
+      try {
+        const response = await apiPost("/api/dispatch-budget", { sessionId: button.dataset.id });
+        const data = await response.json(); if (!data.ok) throw new Error(data.error || "追加失败");
+        state.listEtag = ""; state.detailEtag = "";
+        await pollList(true); await pollDetail(true);
+      } catch (error) { button.textContent = String(error.message || error); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === "add-pane" || action === "replace-pane") { openPanePicker(button.dataset.pane || null); return; }
+    if (action === "confirm-pane") { const id = $("split-picker-session").value; $("split-picker").close(); addPane(id, state.pickerReplace); return; }
+    if (action === "add-session") { addPane(button.dataset.id); return; }
+    if (action === "maximize") { state.maximizedPane = state.maximizedPane === button.dataset.pane ? null : button.dataset.pane; if (state.splitLayout === "single" && !state.maximizedPane) state.splitLayout = "horizontal"; renderSplitWorkspace(); return; }
+    if (action === "close-pane") { setPanes(state.panes.filter((p) => p.key !== button.dataset.pane)); render(); return; }
+    if (action === "layout") {
+      if (!["horizontal", "grid", "single"].includes(button.dataset.layout)) return;
+      state.splitLayout = button.dataset.layout;
+      state.maximizedPane = state.splitLayout === "single" ? state.panes[0]?.key || null : null;
+      renderSplitWorkspace(); renderWorkspaceToolbar(getSelectedSession()); return;
+    }
+    if (action === "resolve-waiting") {
+      button.disabled = true;
+      try {
+        const response = await apiPost("/api/session/resolve-waiting", { sessionId: button.dataset.id });
+        const data = await response.json(); if (!data.ok) throw new Error(data.error || "结案失败");
+        state.listEtag = ""; state.detailEtag = "";
+        await pollList(true); await pollDetail(true);
+        if (state.viewMode === "split") await pollPanes(true);
+      } catch (error) { button.textContent = String(error.message || error); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === "diff") {
+      const sessions = workspaceSessions().filter((s) => s.isolation?.worktree);
+      const results = await Promise.all(sessions.map(async (s) => (await (await fetch(`/api/session?id=${encodeURIComponent(s.sessionId)}`)).json()).session));
+      const node = document.createElement("details"); node.open = true; node.className = "hub-diff";
+      node.innerHTML = `<summary>工作区 diff · ${results.length} 个独立分支</summary>${results.length ? results.map((s) => `<h4>${esc(s.roleLabel || s.title)}</h4><pre>${esc(s.isolation?.diff?.shortstat || "无已跟踪改动")}\n${esc((s.isolation?.diff?.files || []).join("\n"))}</pre>`).join("") : "暂无独立 worktree"}`;
+      $("hub-board").appendChild(node); return;
+    }
+    if (["stop", "promote", "cleanup"].includes(action)) {
+      button.disabled = true;
+      try {
+        const url = action === "stop" ? `/api/interrupt?id=${encodeURIComponent(button.dataset.id)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}` : `/api/session/${action === "promote" ? "promote-worktree" : "cleanup-worktree"}`;
+        const response = await apiPost(url, action === "stop" ? undefined : { sessionId: button.dataset.id, ...(action === "cleanup" ? { force: button.dataset.confirm === "1" } : {}) });
+        const data = await response.json(); if (!data.ok) throw new Error(data.error || "操作失败");
+        if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = action === "stop" ? data.message : "确认移除工作区（保留提交分支）"; button.title = action === "stop" ? data.message : JSON.stringify(data.summary); return; }
+        state.listEtag = ""; await pollList(true); if (state.viewMode === "split") await pollPanes(true);
+      } catch (error) { button.textContent = String(error.message || error); }
+      finally { button.disabled = false; }
+    }
+  }
+
   function render() {
     updateFilterUI();
 
@@ -1691,7 +2184,8 @@
       if (first) {
         state.selectedId = first.sessionId;
         state.followChainLatest = isLatestInChain(first);
-        pollDetail(true);
+        state.viewMode = group.sessions.length > 1 ? "hub" : "single";
+        if (state.viewMode === "single") pollDetail(true);
       }
     }
 
@@ -1700,7 +2194,8 @@
     const sel = getSelectedSession();
     const showNew = state.canvas === "new";
     const showSettings = state.canvas === "settings";
-    const showDetail = state.canvas === "detail" && Boolean(sel);
+    const showWorkspace = state.canvas === "detail" && Boolean(sel);
+    const showDetail = showWorkspace && state.viewMode === "single";
     const showPlaceholder = state.canvas === "detail" && !sel;
 
     if (isSidecarHost && typeof window.sidecar?.ui?.setTabTitle === "function") {
@@ -1713,7 +2208,7 @@
       }
     }
 
-    $("app").classList.toggle("has-selection", showNew || showSettings || showDetail);
+    $("app").classList.toggle("has-selection", showNew || showSettings || showWorkspace);
     $("app").classList.toggle("sidebar-collapsed", Boolean(state.sidebarCollapsed));
     $("btn-new-session").classList.toggle("active", showNew);
     $("btn-bridge-info").classList.toggle("active", showSettings);
@@ -1722,6 +2217,12 @@
     $("detail-content").classList.toggle("hidden", !showDetail);
     $("detail-placeholder").classList.toggle("hidden", !showPlaceholder);
 
+    $("workspace-toolbar").classList.toggle("hidden", !showWorkspace);
+    $("hub-board").classList.toggle("hidden", !showWorkspace || state.viewMode !== "hub");
+    $("split-workspace").classList.toggle("hidden", !showWorkspace || state.viewMode !== "split");
+    if (showWorkspace) renderWorkspaceToolbar(sel);
+    if (showWorkspace && state.viewMode === "hub") renderHubBoard(sel);
+    if (showWorkspace && state.viewMode === "split") renderSplitWorkspace();
     if (showDetail) renderDetailView(sel);
   }
 
@@ -1735,6 +2236,7 @@
   }
 
   function updateTimers() {
+    updateSilenceBadge();
     const now = Date.now();
     for (const el of document.querySelectorAll(".live-elapsed[data-start]")) {
       const st = Number(el.dataset.start);
@@ -1761,9 +2263,44 @@
     }
   }
 
+  const providerIds = () => state.providers.map((provider) => provider.id);
+  const providerInfo = (id) => state.providers.find((provider) => provider.id === id);
+  const compatibleDrivers = (protocol) => state.providers.filter((provider) => provider.customProtocols.includes(protocol)).map((provider) => provider.id);
+  const protocolLabel = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.label || protocol;
+  const driverUnavailable = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.requiresExperimental ? "请在常规中开启实验性执行端" : "暂无兼容执行端";
+  const providerOptions = (ids, selected = "") => ids.map((id) => `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(providerInfo(id)?.label || id)}</option>`).join("");
+  const providerStyle = (id) => `--provider-color:${providerInfo(id)?.color || "#64748b"}`;
+  let registryRequest = null;
+  function loadProviderRegistry(force = false) {
+    if (force) registryRequest = null;
+    registryRequest ||= (async () => {
+      const response = await fetch("/api/providers");
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "执行端目录读取失败");
+      state.providers = data.providers;
+      state.protocols = data.protocols;
+      state.providerTemplates = data.templates || [];
+      if (state.provider !== "all" && !providerIds().includes(state.provider)) state.provider = "all";
+      $("custom-provider-templates").innerHTML = '<button type="button" class="custom-template-option" data-custom-template="">空白服务商</button>' + state.providerTemplates.map((template) => `<button type="button" class="custom-template-option" data-custom-template="${esc(template.id)}">${esc(template.name)}</button>`).join("");
+      Object.assign(DEFAULT_CATALOG, Object.fromEntries(state.providers.map((provider) => [provider.id, { label: provider.label, ...provider.catalog }])));
+      Object.assign(DEFAULT_SETTINGS, { defaultProvider: data.defaultProvider, providers: Object.fromEntries(state.providers.map((provider) => [provider.id, {
+        deep: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
+        standard: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
+        guardrails: provider.defaults.guardrails, permissionMode: provider.defaults.permissionMode,
+        defaultCwd: "", allowMasterOrchestration: true, ...provider.defaults.extraProfileFields,
+      }])) });
+      $("settings-default-provider").innerHTML = providerOptions(providerIds(), state.settings.defaultProvider || data.defaultProvider);
+      $("provider-filters").innerHTML = '<button class="filter-chip active" data-provider="all">全部</button>' + state.providers.map((provider) => `<button class="filter-chip" data-provider="${esc(provider.id)}" title="${esc(provider.label)}">${esc(provider.shortLabel || provider.label)}</button>`).join("");
+      updateFilterUI();
+      return data;
+    })();
+    return registryRequest;
+  }
+
   async function loadSettingsData(force = false) {
     if (state.settingsLoaded && !force) return state.settings;
     try {
+      await loadProviderRegistry();
       const res = await fetch("/api/settings");
       if (!res.ok) return state.settings;
       const data = await res.json();
@@ -1778,15 +2315,34 @@
   function formatEffortLabel(val) { return val ? `思考：${val}` : "思考强度：跟随默认"; }
   function providerChoice(value) {
     const id = value?.startsWith("custom:") ? value.slice(7) : "";
-    const custom = id ? state.settings?.customProviders?.find((p) => p.id === id) : null;
-    const provider = custom ? (custom.protocol === "openai" ? "codex" : "claude") : value || "codex";
+    const custom = id ? state.settings?.customProviders?.find((provider) => provider.id === id) : null;
+    const drivers = custom ? compatibleDrivers(custom.protocol) : providerIds();
+    const selected = $("new-driver").value;
+    const provider = custom
+      ? (drivers.includes(selected) ? selected : drivers.includes(custom.defaultDriver) ? custom.defaultDriver : drivers[0] || "")
+      : value || state.settings.defaultProvider;
     return { provider, customProviderId: id, key: id || provider, profile: custom ? { ...state.settings?.providers?.[provider], ...custom } : state.settings?.providers?.[provider] || DEFAULT_SETTINGS.providers[provider] || {} };
+  }
+  function populateDriverChoices(value) {
+    const custom = value?.startsWith("custom:") ? state.settings.customProviders.find((provider) => provider.id === value.slice(7)) : null;
+    const ids = custom ? compatibleDrivers(custom.protocol) : [];
+    const select = $("new-driver");
+    const desired = custom ? state.newSource !== value ? custom.defaultDriver : select.value : value;
+    select.innerHTML = custom ? ids.length ? providerOptions(ids, desired) : `<option value="">${esc(driverUnavailable(custom.protocol))}</option>` : "";
+    select.value = ids.includes(desired) ? desired : ids[0] || "";
+    select.disabled = !ids.length;
+    $("new-driver-field").classList.toggle("hidden", !custom || ids.length < 2);
+    const summary = $("new-driver-summary");
+    summary.classList.toggle("hidden", !custom || ids.length >= 2);
+    summary.textContent = custom && ids.length === 1 ? `执行端：${providerInfo(ids[0]).label}` : custom && !ids.length ? driverUnavailable(custom.protocol) : "";
+    state.newSource = value;
   }
   function populateProviderChoices() {
     const select = $("new-provider"), previous = select.value;
-    select.innerHTML = ["codex", "claude", "antigravity"].map((key) => `<option value="${key}">${esc(DEFAULT_CATALOG[key].label)}</option>`).join("") +
-      (state.settings?.customProviders || []).map((p) => `<option value="custom:${esc(p.id)}">${esc(p.name)} · ${p.protocol === "openai" ? "OpenAI Responses" : "Anthropic Messages"}</option>`).join("");
-    select.value = previous || state.settings?.defaultProvider || "codex";
+    select.innerHTML = providerIds().map((key) => `<option value="${key}">${esc(DEFAULT_CATALOG[key].label)}</option>`).join("") +
+      (state.settings?.customProviders || []).map((p) => `<option value="custom:${esc(p.id)}">${esc(p.name)} · ${esc(protocolLabel(p.protocol))}</option>`).join("");
+    const preferred = previous || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
+    select.value = [...providerIds(), ...(state.settings?.customProviders || []).map((p) => `custom:${p.id}`)].includes(preferred) ? preferred : providerIds()[0];
     renderNewProviderTabs();
   }
   function authDotClass(provider) {
@@ -1799,10 +2355,10 @@
   function renderNewProviderTabs() {
     const wrap = $("new-provider-tabs");
     if (!wrap) return;
-    const current = $("new-provider").value || state.settings?.defaultProvider || "codex";
+    const current = $("new-provider").value || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
     const customs = state.settings?.customProviders || [];
-    const builtIns = ["codex", "claude", "antigravity"].map((key) =>
-      `<button type="button" class="prov-tab ${current === key ? "active" : ""}" data-new-provider="${key}"><span class="pdot ${authDotClass(key)}"></span>${esc(DEFAULT_CATALOG[key].label)}</button>`
+    const builtIns = providerIds().map((key) =>
+      `<button type="button" class="prov-tab ${current === key ? "active" : ""}" data-new-provider="${key}"><span class="pdot ${authDotClass(key)}"></span>${esc(DEFAULT_CATALOG[key].label)}${providerInfo(key)?.preview ? `<small class="provider-preview">${esc(providerInfo(key).preview)}</small>` : ""}</button>`
     ).join("");
     const customBtns = customs.map((p) => {
       const val = `custom:${p.id}`;
@@ -1813,7 +2369,7 @@
   function renderNewModeTabs() {
     const wrap = $("new-mode-tabs");
     if (!wrap) return;
-    const mode = $("new-task-mode").value || "build";
+    const mode = $("new-task-mode").value || "standard";
     for (const btn of wrap.querySelectorAll(".mode-tab[data-new-mode]")) {
       btn.classList.toggle("active", btn.dataset.newMode === mode);
     }
@@ -1825,11 +2381,11 @@
     if (choice.customProviderId) {
       const custom = state.settings?.customProviders?.find((p) => p.id === choice.customProviderId);
       bar.className = "new-auth-hint";
-      bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-ok">● API Key 服务商</span><span>${esc(custom?.name || "")} · ${custom?.protocol === "openai" ? "OpenAI Responses" : "Anthropic Messages"}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.customProviderId)}">调整配置 →</button>`;
+      bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-ok">● API Key 服务商</span><span>${esc(custom?.name || "")} · ${esc(protocolLabel(custom?.protocol))}${choice.provider ? ` · ${esc(providerInfo(choice.provider)?.label || choice.provider)}` : ` · ${esc(driverUnavailable(custom?.protocol))}`}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.customProviderId)}">调整配置 →</button>`;
       return;
     }
     const auth = state.cliAuth?.[choice.provider];
-    const tierLabel = $("new-task-mode").value === "plan" ? "烧脑模式" : "劳工模式";
+    const tierLabel = $("new-task-mode").value === "deep" ? "烧脑模式" : "劳工模式";
     const model = currentNewModel() || "跟随默认";
     const effort = $("new-effort").value;
     const permMap = { auto: "自动 Auto", "read-only": "只读", "accept-edits": "允许编辑", turbo: "Turbo" };
@@ -1862,7 +2418,7 @@
     return state.cliAuth;
   }
   async function launchCliAuthFlow(provider) {
-    if (!["codex", "claude", "antigravity"].includes(provider)) return;
+    if (!providerIds().includes(provider)) return;
     if (isDesktop) {
       const res = await desktopCall("launchCliAuth", { provider });
       if (res) {
@@ -1871,7 +2427,7 @@
       return;
     }
     const auth = state.cliAuth?.[provider];
-    const cmd = auth?.loginCommand || (provider === "codex" ? "codex login" : provider === "antigravity" ? "agy" : "claude auth login");
+    const cmd = auth?.loginCommand || providerInfo(provider)?.loginCommand || "";
     try {
       if (navigator.clipboard) await navigator.clipboard.writeText(cmd);
       desktopFeedback(`已复制授权命令，请在终端粘贴执行后刷新：${cmd.slice(0, 60)}`);
@@ -1883,7 +2439,7 @@
     if (state.modelCatalog[key]) return state.modelCatalog[key].models;
     if (key !== provider) {
       const profile = state.settings?.customProviders?.find((p) => p.id === key);
-      return [...new Set([...(profile?.models || []), profile?.plan?.model, profile?.build?.model].filter(Boolean))].map((id) => ({ id, label: id, efforts: [] }));
+      return [...new Set([...(profile?.models || []), profile?.deep?.model, profile?.standard?.model].filter(Boolean))].map((id) => ({ id, label: id, efforts: [] }));
     }
     return (state.catalog?.[provider]?.models || [""]).map((id) => typeof id === "string" ? { id, label: id } : id);
   }
@@ -1905,8 +2461,9 @@
     }
     return { model: cleanModel, effort: cleanEffort };
   }
-  function modelOptions(key, provider, desired) {
-    const list = modelList(key, provider);
+  function modelOptions(key, provider, desired, extraModels = []) {
+    const list = [...modelList(key, provider)];
+    for (const id of extraModels) if (!list.some((model) => model.id === id)) list.push({ id, label: id });
     const options = [{ id: "", label: "跟随 CLI 默认" }, ...list.filter((m) => m.id !== "")];
     const known = options.some((m) => m.id === desired);
     return options.map((m) => `<option value="${esc(m.id)}" ${m.id === desired ? "selected" : ""}>${esc(m.label || m.id || "跟随 CLI 默认")}</option>`).join("") +
@@ -1989,8 +2546,9 @@
     fillEfforts($("new-effort"), choice.key, choice.provider, currentNewModel(), desired);
   }
   function populateNewChatControlsForProvider(value, { useProfileDefaults = false, applyAdvanced = useProfileDefaults } = {}) {
+    populateDriverChoices(value);
     const choice = providerChoice(value), profile = choice.profile;
-    const preset = profile[$("new-task-mode").value || "build"] || profile;
+    const preset = profile[$("new-task-mode").value || "standard"] || profile;
     const modelSel = $("new-model"), customInput = $("new-model-custom");
     const oldModel = currentNewModel();
     const rawDesiredModel = useProfileDefaults ? preset.model ?? "" : oldModel;
@@ -2007,7 +2565,7 @@
     if (applyAdvanced) {
       $("new-permission").value = profile.permissionMode || (profile.readOnly ? "read-only" : "auto");
       $("new-as-master").checked = profile.allowMasterOrchestration !== false;
-      $("new-cwd").value = profile.defaultCwd || getSelectedSession()?.cwd || "";
+      if (profile.defaultCwd || !$("new-cwd").value) $("new-cwd").value = profile.defaultCwd || getSelectedSession()?.cwd || "";
     }
     syncNewChatPermissionMasterState();
     renderNewProviderTabs();
@@ -2021,8 +2579,9 @@
   function syncNewChatPermissionMasterState() {
     const permission = $("new-permission").value;
     const isRead = permission === "read-only", chk = $("new-as-master");
-    chk.disabled = isRead;
-    if (isRead) chk.checked = false;
+    const noMaster = providerInfo(providerChoice($("new-provider").value).provider)?.capabilities.master === false;
+    chk.disabled = isRead || noMaster;
+    if (isRead || noMaster) chk.checked = false;
     chk.closest(".master-check")?.classList.toggle("is-disabled", isRead);
     const note = $("new-permission-warning");
     note.textContent = permissionNotice(providerChoice($("new-provider").value).provider, permission);
@@ -2052,19 +2611,30 @@
     }
     const cls = auth.status === "ok" ? "is-ok" : auth.status === "warn" ? "is-warn" : "is-off";
     const btnCls = auth.status === "ok" ? "copy-btn" : "auth-cta-btn";
+    const quotas = auth.quotas || [];
+    const summaryTitle = quotas.length && auth.quotaSummary
+      ? String(auth.summary || "").replace(`（${auth.quotaSummary}）`, "").trim() || auth.summary
+      : auth.summary;
     return `<div class="auth-banner ${cls}">
       <div class="auth-info">
-        <div class="auth-title"><span class="auth-dot"></span>${esc(auth.summary)}</div>
+        <div class="auth-title"><span class="auth-dot"></span>${esc(summaryTitle)}</div>
         <div class="auth-desc">${esc(auth.detail || "")}</div>
       </div>
       <div class="auth-actions">
         ${auth.canAuthorize ? `<button type="button" class="${btnCls}" data-action="launch-cli-auth" data-provider="${esc(provider)}">${esc(auth.loginLabel || "发起授权")}</button>` : ""}
         <button type="button" class="icon-mini-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}" title="重新检测授权状态">↻</button>
       </div>
-    </div>`;
+    </div>${renderQuotaPanelHtml(quotas)}`;
+  }
+  function renderQuotaPanelHtml(records) {
+    if (!records.length) return '<div class="quota-empty">尚无额度读数，使用 CLI 后自动同步</div>';
+    return `<div class="quota-panel" aria-label="额度已用百分比">${records.map((r) => {
+      const used = Math.max(0, Math.min(100, Number(r.usedPct) || 0));
+      return `<div class="quota-window ${r.windowReset ? "is-stale" : ""}"><div class="quota-label"><span>${esc(r.family)} · ${r.window === "weekly" ? "周窗口" : "5h"}</span><span>已用 ${used.toFixed(used % 1 ? 1 : 0)}%</span></div><progress max="100" value="${used}" aria-label="${esc(r.family)} ${esc(r.window)} 已用 ${used}%"></progress><div class="quota-reset">${r.windowReset ? "周期已重置 · 下次对话更新" : `${esc(formatRelativeTime(r.observedAtMs))} 同步`}${r.resetsAt ? ` · 重置：${esc(new Date(r.resetsAt).toLocaleString())}` : ""}</div>${providerInfo(r.provider)?.capabilities.quota === "passive" ? '<div class="quota-reset">随每次 CLI 对话自动更新</div>' : ""}</div>`;
+    }).join("")}</div>`;
   }
   function syncSettingsAuthBanners() {
-    for (const key of ["codex", "claude", "antigravity"]) {
+    for (const key of providerIds()) {
       const slot = document.querySelector(`[data-auth-slot="${key}"]`);
       if (slot) slot.innerHTML = renderAuthBannerHtml(key);
     }
@@ -2074,13 +2644,13 @@
     const norm = normalizeModelPreset(key, provider, preset.model || "", preset.effort || "");
     const model = norm.model;
     const effort = norm.effort;
-    const known = !model || modelList(key, provider).some((m) => m.id === model);
-    const isDeep = mode === "plan";
+    const known = !model || modelList(key, provider).some((m) => m.id === model) || cfg.models?.includes(model);
+    const isDeep = mode === "deep";
     const title = isDeep ? "烧脑模式" : "劳工模式";
     const hint = isDeep ? "深度思考 / 方案审查 / 复杂攻坚" : "日常干活 / 编码构建 / 高效执行";
     return `<div class="model-preset preset-box" data-mode="${mode}">
       <div class="preset-head"><div class="preset-head-left"><span class="tier-dot ${isDeep ? "is-deep" : "is-standard"}"></span><span class="preset-title">${title}</span><span class="preset-hint">${hint}</span></div><span class="preset-head-right"><button type="button" class="icon-mini-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : 'title="刷新模型列表"'}>↻</button></span></div>
-      <label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, model)}</select>
+      <label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, model, cfg.models)}</select>
       <input class="mono ${known ? "hidden" : ""}" data-model-custom value="${esc(known ? "" : model)}" placeholder="自定义模型名" maxlength="160" /></label>
       <label class="zone-field"><span class="field-lbl">思考强度</span><select data-effort-select>${effortsFor(key, provider, model, effort).map((ef) => `<option value="${esc(ef)}" ${effort === ef ? "selected" : ""}>${esc(formatEffortLabel(ef))}</option>`).join("")}</select></label>
     </div>`;
@@ -2090,6 +2660,9 @@
     return `<div class="perm-seg-group" role="group" aria-label="权限模式">${items.map(([val, label]) =>
       `<button type="button" class="perm-seg ${val === "turbo" ? "is-danger" : ""} ${permission === val ? "active" : ""}" data-action="pick-zone-permission" data-permission="${val}">${label}</button>`
     ).join("")}</div>`;
+  }
+  function guardrailsFields(cfg) {
+    return `<div class="scard guardrails-card"><label class="toggle-switch-row"><span>行为纠偏规则（Guardrails）</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${cfg.guardrails?.enabled !== false ? "checked" : ""} /></label><textarea data-guardrails-text rows="5" placeholder="首轮注入的行为规则，可留空">${esc(cfg.guardrails?.text || "")}</textarea></div>`;
   }
   function advancedFields(key, provider, cfg, custom = false) {
     const permission = cfg.permissionMode || (cfg.readOnly ? "read-only" : custom ? "" : "auto");
@@ -2145,17 +2718,20 @@
     </div>`;
   }
   function renderCustomProvider(cfg = {}, draft = "") {
-    const key = cfg.id || draft, provider = cfg.protocol === "openai" ? "codex" : "claude";
-    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(cfg.id || "")}" data-driver="${provider}">
+    const key = cfg.id || draft, protocol = cfg.protocol || state.protocols[0]?.id;
+    const drivers = compatibleDrivers(protocol);
+    const provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
+    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(cfg.id || "")}" data-models="${esc(JSON.stringify(cfg.models || []))}" data-driver="${esc(provider)}">
       <div class="sp-hero">
-        <div class="sp-hero-title"><h2>${esc(cfg.name || "新增 API Key 服务商")}</h2><span class="cli-ver-pill">${cfg.protocol === "openai" ? "OpenAI Responses 兼容" : "Anthropic Messages 兼容"}</span></div>
+        <div class="sp-hero-title"><h2>${esc(cfg.name || "新增 API Key 服务商")}</h2><span class="cli-ver-pill">${esc(protocolLabel(protocol))}</span></div>
         <button type="button" class="copy-btn danger-btn" data-action="remove-custom-provider">移除服务商</button>
       </div>
       <div class="scard">
         <div class="scard-head"><div class="scard-title">连接与凭据</div></div>
         <div class="custom-fields-grid">
           <label class="zone-field"><span class="field-lbl">名称</span><input data-custom-field="name" maxlength="80" value="${esc(cfg.name || "")}" placeholder="如 DeepSeek / 自建中转" /></label>
-          <label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol"><option value="anthropic" ${cfg.protocol !== "openai" ? "selected" : ""}>Anthropic Messages 兼容</option><option value="openai" ${cfg.protocol === "openai" ? "selected" : ""}>OpenAI Responses 兼容</option></select></label>
+          <label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label>
+          <label class="zone-field"><span class="field-lbl">默认执行端</span><select data-custom-field="defaultDriver" ${drivers.length ? "" : "disabled"}>${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><span data-driver-hint class="form-hint">${drivers.length ? "" : esc(driverUnavailable(protocol))}</span></label>
           <label class="zone-field"><span class="field-lbl">Base URL</span><input class="mono" data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com" /></label>
           <label class="zone-field"><span class="field-lbl">API Key</span><input type="password" autocomplete="new-password" data-custom-field="apiKey" value="" placeholder="${cfg.hasApiKey ? "已保存 · 留空保留原密钥" : "输入 API Key"}" /></label>
         </div>
@@ -2165,17 +2741,17 @@
           <div><div class="scard-title">模型与思考强度预设</div><div class="scard-sub">「烧脑模式」与「劳工模式」仅为两组快捷模型预设，不限制执行权限（均可构建或出方案）；保存后可刷新接口模型</div></div>
           <button type="button" class="copy-btn nowrap-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : ""}>↻ 刷新模型列表</button>
         </div>
-        <div class="preset-grid">${presetFields(key, provider, cfg, "plan")}${presetFields(key, provider, cfg, "build")}</div>
+        <div class="preset-grid">${presetFields(key, provider, cfg, "deep")}${presetFields(key, provider, cfg, "standard")}</div>
       </div>
-      <details class="zone-advanced"><summary>高级配置（默认继承服务商配置）</summary><div class="advanced-inner">${advancedFields(key, provider, cfg, true)}</div></details>
+      <details class="zone-advanced"><summary>高级配置（默认继承服务商配置）</summary><div class="advanced-inner">${advancedFields(key, provider, cfg, true)}</div></details>${guardrailsFields(cfg)}
     </div>`;
   }
   function renderSettingsNav() {
     const builtEl = $("settings-nav-builtin");
     const customEl = $("settings-nav-custom");
     if (!builtEl || !customEl) return;
-    const defProv = $("settings-default-provider")?.value || state.settings?.defaultProvider || "codex";
-    builtEl.innerHTML = ["codex", "claude", "antigravity"].map((key) => {
+    const defProv = $("settings-default-provider")?.value || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
+    builtEl.innerHTML = providerIds().map((key) => {
       const auth = state.cliAuth?.[key];
       const dot = authDotClass(key);
       const isDef = defProv === key;
@@ -2196,22 +2772,23 @@
         <span class="snav-left"><span class="pdot is-ok"></span>${esc(name)}</span>
       </button>`;
     }).join("");
-    for (const btn of document.querySelectorAll('.settings-nav .snav-item[data-settings-tab="integrations"], .settings-nav .snav-item[data-settings-tab="system"]')) {
+    for (const btn of document.querySelectorAll('.settings-nav .snav-item[data-settings-tab]')) {
       btn.classList.toggle("active", btn.dataset.settingsTab === state.settingsTab);
     }
   }
   function applySettingsTab(tab = state.settingsTab) {
-    const validBuiltIn = ["codex", "claude", "antigravity"];
+    const validBuiltIn = providerIds();
     const customZones = [...($("settings-custom-providers-body")?.querySelectorAll(".custom-provider-card") || [])].map((c) => c.dataset.zone);
-    const allValid = [...validBuiltIn, ...customZones, "integrations", "system"];
-    if (!allValid.includes(tab)) tab = state.settings?.defaultProvider || "codex";
+    const allValid = [...validBuiltIn, ...customZones, "general", "integrations", "system"];
+    if (!allValid.includes(tab)) tab = state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
     state.settingsTab = tab;
 
-    const isProv = tab !== "integrations" && tab !== "system";
+    const isProv = tab !== "integrations" && tab !== "system" && tab !== "general";
+    $("settings-pane-general")?.classList.toggle("hidden", tab !== "general");
     $("settings-pane-providers")?.classList.toggle("hidden", !isProv);
     $("settings-pane-integrations")?.classList.toggle("hidden", tab !== "integrations");
     $("settings-pane-system")?.classList.toggle("hidden", tab !== "system");
-    $("settings-footer")?.classList.toggle("hidden", !isProv);
+    $("settings-footer")?.classList.toggle("hidden", !isProv && tab !== "general");
 
     for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) {
       card.classList.toggle("is-active-panel", isProv && card.dataset.zone === tab);
@@ -2222,14 +2799,20 @@
   }
   function renderSettingsProviders() {
     const settings = state.settings || DEFAULT_SETTINGS;
-    $("settings-default-provider").value = settings.defaultProvider || "codex";
-    $("settings-providers-body").innerHTML = ["codex", "claude", "antigravity"].map((key) => {
+    $("settings-default-provider").value = providerIds().includes(settings.defaultProvider) ? settings.defaultProvider : providerIds()[0];
+    $("settings-conflict-policy").value = settings.workspaceConflictPolicy || "queue";
+    $("settings-experimental-providers").checked = settings.experimentalProviders === true;
+    $("settings-dispatch-allow").checked = settings.dispatch?.allowNested !== false;
+    $("settings-dispatch-budget").value = settings.dispatch?.budget ?? 16;
+    $("settings-dispatch-depth").value = settings.dispatch?.maxDepth ?? 3;
+    $("settings-providers-body").innerHTML = providerIds().map((key) => {
       const cfg = settings.providers?.[key] || DEFAULT_SETTINGS.providers[key], isDef = settings.defaultProvider === key;
       const ver = state.cliVersions?.[key];
       return `<div class="provider-zone-card ${isDef ? "is-default" : ""}" data-zone="${key}" data-driver="${key}">
         <div class="sp-hero">
           <div class="sp-hero-title">
             <h2>${esc(DEFAULT_CATALOG[key].label)}</h2>
+            ${providerInfo(key)?.preview ? `<span class="cli-ver-pill">${esc(providerInfo(key).preview)}</span>` : ""}
             ${ver ? `<span class="cli-ver-pill">v${esc(ver)}</span>` : ""}
           </div>
           <div class="sp-hero-actions">
@@ -2247,9 +2830,9 @@
             </div>
             <button type="button" class="copy-btn nowrap-btn" data-action="refresh-zone-models">↻ 刷新模型列表</button>
           </div>
-          <div class="preset-grid">${presetFields(key, key, cfg, "plan")}${presetFields(key, key, cfg, "build")}</div>
+          <div class="preset-grid">${presetFields(key, key, cfg, "deep")}${presetFields(key, key, cfg, "standard")}</div>
         </div>
-        ${advancedFields(key, key, cfg)}${key === "claude" ? claudeAuthFields(cfg) : ""}
+        ${advancedFields(key, key, cfg)}${guardrailsFields(cfg)}${key === "claude" ? claudeAuthFields(cfg) : ""}${key === "dsh" ? `<div class="scard"><label class="general-setting-row"><span><strong>允许 dsh 上传会话日志</strong><small>默认关闭；开启后允许 dsh 按其原生机制上传。</small></span><input type="checkbox" data-zone-field="allowSessionLogUpload" ${cfg.allowSessionLogUpload ? "checked" : ""} /></label></div>` : ""}
       </div>`;
     }).join("");
     $("settings-custom-providers-body").innerHTML = (settings.customProviders || []).map((p) => renderCustomProvider(p)).join("");
@@ -2261,7 +2844,8 @@
   }
   function collectProfile(card) {
     const field = (name) => card.querySelector(`[data-zone-field="${name}"]`);
-    const result = { plan: collectPreset(card.querySelector('[data-mode="plan"]')), build: collectPreset(card.querySelector('[data-mode="build"]')),
+    const result = { deep: collectPreset(card.querySelector('[data-mode="deep"]')), standard: collectPreset(card.querySelector('[data-mode="standard"]')),
+      guardrails: { enabled: card.querySelector("[data-guardrails-enabled]").checked, text: card.querySelector("[data-guardrails-text]").value },
       defaultCwd: field("defaultCwd").value.trim(), allowMasterOrchestration: field("allowMasterOrchestration").checked };
     result.permissionMode = field("permissionMode").value;
     if (card.classList.contains("custom-provider-card")) {
@@ -2279,7 +2863,7 @@
   function renderUpdaterBadges() {
     const u = state.updater;
     const hasUpdate = Boolean(u?.hasUpdate);
-    const curVer = u?.currentVersion || "1.0.0";
+    const curVer = u?.currentVersion || "1.1.0";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
     const navBadge = $("snav-update-badge");
     if (navBadge) {
@@ -2337,7 +2921,7 @@
         <div>
           <div class="scard-title">版本与自动更新</div>
           <div class="updater-ver-row">
-            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.0.0")}</span>
+            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.0")}</span>
             ${u.hasUpdate
               ? `<span class="updater-ver-pill is-new">可更新至 v${esc(u.latestVersion)}</span>`
               : `<span>${u.latestVersion ? `已是最新（v${esc(u.latestVersion)}）` : "尚未发布远端 Release"}</span>`}
@@ -2510,16 +3094,20 @@
     try {
       const payload = {
         defaultProvider: $("settings-default-provider").value,
+        workspaceConflictPolicy: $("settings-conflict-policy").value,
+        experimentalProviders: $("settings-experimental-providers").checked,
+        dispatch: { allowNested: $("settings-dispatch-allow").checked, budget: Number($("settings-dispatch-budget").value), maxDepth: Number($("settings-dispatch-depth").value) },
         providers: {},
       };
       for (const card of $("settings-providers-body").querySelectorAll(".provider-zone-card[data-zone]")) {
         const key = card.dataset.zone;
         payload.providers[key] = collectProfile(card);
         if (key === "claude") Object.assign(payload.providers[key], { authMode: card.querySelector('[data-zone-field="authMode"]').value, proxyGuard: collectProxyGuard(card) });
+        if (key === "dsh") payload.providers[key].allowSessionLogUpload = card.querySelector('[data-zone-field="allowSessionLogUpload"]').checked;
       }
       payload.customProviders = [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")].map((card) => {
-        const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey"].map((key) => [key, card.querySelector(`[data-custom-field="${key}"]`).value.trim()]));
-        return { ...fields, ...collectProfile(card), ...(card.dataset.customId ? { id: card.dataset.customId } : {}) };
+        const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey", "defaultDriver"].map((key) => [key, card.querySelector(`[data-custom-field="${key}"]`).value.trim()]));
+        return { ...fields, models: JSON.parse(card.dataset.models || "[]"), ...collectProfile(card), ...(card.dataset.customId ? { id: card.dataset.customId } : {}) };
       });
       const res = await apiPost("/api/settings", payload);
       const data = await res.json();
@@ -2527,10 +3115,11 @@
       state.settings = data.settings;
       if (data.catalog) state.catalog = data.catalog;
       state.settingsLoaded = true;
+      await loadProviderRegistry(true);
       renderSettingsProviders();
       populateProviderChoices();
       void loadCliAuth({ force: true });
-      msg.textContent = "配置已保存（0600 持久化）";
+      msg.textContent = data.warnings?.length ? `配置已保存 · ${data.warnings.map((warning) => warning.message).join(" · ")}` : "配置已保存（0600 持久化）";
       msg.className = "composer-msg is-ok";
       setTimeout(() => msg.classList.add("hidden"), 3000);
     } catch (e) {
@@ -2638,7 +3227,7 @@
   async function poll(force = false) {
     try {
       if (state.selectedId) {
-        const tasks = [pollDetail(force)];
+        const tasks = state.viewMode === "split" ? [pollPanes(force)] : state.viewMode === "single" ? [pollDetail(force)] : [];
         if (force || !state.snapshot || Date.now() - state.lastListPollAtMs >= BG_LIST_SYNC_MS) {
           tasks.push(pollList(force));
         }
@@ -2654,7 +3243,7 @@
   function scheduleNext() {
     clearTimeout(state.timer);
     const detStatus = state.detailSession?.status;
-    const busy = Boolean(state.snapshot?.runningCount > 0 || detStatus === "running" || detStatus === "starting");
+    const busy = Boolean(state.snapshot?.runningCount > 0 || ["queued", "running", "starting", "interrupting"].includes(detStatus) || state.panes.some((pane) => isBusySession(pane.session)));
     const delay = document.hidden ? HIDDEN_POLL_MS : busy ? FAST_POLL_MS : IDLE_POLL_MS;
     state.timer = setTimeout(() => poll(false), delay);
   }
@@ -2711,9 +3300,17 @@
   $("btn-settings-back").addEventListener("click", backToList);
   $("btn-new-back").addEventListener("click", backToList);
   $("btn-add-custom-provider").addEventListener("click", () => {
+    $("custom-provider-picker").showModal();
+  });
+  $("custom-provider-templates").addEventListener("click", (event) => {
+    const choice = event.target.closest("[data-custom-template]");
+    if (!choice) return;
+    $("custom-provider-picker").close();
     const draftKey = `draft-${Date.now()}`;
     const wrap = document.createElement("div");
-    wrap.innerHTML = renderCustomProvider({ protocol: "anthropic" }, draftKey);
+    const template = state.providerTemplates.find((entry) => entry.id === choice.dataset.customTemplate);
+    const { id: _templateId, ...defaults } = template || {};
+    wrap.innerHTML = renderCustomProvider(defaults, draftKey);
     const card = wrap.firstElementChild;
     if (card) {
       $("settings-custom-providers-body").appendChild(card);
@@ -2748,7 +3345,7 @@
     if (!card) return;
     if (event.target.closest('[data-action="remove-custom-provider"]')) {
       card.remove();
-      applySettingsTab(state.settings?.defaultProvider || "codex");
+      applySettingsTab(state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider);
       return;
     }
     const setDef = event.target.closest('[data-action="set-default-provider"]');
@@ -2830,16 +3427,23 @@
     const card = event.target.closest(".provider-zone-card");
     if (!card) return;
     if (event.target.matches('[data-custom-field="protocol"]')) {
-      card.dataset.driver = event.target.value === "openai" ? "codex" : "claude";
+      const drivers = compatibleDrivers(event.target.value), select = card.querySelector('[data-custom-field="defaultDriver"]');
+      const previous = select.value;
+      select.innerHTML = drivers.length ? providerOptions(drivers, previous) : `<option value="">${esc(driverUnavailable(event.target.value))}</option>`;
+      select.value = drivers.includes(previous) ? previous : drivers[0] || "";
+      select.disabled = !drivers.length;
+      card.dataset.driver = select.value;
+      card.querySelector("[data-driver-hint]").textContent = drivers.length ? "" : driverUnavailable(event.target.value);
       const pill = card.querySelector(".cli-ver-pill");
-      if (pill) pill.textContent = event.target.value === "openai" ? "OpenAI Responses 兼容" : "Anthropic Messages 兼容";
+      if (pill) pill.textContent = protocolLabel(event.target.value);
     }
+    if (event.target.matches('[data-custom-field="defaultDriver"]')) card.dataset.driver = event.target.value;
     if (event.target.matches('[data-custom-field="name"]')) {
       const h2 = card.querySelector(".sp-hero-title h2");
       if (h2) h2.textContent = event.target.value.trim() || "新增 API Key 服务商";
       renderSettingsNav();
     }
-    if (event.target.matches("[data-model-select], [data-model-custom], [data-custom-field=protocol]")) {
+    if (event.target.matches("[data-model-select], [data-model-custom], [data-custom-field=protocol], [data-custom-field=defaultDriver]")) {
       for (const preset of card.querySelectorAll(".model-preset")) {
         const current = collectPreset(preset);
         preset.querySelector("[data-model-custom]").classList.toggle("hidden", preset.querySelector("[data-model-select]").value !== "__custom__");
@@ -2901,11 +3505,13 @@
     resetComposerConfirm();
   });
 
-  async function sendReply(prompt, { permissionMode, sourceBtn = null, clearInput = false } = {}) {
+  async function sendReply(prompt, { permissionMode, sourceBtn = null, clearInput = false, immediate = false } = {}) {
     const text = String(prompt || "").trim();
     if (!text || state.composerSending || !state.selectedId) return;
     const sel = getSelectedSession();
     if (sel?.readonlyNative || sel?.legacy) return;
+    const queue = isBusySession(sel);
+    if (queue && !canQueueSession(sel)) { showComposerMsg("该子会话由外部主会话控制，请等待本轮完成", "is-error"); return; }
 
     const sendBtn = $("btn-composer-send");
     const quickBtns = $("detail-alert")?.querySelectorAll(".quick-reply-btn") || [];
@@ -2925,15 +3531,15 @@
     showComposerMsg("");
 
     try {
-      const payload = { id: state.selectedId, prompt: text };
+      const payload = queue ? { sessionId: state.selectedId, prompt: text, immediate } : { id: state.selectedId, prompt: text };
       if (typeof permissionMode === "string" && permissionMode) payload.permissionMode = permissionMode;
-      const res = await apiPost("/api/reply", payload);
+      const res = await apiPost(queue ? "/api/queue" : "/api/reply", payload);
       const data = await res.json();
       if (!res.ok || !data.ok) {
         showComposerMsg(data.error || "续接发送失败", "is-error");
       } else {
         if (clearInput && $("composer-input")) $("composer-input").value = "";
-        showComposerMsg("已发送，子会话正在继续执行…", "is-ok");
+        showComposerMsg(queue ? immediate ? "已请求中断，清理完成后立即发送" : "已排队，本轮完成后自动发送" : "已发送，子会话正在继续执行…", "is-ok");
         setTimeout(() => showComposerMsg(""), 3000);
         state.detailEtag = "";
         state.listEtag = "";
@@ -2945,8 +3551,8 @@
     } finally {
       state.composerSending = false;
       if (sendBtn) {
-        sendBtn.disabled = false;
-        sendBtn.textContent = "发送续接";
+        sendBtn.disabled = isBusySession(getSelectedSession()) && !canQueueSession(getSelectedSession());
+        sendBtn.textContent = isBusySession(getSelectedSession()) ? "排队发送" : "发送续接";
       }
       for (const btn of $("detail-alert")?.querySelectorAll(".quick-reply-btn") || []) btn.disabled = false;
       if (sourceBtn) {
@@ -2965,6 +3571,10 @@
 
     const sel = getSelectedSession();
     if (sel?.readonlyNative || sel?.legacy) return;
+    if (isBusySession(sel)) {
+      if (canQueueSession(sel)) await sendReply(prompt, { clearInput: true });
+      return;
+    }
     const isRo = isReadOnlySession(sel);
     const needsConfirm = !isRo && sel?.status !== "waiting_input";
     const sendBtn = $("btn-composer-send");
@@ -2993,6 +3603,20 @@
   });
 
   $("btn-jump-bottom").addEventListener("click", () => { state.autoFollow = true; scrollToBottom(true); });
+  $("btn-session-search").addEventListener("click", openSessionSearch);
+  $("btn-search-close").addEventListener("click", closeSessionSearch);
+  $("btn-search-prev").addEventListener("click", () => moveSessionSearch(-1));
+  $("btn-search-next").addEventListener("click", () => moveSessionSearch(1));
+  $("session-search-input").addEventListener("input", runSessionSearch);
+  $("session-search-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); moveSessionSearch(e.shiftKey ? -1 : 1); }
+  });
+  $("composer-input").addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && isBusySession(getSelectedSession())) {
+      e.preventDefault();
+      if (canQueueSession(getSelectedSession())) void sendReply($("composer-input").value, { clearInput: true, immediate: true });
+    }
+  });
   $("btn-back").addEventListener("click", backToList);
   $("btn-switcher").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -3008,7 +3632,12 @@
   });
   $("btn-interrupt").addEventListener("click", async () => {
     if (!state.selectedId) return;
-    await apiPost(`/api/interrupt?id=${encodeURIComponent(state.selectedId)}`);
+    const button = $("btn-interrupt");
+    const response = await apiPost(`/api/interrupt?id=${encodeURIComponent(state.selectedId)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}`);
+    const data = await response.json();
+    if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = data.message; return; }
+    delete button.dataset.confirm;
+    button.textContent = "中断";
     state.detailEtag = "";
     state.listEtag = "";
     poll(true);
@@ -3058,7 +3687,11 @@
   );
 
   document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "f" && state.selectedId && state.canvas === "detail") {
+      e.preventDefault(); openSessionSearch(); return;
+    }
     if (e.key === "Escape") {
+      if (!$("session-search-bar").classList.contains("hidden")) { e.preventDefault(); closeSessionSearch(); return; }
       const lb = $("image-lightbox");
       if (lb && !lb.classList.contains("hidden")) {
         closeLightbox();
@@ -3075,7 +3708,7 @@
       const chainHead = e.target.closest?.('.chain-head-main[data-action="select-chain"]');
       if (chainHead && e.target === chainHead && chainHead.dataset.latestId) {
         e.preventDefault();
-        selectSession(chainHead.dataset.latestId);
+        selectSessionGroup(chainHead.dataset.latestId);
         return;
       }
       const row = e.target.closest?.('.session-row[data-action="select"]');
@@ -3087,6 +3720,36 @@
   });
 
   document.addEventListener("click", (e) => {
+    const hubAction = e.target.closest("[data-hub-action], [data-workspace-view]");
+    if (hubAction && !(hubAction.dataset.hubAction === "attention" && e.target.closest("button,summary,a"))) { void handleHubAction(hubAction); return; }
+    const queued = e.target.closest('[data-action="remove-queued"]');
+    if (queued) {
+      void apiPost("/api/queue/remove", { sessionId: state.selectedId, id: queued.dataset.queueId }).then((res) => res.json()).then((data) => {
+        if (!data.ok) showComposerMsg(data.error || "撤回失败", "is-error");
+        state.detailEtag = ""; poll(true);
+      }).catch((error) => showComposerMsg(error.message, "is-error"));
+      return;
+    }
+    const cleanup = e.target.closest('[data-action="cleanup-worktree"]');
+    if (cleanup) {
+      cleanup.disabled = true;
+      const payload = { batchId: cleanup.dataset.batchId, taskIndex: Number(cleanup.dataset.taskIndex) };
+      void (async () => {
+        try {
+          let data = await (await apiPost("/api/batch/cleanup", payload)).json();
+          if (data.needsConfirm) {
+            const summary = data.summary;
+            const confirm = window.confirm(`此 Worktree 有 ${summary.changedFiles.length} 项未提交变更、${summary.unmergedCommits.length} 个未合并提交。\n${summary.changedFiles.slice(0, 6).join("\n")}\n确认移除工作区？未提交变更将丢失，新提交所在分支会保留。`);
+            if (!confirm) return;
+            data = await (await apiPost("/api/batch/cleanup", { ...payload, force: true })).json();
+          }
+          if (!data.ok) desktopFeedback(data.error || "清理失败");
+          state.detailEtag = ""; poll(true);
+        } catch (error) { desktopFeedback(error.message); }
+        finally { cleanup.disabled = false; }
+      })();
+      return;
+    }
     if (state.menuOpen && !e.target.closest(".switcher-wrap")) {
       state.menuOpen = false;
       renderSwitcherDropdown();
@@ -3150,7 +3813,7 @@
 
     const selectChainEl = e.target.closest('[data-action="select-chain"]');
     if (selectChainEl?.dataset.latestId) {
-      selectSession(selectChainEl.dataset.latestId);
+      selectSessionGroup(selectChainEl.dataset.latestId);
       return;
     }
 
@@ -3405,9 +4068,9 @@
   async function showNewSession() {
     await loadSettingsData();
     state.canvas = "new";
-    const defProv = state.settings?.defaultProvider || "codex";
+    const defProv = state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
     populateProviderChoices();
-    $("new-task-mode").value = "build";
+    $("new-task-mode").value = "standard";
     $("new-provider").value = defProv;
     populateNewChatControlsForProvider(defProv, { useProfileDefaults: true });
     if (!$("new-cwd").value) {
@@ -3470,6 +4133,9 @@
   $("new-provider").addEventListener("change", (e) => {
     populateNewChatControlsForProvider(e.target.value, { useProfileDefaults: true });
   });
+  $("new-driver").addEventListener("change", () => {
+    populateNewChatControlsForProvider($("new-provider").value, { useProfileDefaults: true });
+  });
   $("new-model").addEventListener("change", (e) => {
     const isCustom = e.target.value === "__custom__";
     $("new-model-custom").classList.toggle("hidden", !isCustom);
@@ -3515,10 +4181,11 @@
       const modelVal = $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value;
       const readOnly = $("new-permission").value === "read-only";
       const choice = providerChoice($("new-provider").value);
+      if (!choice.provider) throw new Error("暂无兼容执行端");
       const response = await apiPost("/api/start", {
         provider: choice.provider,
         customProviderId: choice.customProviderId,
-        taskMode: $("new-task-mode").value,
+        modelTier: $("new-task-mode").value,
         permissionMode: $("new-permission").value,
         prompt: $("new-prompt").value.trim(),
         cwd: $("new-cwd").value.trim(),
@@ -3543,7 +4210,14 @@
     finally { button.disabled = false; button.textContent = "发起主会话"; }
   });
 
+  $("hub-board").addEventListener("toggle", () => requestAnimationFrame(drawHubFlows), true);
+  $("hub-board").addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches('[data-hub-action="attention"]')) { event.preventDefault(); void handleHubAction(event.target); }
+  });
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => requestAnimationFrame(drawHubFlows)).observe($("hub-board"));
+  document.fonts?.ready.then(drawHubFlows);
   window.addEventListener("resize", () => {
+    requestAnimationFrame(drawHubFlows);
     if (!state.selectedId && isWideScreen()) render();
   });
 
@@ -3551,5 +4225,6 @@
   window.addEventListener("focus", () => { if (!document.hidden) poll(true); });
   state.tickTimer = setInterval(updateTimers, 1000);
   poll(true);
+  void loadProviderRegistry().catch((error) => desktopFeedback(error.message));
   void loadUpdaterStatus();
 })();

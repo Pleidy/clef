@@ -17,7 +17,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseCodexRolloutIncremental } from "../adapters/codex.mjs";
+import { inspectWorkspaceBlockers } from "./runner.mjs";
+import { getDescriptor } from "../adapters/index.mjs";
 import {
   APP_ROOT,
   batchPath,
@@ -26,9 +27,12 @@ import {
   getSessionMeta,
   isPidAlive,
   logPath,
+  livePath,
   parseBridgeEventsIncremental,
   readJsonSafe,
   readLiveState,
+  withDirLock,
+  writeLiveState,
 } from "./store.mjs";
 
 export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
@@ -60,10 +64,18 @@ const clip = (s, n, id = "") =>
     ? `${s.slice(0, n)}…（共 ${s.length} 字，完整内容：node ${join(APP_ROOT, "core", "view.mjs")} ${id} --full）`
     : s;
 
-function inspectSession(inputId, minStartMs, started) {
+export function parseTargetToken(raw) {
+  if (typeof raw !== "string") return null;
+  const [sessionId, turnId, extra] = raw.split(":");
+  if (!/^[0-9a-f-]{8,}$/i.test(sessionId) || extra !== undefined || (turnId !== undefined && !/^[a-z0-9_-]+$/i.test(turnId))) return null;
+  return { sessionId, expectedTurnId: turnId || "" };
+}
+
+async function inspectSession(token, minStartMs, started) {
+  const { sessionId: inputId, expectedTurnId } = parseTargetToken(token);
   const meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   const sid = meta?.sessionId || inputId;
-  const live = readLiveState(sid);
+  let live = readLiveState(sid);
 
   if (!meta && !live) {
     return {
@@ -74,8 +86,21 @@ function inspectSession(inputId, minStartMs, started) {
     };
   }
 
+  if (expectedTurnId && live?.turnId !== expectedTurnId) {
+    const parsed = parseBridgeEventsIncremental(eventsPath(sid));
+    let turn = parsed.turns.find((item) => item.turnId === expectedTurnId && item.completedAtMs);
+    if (!turn && existsSync(`${eventsPath(sid)}.old`)) turn = parseBridgeEventsIncremental(`${eventsPath(sid)}.old`).turns.find((item) => item.turnId === expectedTurnId && item.completedAtMs);
+    if (!turn) return { id: sid, expectedTurnId, state: "waiting", meta, live: null };
+    return { id: sid, expectedTurnId, state: turn.status === "completed" ? "done" : turn.status, meta,
+      live: { ...turn, finalMessage: turn.finalMessage, turnId: expectedTurnId }, completedTurn: turn };
+  }
+  if ((live?.status || meta?.status) === "queued") {
+    const blockedByInfo = await inspectWorkspaceBlockers(meta?.worktreeRoot);
+    live = readLiveState(sid);
+    if (live?.status === "queued") return { id: sid, expectedTurnId, state: blockedByInfo.length && blockedByInfo.every((item) => item.status === "waiting_input") ? "blocked_waiting_input" : "queued", meta, live, blockedByInfo };
+  }
   const st = live?.status || meta?.status || "running";
-  if (st === "running" || st === "starting") {
+  if (["running", "starting", "interrupting"].includes(st)) {
     if (live?.pid && !isPidAlive(live.pid) && Date.now() - (live.updatedAtMs || started) > 4000) {
       return {
         id: sid,
@@ -97,7 +122,7 @@ function inspectSession(inputId, minStartMs, started) {
 }
 
 function summarizeEntry(entry) {
-  const { id, label, state, meta, live, task } = entry;
+  const { id, label, state, meta, live, task, expectedTurnId } = entry;
   const provider = meta?.provider || live?.provider || task?.provider || "unknown";
   const title = meta?.title || live?.title || id;
   const lines = [];
@@ -113,6 +138,8 @@ function summarizeEntry(entry) {
       interrupted: "已中断",
       running: "仍在运行",
       waiting: "等待启动",
+      queued: "排队等待工作区或批次名额",
+      blocked_waiting_input: "阻塞者等待确认",
       missing: "未找到",
     }[state] || state;
 
@@ -121,17 +148,17 @@ function summarizeEntry(entry) {
     `session_id: ${id}${meta?.nativeSessionId ? ` (native: ${meta.nativeSessionId})` : ""} · provider: ${provider} · ${stateText}${live?.durationMs ? ` · 用时 ${dur(live.durationMs)}` : ""}`
   );
 
-  let lastTurn = null;
-  if (id) {
-    if (provider === "codex" && meta?.nativeSessionId) {
+  let lastTurn = entry.completedTurn || null;
+  if (id && !lastTurn && !["waiting", "queued", "blocked_waiting_input"].includes(state)) {
+    if (!expectedTurnId && getDescriptor(provider)?.liveTimeline && meta?.nativeSessionId) {
       try {
-        const parsed = parseCodexRolloutIncremental(meta.nativeSessionId);
+        const parsed = getDescriptor(provider).liveTimeline(meta.nativeSessionId);
         if (parsed.turns.length) lastTurn = parsed.turns[parsed.turns.length - 1];
       } catch {}
     }
     if (!lastTurn) {
       const ev = parseBridgeEventsIncremental(eventsPath(id));
-      if (ev.turns.length) lastTurn = ev.turns[ev.turns.length - 1];
+      if (ev.turns.length) lastTurn = expectedTurnId ? ev.turns.find((turn) => turn.turnId === expectedTurnId) : ev.turns[ev.turns.length - 1];
     }
   }
 
@@ -147,32 +174,49 @@ function summarizeEntry(entry) {
     lines.push(`⚠ 被权限模式拒绝的操作：${clip(desc, 400)}`);
   }
 
+  if (state === "blocked_waiting_input") for (const blocker of entry.blockedByInfo || []) {
+    lines.push(`阻塞者 ${blocker.sessionId}：${blocker.questionInfo?.question || "等待主会话确认"}`);
+  }
   if (state === "waiting_input" && live?.questionInfo) {
     const q = live.questionInfo;
     lines.push(`❓ 等待确认 | riskLevel=${q.riskLevel} | recommendedAction=${q.recommendedAction}`);
     if (q.impact) lines.push(`影响：${q.impact}`);
     if (q.question) lines.push(`询问：${clip(q.question, 800)}`);
     if (q.options?.length) lines.push(`选项：${q.options.map((o, i) => `${i + 1}. ${o}`).join(" / ")}`);
+    if (live.status === "waiting_input" && !q.deliveredAtMs) {
+      withDirLock(livePath(id), () => {
+        const current = readLiveState(id);
+        if (current?.turnId !== live.turnId || current.status !== "waiting_input" || !current.questionInfo) return;
+        q.deliveredAtMs = current.questionInfo.deliveredAtMs || Date.now();
+        if (!current.questionInfo.deliveredAtMs) writeLiveState(id, {
+          ...current, questionInfo: { ...current.questionInfo, deliveredAtMs: q.deliveredAtMs },
+        }, { locked: true });
+      });
+    }
   }
 
   const errMsg = task?.error || live?.error || meta?.error;
+  const stopCause = live?.stopCause || meta?.stopCause || task?.stopCause;
+  if (stopCause) lines.push(`cause: ${stopCause.cause} · ${stopCause.summary}${stopCause.resetsAt ? ` · resetsAt: ${stopCause.resetsAt}` : ""}`);
   if (state === "failed" && errMsg) {
     lines.push(`错误：${clip(String(errMsg), 800)}`);
   }
 
-  const reply = (live?.finalMessage || lastTurn?.finalMessage || meta?.lastFinalMessage || "").trim();
+  const reply = (live?.finalMessage || lastTurn?.finalMessage || (!expectedTurnId && !["queued", "waiting", "blocked_waiting_input"].includes(state) ? meta?.lastFinalMessage : "") || "").trim();
   if (reply) {
     lines.push(`回复：\n${clip(reply, 1800, id)}`);
   }
 
-  if (task?.worktree && existsSync(task.worktree)) {
+  const worktreeInfo = task?.worktree ? task : meta?.isolation;
+  if (worktreeInfo?.worktree && existsSync(worktreeInfo.worktree)) {
     let stat = "";
+    let files = "";
     try {
-      execFileSync("git", ["-C", task.worktree, "add", "-A", "-N"], { stdio: "ignore" });
-      stat = execFileSync("git", ["-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], { encoding: "utf8" }).trim();
+      stat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "diff", "--shortstat", worktreeInfo.base || "HEAD"], { encoding: "utf8" }).trim();
+      files = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "status", "--short", "--untracked-files=all"], { encoding: "utf8" }).trim();
     } catch {}
     lines.push(
-      `worktree：${task.worktree}（分支 ${task.branch}，基于 ${task.base?.slice(0, 8) || "HEAD"}）${stat ? ` — ${stat}` : " — 无改动"}`
+      `worktree：${worktreeInfo.worktree}（分支 ${worktreeInfo.branch}，基于 ${worktreeInfo.base?.slice(0, 8) || "HEAD"}）${stat ? ` — ${stat}` : files ? ` — ${files.split("\n").length} 项工作区变更` : " — 无改动"}`
     );
   }
 
@@ -198,7 +242,7 @@ export async function waitForTargets({
   pollMsFast = FAST_POLL_MS,
   pollMsSlow = SLOW_POLL_MS,
 } = {}) {
-  const cleanIds = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && /^[0-9a-f-]{8,}$/i.test(id));
+  const cleanIds = (Array.isArray(ids) ? ids : []).filter((id) => parseTargetToken(id));
   const effectiveTimeoutSec = normalizeTimeoutSec(timeoutSec);
   const timeoutMs = effectiveTimeoutSec * 1000;
   const started = Date.now();
@@ -232,26 +276,26 @@ export async function waitForTargets({
             });
             continue;
           }
-          const info = inspectSession(task.sessionId, task.startedAtMs || batch.createdAtMs, started);
+          const info = await inspectSession(`${task.sessionId}${task.turnId ? `:${task.turnId}` : ""}`, task.startedAtMs || batch.createdAtMs, started);
           entries.push({ ...info, label: task.label, task });
         }
       }
     } else {
       for (const id of cleanIds) {
-        entries.push(inspectSession(id, sinceMs, started));
+        entries.push(await inspectSession(id, sinceMs, started));
       }
     }
 
-    const pending = entries.filter((e) => e.state === "running" || e.state === "waiting");
+    const pending = entries.filter((e) => ["running", "waiting", "queued"].includes(e.state));
     const elapsed = Date.now() - started;
     const timedOut = elapsed >= timeoutMs;
-    const earlyHighRisk = Boolean(batchId && pending.length > 0 && hasHighRiskWaiting(entries));
+    const earlyHighRisk = Boolean((batchId || entries.length > 1) && pending.length > 0 && (hasHighRiskWaiting(entries) || entries.some((e) => e.state === "blocked_waiting_input")));
 
     if ((entries.length && !pending.length) || earlyHighRisk || timedOut) {
       const count = (st) => entries.filter((e) => e.state === st).length;
       const parts = [];
       if (earlyHighRisk) {
-        parts.push("⚠ 批次中有子任务触发高风险待确认，已提前唤醒主会话处理：\n");
+        parts.push("⚠ 子任务触发高风险待确认或工作区阻塞者待确认，已提前唤醒主会话处理：\n");
       } else if (timedOut && pending.length > 0) {
         parts.push(`等待分段窗口到达（${dur(timeoutMs)}），仍有 ${pending.length} 个子会话在后台运行，请重新执行等待继续 0-token 挂起：\n`);
       }
@@ -264,7 +308,8 @@ export async function waitForTargets({
         timedOut,
         earlyHighRisk,
         pendingCount: pending.length,
-        entries,
+        entries: entries.map((entry) => ({ ...entry, stopCause: entry.live?.stopCause || entry.meta?.stopCause || entry.task?.stopCause || null,
+          cause: (entry.live?.stopCause || entry.meta?.stopCause || entry.task?.stopCause)?.cause || null })),
         text: parts.join("\n"),
       };
     }
@@ -287,7 +332,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (a.startsWith("-")) return false;
     const prev = args[i - 1];
     if (prev === "--since" || prev === "--timeout" || prev === "--batch") return false;
-    return /^[0-9a-f-]{8,}$/i.test(a);
+    return Boolean(parseTargetToken(a));
   });
 
   if (!ids.length && !batchId) {

@@ -1,13 +1,17 @@
 /** Native CLI discovery and narrowly scoped integration changes. No npm dependencies. */
 import { execFile } from "node:child_process";
-import { constants, accessSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  constants, accessSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { APP_ROOT, DATA_ROOT } from "./store.mjs";
+import { APP_ROOT, DATA_ROOT } from "./store-base.mjs";
+import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/index.mjs";
+import { readSettings } from "./store.mjs";
 
 const runFile = promisify(execFile);
-const TARGETS = new Set(["codex", "claude", "antigravity"]);
+const targets = () => PROVIDER_IDS.filter((id) => getDescriptor(id).integration);
 const TTL_MS = 60_000;
 const semver = (value) => String(value).replace(/^v/, "").split(".").map((v) => parseInt(v, 10) || 0);
 const descending = (a, b) => { const x = semver(a), y = semver(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; };
@@ -45,13 +49,7 @@ export function updatePluginDirs(value, pluginDir, enabled) {
 export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataRoot = DATA_ROOT, bridgeRoot, nodePath = process.execPath, environment = process.env, commandRunner = runFile } = {}) {
   const codeRoot = bridgeRoot || appRoot;
   const stateRoot = bridgeRoot || dataRoot;
-  const files = {
-    antigravity: join(home, ".gemini", "config", "mcp_config.json"),
-    claude: join(home, ".claude.json"),
-    settings: join(home, ".claude", "settings.json"),
-    skill: join(home, ".claude", "skills", "agent", "SKILL.md"),
-    codex: join(home, ".codex", "config.toml"),
-  };
+  const files = Object.assign({}, ...targets().map((id) => getDescriptor(id).integration.files(home)));
   const pluginDir = join(codeRoot, "mods", "clef-watch");
   const serverPath = join(codeRoot, "mcp", "server.mjs");
   let cache = null, refresh = null;
@@ -68,9 +66,11 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
   function discover() {
     const dirs = searchDirs();
     const clis = {};
-    for (const [target, name] of [["codex", "codex"], ["claude", "claude"], ["antigravity", "agy"]]) {
-      let path = null;
+    for (const target of PROVIDER_IDS) {
+      const { binName: name, binEnv } = getDescriptor(target);
+      let path = environment[binEnv] || null;
       for (const dir of dirs) {
+        if (path) break;
         const candidate = join(dir, name);
         try { accessSync(candidate, constants.X_OK); if (statSync(candidate).isFile()) { path = candidate; break; } } catch {}
       }
@@ -84,10 +84,10 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     cache = { at: Date.now(), clis: discover() };
     const current = cache;
     // Version subprocesses never block the HTTP status path. They share one 60s cache.
-    refresh = Promise.all(Object.values(current.clis).map(async (cli) => {
+    refresh = Promise.all(visibleProviderIds(readSettings()).map((id) => current.clis[id]).map(async (cli) => {
       if (!cli.path) return;
       try {
-        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024, env: cliEnvironment() });
+        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024, env: { ...cliEnvironment(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
         const raw = String(result.stdout || "").trim();
         cli.version = raw.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || raw.slice(0, 100) || null;
       } catch { cli.error = "无法读取版本"; }
@@ -95,22 +95,14 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     })).then(() => { refresh = null; });
   }
 
-  function state() {
+  function state(all = false) {
     startProbe();
     const errors = {};
     const read = (key) => { try { return readObject(files[key]); } catch (e) { errors[key] = e.message; return {}; } };
-    const agy = read("antigravity"), claude = read("claude"), settings = read("settings");
-    let codexText = "";
-    try { codexText = readFileSync(files.codex, "utf8"); } catch (e) { if (e.code !== "ENOENT") errors.codex = e.message; }
-    const codexSection = codexText.match(/^\s*\[mcp_servers\.(?:clef|"clef"|'clef')\]\s*(?:#.*)?\r?\n?([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m);
-    const pluginDirs = typeof settings.env?.CLAUDE_CODE_PLUGIN_DIRS === "string" ? settings.env.CLAUDE_CODE_PLUGIN_DIRS.split(":") : [];
-    const claudeMcp = Boolean(claude.mcpServers?.clef);
-    const clefWatch = pluginDirs.includes(pluginDir);
-    const targets = {
-      antigravity: { label: "Antigravity", cli: { ...cache.clis.antigravity }, mcp: Boolean(agy.mcpServers?.clef), enabled: Boolean(agy.mcpServers?.clef) && !agy.mcpServers.clef.disabled },
-      claude: { label: "Claude Code", cli: { ...cache.clis.claude }, mcp: claudeMcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: claudeMcp && clefWatch, partial: claudeMcp !== clefWatch },
-      codex: { label: "Codex", cli: { ...cache.clis.codex }, mcp: Boolean(codexSection), enabled: Boolean(codexSection) && !/^\s*enabled\s*=\s*false\b/m.test(codexSection?.[1] || "") },
-    };
+    const targets = Object.fromEntries((all ? PROVIDER_IDS : visibleProviderIds(readSettings())).filter((id) => getDescriptor(id).integration).map((id) => [id, {
+      label: getDescriptor(id).label, cli: { ...cache.clis[id] },
+      ...getDescriptor(id).integration.state({ ...context(), read, errors }),
+    }]));
     return { ok: true, targets, errors, checkedAtMs: Date.now(), versionCacheMs: TTL_MS };
   }
 
@@ -130,62 +122,18 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     try { return await fn(); } finally { rmdirSync(lockDir); }
   }
 
+  const context = () => ({ files, pluginDir, nodePath, serverPath, readObject, atomicJson, commandRunner, cliEnvironment, updatePluginDirs });
+
   async function change(target, enabled) {
     return lock(async () => {
-      const before = state();
-      const cli = before.targets[target].cli;
-      if (target !== "antigravity" && !cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
-      if (target === "antigravity") {
-        const config = readObject(files.antigravity);
-        if (config.mcpServers !== undefined && (!config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers))) throw new Error("mcpServers 配置无效");
-        config.mcpServers ||= {};
-        if (enabled) config.mcpServers.clef = { command: nodePath, args: [serverPath], env: { AGENT_BRIDGE_CALLER: "antigravity" } };
-        else delete config.mcpServers.clef;
-        atomicJson(files.antigravity, config);
-      } else {
-        // Validate local settings before changing MCP, to avoid foreseeable partial changes.
-        if (target === "claude") {
-          const settings = readObject(files.settings);
-          if (settings.env !== undefined && (!settings.env || typeof settings.env !== "object" || Array.isArray(settings.env))) throw new Error("Claude env 配置无效");
-          if (settings.env?.CLAUDE_CODE_PLUGIN_DIRS !== undefined && typeof settings.env.CLAUDE_CODE_PLUGIN_DIRS !== "string") throw new Error("Claude 插件目录配置必须是字符串");
-        }
-        const alreadyMcp = before.targets[target].mcp;
-        if (enabled || alreadyMcp) {
-          const args = target === "claude"
-            ? enabled ? ["mcp", "add", "-s", "user", "clef", "-e", "AGENT_BRIDGE_CALLER=claude", "--", nodePath, serverPath] : ["mcp", "remove", "-s", "user", "clef"]
-            : enabled ? ["mcp", "add", "clef", "--env", "AGENT_BRIDGE_CALLER=codex", "--", nodePath, serverPath] : ["mcp", "remove", "clef"];
-          // Existing healthy Claude MCP needs no re-add (official CLI rejects duplicate names).
-          if (!(target === "claude" && enabled && alreadyMcp)) {
-            await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
-          }
-        }
-        if (target === "claude") {
-          const settings = readObject(files.settings);
-          if (settings.env !== undefined && (!settings.env || typeof settings.env !== "object" || Array.isArray(settings.env))) throw new Error("Claude env 配置无效");
-          settings.env ||= {};
-          const next = updatePluginDirs(settings.env.CLAUDE_CODE_PLUGIN_DIRS, pluginDir, enabled);
-          if (next) settings.env.CLAUDE_CODE_PLUGIN_DIRS = next;
-          else delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
-          atomicJson(files.settings, settings);
-        } else if (existsSync(files.codex)) {
-          if (enabled) {
-            try {
-              const raw = readFileSync(files.codex, "utf8");
-              if (/^\[mcp_servers\.clef\]\s*$/m.test(raw) && !/^\[mcp_servers\.clef\][\s\S]*?^tool_timeout_sec\s*=/m.test(raw)) {
-                const updated = raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n");
-                writeFileSync(files.codex, updated, "utf8");
-              }
-            } catch {}
-          }
-          chmodSync(files.codex, 0o600);
-        }
-      }
+      const before = state(true);
+      await getDescriptor(target).integration.change({ ...context(), enabled, before, cli: before.targets[target].cli });
       return { ok: true, target, enabled, ...state() };
     });
   }
 
   function toggle(target, enabled) {
-    if (!TARGETS.has(target) || typeof enabled !== "boolean") return Promise.reject(new Error("无效的 target 或 enabled"));
+    if (!targets().includes(target) || typeof enabled !== "boolean") return Promise.reject(new Error("无效的 target 或 enabled"));
     const work = queue.catch(() => {}).then(() => change(target, enabled));
     queue = work;
     return work;

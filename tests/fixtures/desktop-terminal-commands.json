@@ -1,0 +1,107 @@
+{
+  "note": "Frozen from the pre-acceptance-fix Swift command construction. $CWD and $CODEX_HOME are shell-quoted path placeholders.",
+  "login": [
+    {
+      "provider": "codex",
+      "command": "codex login"
+    },
+    {
+      "provider": "antigravity",
+      "command": "agy"
+    },
+    {
+      "provider": "claude",
+      "proxyGuard": null,
+      "command": "env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN claude --settings '{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\"}}' auth login"
+    },
+    {
+      "provider": "claude",
+      "proxyGuard": {
+        "enabled": false,
+        "proxyUrl": "http://127.0.0.1:7897"
+      },
+      "command": "env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN claude --settings '{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\"}}' auth login"
+    },
+    {
+      "provider": "claude",
+      "proxyGuard": {
+        "enabled": true,
+        "proxyUrl": "http://127.0.0.1:7897"
+      },
+      "command": "env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN HTTP_PROXY='http://127.0.0.1:7897' HTTPS_PROXY='http://127.0.0.1:7897' http_proxy='http://127.0.0.1:7897' https_proxy='http://127.0.0.1:7897' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' claude --settings '{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\"}}' auth login"
+    },
+    {
+      "provider": "claude",
+      "proxyGuard": {
+        "enabled": true,
+        "proxyUrl": "https://Proxy.Example:443/"
+      },
+      "command": "env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN HTTP_PROXY='https://Proxy.Example:443' HTTPS_PROXY='https://Proxy.Example:443' http_proxy='https://Proxy.Example:443' https_proxy='https://Proxy.Example:443' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' claude --settings '{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\"}}' auth login"
+    }
+  ],
+  "takeover": [
+    {
+      "provider": "codex",
+      "source": "bridge",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && CODEX_HOME='$CODEX_HOME' codex resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "codex",
+      "source": "native",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && codex resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "codex",
+      "source": "bridge",
+      "legacy": true,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && codex resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "claude",
+      "source": "bridge",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && claude --resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "claude",
+      "source": "native",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && claude --resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "claude",
+      "source": "bridge",
+      "legacy": true,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && claude --resume 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "antigravity",
+      "source": "bridge",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && agy --conversation 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "antigravity",
+      "source": "native",
+      "legacy": false,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && agy --conversation 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    },
+    {
+      "provider": "antigravity",
+      "source": "bridge",
+      "legacy": true,
+      "nativeSessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "command": "cd '$CWD' && agy --conversation 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'"
+    }
+  ]
+}

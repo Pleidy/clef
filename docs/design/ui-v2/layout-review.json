@@ -1,0 +1,310 @@
+{
+  "revision": "v3-flow",
+  "checks": [
+    {
+      "file": "01-hub-attention.html",
+      "viewport": [
+        1440,
+        1100
+      ],
+      "dpr": 2,
+      "mainWidth": 1180,
+      "scrollWidth": 1440,
+      "flowReady": "true",
+      "flows": [
+        {
+          "kind": "current",
+          "direction": "horizontal",
+          "height": 357.59375,
+          "connectors": 11
+        }
+      ],
+      "attentionCount": 3,
+      "highRiskCount": 2,
+      "attentionIncludesMasterConfirmation": false,
+      "summary": "待你确认 3完成 45.0M tokens缓存 96%",
+      "groupTaskCount": 3,
+      "gridColumns": "none",
+      "historyZoom": null,
+      "singleSessionHasGroup": null,
+      "cardWidths": [
+        242.6640625,
+        242.6640625,
+        276,
+        276,
+        276,
+        242.671875
+      ],
+      "backgrounds": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)"
+      ],
+      "leftBorders": [
+        {
+          "width": "3px",
+          "color": "rgb(22, 135, 70)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        }
+      ],
+      "nestedRows": 0,
+      "outside": [],
+      "textOverflow": [],
+      "questionNavigation": {
+        "hash": "#attention-b2",
+        "target": true
+      }
+    },
+    {
+      "file": "02-hub-running.html",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "dpr": 2,
+      "mainWidth": 1180,
+      "scrollWidth": 1440,
+      "flowReady": "true",
+      "flows": [
+        {
+          "kind": "current",
+          "direction": "horizontal",
+          "height": 545.59375,
+          "connectors": 13
+        }
+      ],
+      "attentionCount": 0,
+      "highRiskCount": 0,
+      "attentionIncludesMasterConfirmation": false,
+      "summary": "运行 3排队 1派发 5/162.1M tokens缓存 96%",
+      "groupTaskCount": 4,
+      "gridColumns": "none",
+      "historyZoom": null,
+      "singleSessionHasGroup": null,
+      "cardWidths": [
+        242.6640625,
+        242.6640625,
+        276,
+        276,
+        276,
+        276,
+        242.671875
+      ],
+      "backgrounds": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)"
+      ],
+      "leftBorders": [
+        {
+          "width": "3px",
+          "color": "rgb(22, 135, 70)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        }
+      ],
+      "nestedRows": 2,
+      "outside": [],
+      "textOverflow": [],
+      "interactions": {
+        "rows": 2,
+        "initialHeight": 546,
+        "collapsed": {
+          "hidden": true,
+          "expanded": "false",
+          "height": 492
+        },
+        "restoredHeight": 546,
+        "expanded": "true",
+        "dependencyHash": "#current-b1",
+        "dependencyHighlighted": true,
+        "outline": "solid"
+      }
+    },
+    {
+      "file": "03b-hub-history-expanded.html",
+      "viewport": [
+        1440,
+        900
+      ],
+      "dpr": 2,
+      "mainWidth": 1180,
+      "scrollWidth": 1440,
+      "flowReady": "true",
+      "flows": [
+        {
+          "kind": "single",
+          "direction": "horizontal",
+          "height": 92,
+          "connectors": 1
+        },
+        {
+          "kind": "history",
+          "direction": "horizontal",
+          "height": 213.6875,
+          "connectors": 8
+        }
+      ],
+      "attentionCount": 0,
+      "highRiskCount": 0,
+      "attentionIncludesMasterConfirmation": false,
+      "summary": "运行 1派发 2/162.1M tokens缓存 96%",
+      "gridColumns": "none",
+      "historyZoom": "0.85",
+      "singleSessionHasGroup": false,
+      "cardWidths": [],
+      "backgrounds": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)"
+      ],
+      "leftBorders": [],
+      "nestedRows": 0,
+      "outside": [],
+      "textOverflow": []
+    },
+    {
+      "file": "03c-hub-narrow.html",
+      "viewport": [
+        1180,
+        1100
+      ],
+      "dpr": 2,
+      "mainWidth": 920,
+      "scrollWidth": 1180,
+      "flowReady": "true",
+      "flows": [
+        {
+          "kind": "current",
+          "direction": "vertical",
+          "height": 675.1484375,
+          "connectors": 3
+        }
+      ],
+      "attentionCount": 0,
+      "highRiskCount": 0,
+      "attentionIncludesMasterConfirmation": false,
+      "summary": "运行 3排队 1派发 5/162.1M tokens缓存 96%",
+      "groupTaskCount": 4,
+      "gridColumns": "407px 407px",
+      "historyZoom": null,
+      "singleSessionHasGroup": null,
+      "cardWidths": [
+        520,
+        520,
+        407,
+        407,
+        407,
+        407,
+        520
+      ],
+      "backgrounds": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)"
+      ],
+      "leftBorders": [
+        {
+          "width": "3px",
+          "color": "rgb(22, 135, 70)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(217, 119, 6)"
+        },
+        {
+          "width": "3px",
+          "color": "rgb(40, 99, 237)"
+        }
+      ],
+      "nestedRows": 2,
+      "outside": [],
+      "textOverflow": []
+    }
+  ],
+  "approvedFilesUnchanged": [
+    {
+      "file": "docs/design/ui-v2/03-split-empty.png",
+      "sha256": "10109021a3585cb62c09e8bbbe6626bf1662d0c3bcc9beabac73671ee3002dab"
+    },
+    {
+      "file": "docs/design/ui-v2/04-sidebar-compact.png",
+      "sha256": "ce6d23e3325223bf0ac37834ee315366c60ba8536680260635694096afc2291e"
+    },
+    {
+      "file": "docs/design/ui-v2/05-settings-general.png",
+      "sha256": "a755d4ef788a068ea3c91b485e3eb12bf412aafe5fa27144552121d16979a527"
+    },
+    {
+      "file": "docs/design/ui-v2/mockups/03-split-empty.html",
+      "sha256": "5750c095ff2b58f3d6bf436776a7fc409e2d663f4b3952aed642fbd481d665fc"
+    },
+    {
+      "file": "docs/design/ui-v2/mockups/04-sidebar-compact.html",
+      "sha256": "551a5378f756dd1001dfbe19b1121b9349e1dc9a73078f671497633609d73ba5"
+    },
+    {
+      "file": "docs/design/ui-v2/mockups/05-settings-general.html",
+      "sha256": "47bb32af06fe408f635e614b4d6458f8404cab1191fd7c254759c695a17d93fa"
+    }
+  ],
+  "renderer": "Chrome Headless Shell 158.0.8127.107, device scale factor 2"
+}

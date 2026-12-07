@@ -9,13 +9,13 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { BRIDGE_ROOT } from "./store.mjs";
+import { BRIDGE_ROOT } from "./store-base.mjs";
 
-const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
-const LOCK_DIRS = [
-  join(BRIDGE_ROOT, "codex-home", "thread-writer-locks"),
-  join(USER_CODEX_HOME, "thread-writer-locks"),
-];
+export function codexHomes({ home = homedir(), bridgeRoot = BRIDGE_ROOT } = {}) {
+  return [...new Set([process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(bridgeRoot, "codex-home"),
+    process.env.CODEX_HOME || join(home, ".codex"), join(home, ".codex"), join(home, ".clef", "codex-home")])];
+}
+const LOCK_DIRS = codexHomes().map((dir) => join(dir, "thread-writer-locks"));
 
 export function inspectCodexLock(threadId) {
   if (!threadId) return { locked: false };

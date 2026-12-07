@@ -4,51 +4,97 @@
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Unified zero-dependency MCP bridge, real-time streaming monitor, and native macOS desktop app for **Codex**, **Claude Code**, and **Antigravity** (`agy`).
+A local MCP bridge, live collaboration monitor, and native macOS app for **Codex, Claude Code, Antigravity (`agy`), OpenCode, pi, and dsh**. Clef's bridge and monitor have no external npm dependencies; install your chosen CLIs separately.
 
----
+## Execution Drivers × Model Sources
 
-## Key Features
+Choose these two independently:
 
-- **Unified Multi-CLI Orchestration**: Bridge **Codex**, **Claude Code**, and **Antigravity** through one local MCP server (`mcp/server.mjs`) with single-master / detached-worker execution, read-only design review (`agent_review`), isolated parallel `git worktree` batches (`agent_batch`), and two-tier confirmation (`normal` / `high` risk).
-- **Real-Time Dual-Layer Streaming**: Live token-by-token text preview, thinking-token progress (`Claude --include-partial-messages` + `system:thinking_tokens`, `Antigravity text_delta`), and granular tool labels (`Read` / `Grep` / `Glob` / `Bash`) via throttled transient `live.stream` state—without bloating persisted `events.jsonl` logs or leaking split secrets.
-- **True 0-Token Waiting (Up to 12h / 24h)**:
-  - Detached workers survive MCP restarts and host disconnects.
-  - Background `core/wait.mjs` (up to 24h cap) and the single-call `agent_wait` MCP tool (configured with 12h `tool_timeout_sec` on Codex) wake the master session automatically when tasks finish or hit a high-risk prompt—consuming **0 LLM tokens** while waiting.
-- **Native macOS App + Multi-Client Side-Pane UI**:
-  - Local monitor server (`http://127.0.0.1:43917`), native Swift 5 macOS menu-bar app (`Clef.app`), and narrow side-pane support (Codex built-in browser, Claude Code `clef-watch`, and Antigravity Sidecar).
-  - Auto-follows newly spawned child sessions at the tip of the active chain, moves confirmation prompts to the bottom dock for one-click execution, and displays clear human-readable permission badges.
-- **Decoupled Model Presets & 4-Tier Permissions**:
-  - Two independent model/effort presets (**Standard / Worker** vs. **Deep Thinking**) that only switch model & reasoning effort without restricting execution permissions.
-  - Independent 4-tier permissions (**Read-only** / **Accept-edits** / **Auto** / **Turbo**) inherited strictly from your Clef settings, plus standalone 3-CLI OAuth status detection and Claude proxy region guard.
-- **Zero External npm Dependencies**: Pure Node.js ESM + native macOS AppKit / WebKit (`Swift 5`).
-- **Built-In Version Check & Self-Updater**:
-  - Accessible from the sidebar footer (`Clef vX.Y.Z · Check for Updates`), **Settings → General & Updates**, the macOS app/menu-bar menus, and the `agent_check_update` MCP tool.
-  - Verifies SHA-256 checksums, `Info.plist`, and code signatures for standalone `.app` atomic swaps; supports safe fast-forward + rebuild in Git source mode.
+- **Execution driver**: the CLI that runs tools, manages context, and resumes the session.
+- **Model source**: that CLI's local account/configuration, or a custom API Key provider saved in Clef.
 
----
+For example, Claude Code can execute a task using DeepSeek's Anthropic-compatible API; OpenCode or pi can execute the same task using DeepSeek's OpenAI Chat-compatible API. A provider's **default driver** selects a compatible CLI. When several drivers match, the new-session form lets you choose; a local CLI source already identifies its driver.
 
-## Requirements
+### Supported Drivers
 
-- **macOS 13+** (pre-built Apple Silicon `arm64` bundle; Intel Macs can build from source)
-- **Node.js 22.5+** (standalone app bundles use your system Node 22.5+ runtime)
-- At least one supported CLI installed: `codex`, `claude`, or `agy`
+All six support new sessions, resume, Master orchestration, and the four Clef permission modes. Streaming below describes what Clef receives from the CLI.
 
----
+| Driver | Fork | Master | Terminal takeover | Streaming | Permissions |
+| --- | --- | --- | --- | --- | --- |
+| Codex | Yes | Yes | TUI | Completed blocks | All four |
+| Claude Code | No | Yes | TUI | Token deltas | All four |
+| Antigravity (`agy`) | No | Yes | Headless CLI | Token deltas | All four |
+| OpenCode | Yes | Yes | TUI | Completed blocks | All four |
+| pi | Yes | Yes | TUI | Token deltas | All four |
+| dsh · Developer Preview | No | Yes | Headless CLI | Completed blocks | All four |
 
-## Installation
+OpenCode, pi, and dsh appear after you enable **Settings → General → Experimental drivers** (`experimentalProviders`, default `false`). Their new-session entries, sidebar filters, settings/integration entries, and MCP provider enums follow this switch. Existing sessions remain available.
 
-### Option 1: Standalone App from GitHub Releases (Recommended)
+dsh requires **Node.js ≥24.9** for its CLI. **Allow dsh to upload session logs** defaults to **off**; Clef explicitly disables its session-log upload and session telemetry until you opt in. It is labeled Developer Preview without an extra confirmation dialog.
 
-1. Download `Clef-vX.Y.Z-macos-arm64.zip` from [GitHub Releases](https://github.com/Pleidy/clef/releases).
-2. Unzip and drag `Clef.app` into `/Applications/` (do not launch directly from `Downloads`, which triggers macOS App Translocation read-only isolation).
-3. Because releases are ad-hoc signed, if macOS Gatekeeper blocks the first launch, click **Open Anyway** in **System Settings → Privacy & Security**, or run once in Terminal:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Clef.app
-   ```
-   Subsequent updates installed via Clef's built-in updater will not trigger quarantine prompts.
+### Custom Providers & DeepSeek
 
-### Option 2: Build from Source
+In Settings, select **+ Add API Key provider → DeepSeek** to create a draft with:
+
+- Protocol `anthropic`, Base URL `https://api.deepseek.com/anthropic`, default driver `claude`.
+- Models `deepseek-v4-pro` / `deepseek-flash`.
+- An empty API Key field: enter your own Key locally and save.
+
+Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and OpenCode or pi as the default driver after enabling experimental drivers. Clef normalizes the OpenAI endpoint path. Model availability depends on your API provider/account.
+
+| Saved protocol | API | Compatible drivers |
+| --- | --- | --- |
+| `anthropic` | Anthropic Messages | Claude Code, OpenCode, pi, dsh |
+| `openai-responses` | OpenAI Responses | Codex, OpenCode, pi, dsh |
+| `openai-chat` | OpenAI Chat Completions | OpenCode, pi, dsh |
+
+A custom provider stores its protocol and `defaultDriver` separately; the selected driver must support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. Missing legacy defaults resolve to Codex for Responses and Claude for Anthropic; Chat uses the first compatible driver. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
+
+## Permissions: Follow Your Configuration
+
+New drivers default to **Auto**, following your configured preference. **Standard / Worker** and **Deep Thinking** are independent model/effort presets; either can plan or build and neither selects execution permissions.
+
+| Mode | Behavior |
+| --- | --- |
+| Read-only | Read tools/commands; no Clef orchestration MCP. |
+| Accept-edits | Editing tools; shell commands follow the existing allow/deny tables. |
+| Auto | Follow the driver configuration; OpenCode/pi apply only the existing destructive-command deny table. |
+| Turbo | Fully open execution: pi loads no guard, OpenCode allows all permissions including external directories/doom loops, dsh uses `danger-full-access`. |
+
+Codex, Claude Code, and Antigravity retain their existing mappings. dsh maps Auto/Accept-edits to `workspace-write` and Read-only to `read-only`, with no interactive approval in headless execution. Clef adds no default system sandbox, directory allowlist, or permission ceiling. A denied operation appears in session details with **Resume with Turbo**, which resumes that session using your explicit permission choice.
+
+Each driver/custom provider also offers editable, optional first-turn Guardrails. `agent_review` inherits permissions and adds an analysis instruction; choose Read-only explicitly when that is the desired execution mode.
+
+## Nested Dispatch & Workspace Coordination
+
+Each Worker dispatched directly by a Master or user is the **root of its own dispatch tree**, at depth 1. Its descendants inherit that root. General settings default to nested dispatch **on**, a budget of **16 descendants per tree**, and maximum depth **3 counted from the Master**. The root itself consumes no budget.
+
+- Descendants may dispatch distinct subtasks. Normalized prompt hashes reject an unchanged task forwarded from any ancestor, with guidance to work directly or split it differently.
+- Workers may send replies/interrupts only to their own descendants. Results flow upward through completion and `agent_wait`; a finished turn cannot keep dispatching through a leftover MCP process.
+- When the budget is exhausted, the tool returns a normal message asking the model to finish the remaining work itself. The relevant Worker node shows **Dispatched n/B**; **Add 8 slots** extends that subtree's budget.
+- Interrupting a Worker cascades through its subtree; the UI confirms the number of affected child sessions.
+
+The Master's own top-level dispatches **do not consume nested budget and are not subject to nested depth, repeated-prompt, or tree concurrency rules**. Existing `agent_batch` parallelism and workspace conflict behavior still apply. Stopping a Master does not introduce a new cascade to all its Workers.
+
+A Worker and its descendants share the tree's workspace write lock, avoiding a parent-waits-for-child deadlock. Different top-level Workers, even under the same Master, follow `workspaceConflictPolicy`: FIFO queue by default, or independent Git worktrees when configured. Non-Git directories queue. Master, Read-only, and analysis turns retain their existing writer-slot behavior. Descendant parallelism uses the existing `maxParallel`; excess tasks queue.
+
+## Hub, Split View & Settings
+
+The **hub** draws each collaboration round as a flow: numbered stages, fan-out/join connectors, parallel groups, driver colors, and running/queued/completed/confirmation states. **Needs your attention** aggregates user questions across rounds; ordinary Master confirmations use a small amber pill. Historical rounds expand into compact flows, narrow layouts stack vertically, and nested tasks appear beneath their Worker tree with budget information. Questions render as readable text and options.
+
+The sidebar uses compact two-line Master cards. Its group count equals the number of visible cards. Driver filter buttons wrap onto multiple lines, and status counts occupy a separate row.
+
+**Split view** has up to four independent live panes. Its label shows exactly the open-pane count; opening zero panes displays an empty state. Use **Split current round** or add/replace panes explicitly. Layout, maximize, and close operations preserve the other panes' content and scroll position.
+
+**Settings → General** contains the default driver, workspace conflict policy, experimental-driver switch, and nested dispatch settings. Driver tabs contain presets, permissions, authentication, and Guardrails; **MCP integrations** installs Clef into the chosen CLI. Existing Claude proxy preferences and Codex/Claude passive quota readings remain available; Antigravity also supports active quota refresh.
+
+## Requirements & Installation
+
+- macOS 13+ for the desktop app; Apple Silicon release bundles, or build from source on Intel.
+- Node.js 22.5+ for Clef; dsh's CLI needs Node.js ≥24.9.
+- At least one supported CLI installed. `CLEF_CODEX_BIN`, `CLEF_CLAUDE_BIN`, `CLEF_AGY_BIN`, `CLEF_OPENCODE_BIN`, `CLEF_PI_BIN`, and `CLEF_DSH_BIN` can select executables; new adapters also search PATH.
+
+Download an available `Clef-vX.Y.Z-macos-arm64.zip` from [GitHub Releases](https://github.com/Pleidy/clef/releases), unzip, and move `Clef.app` to `/Applications/`. For ad-hoc signed releases, use **System Settings → Privacy & Security → Open Anyway** if needed. To build and install from source:
 
 ```bash
 git clone https://github.com/Pleidy/clef.git
@@ -57,51 +103,65 @@ bash desktop/build.sh --install
 open -a /Applications/Clef.app
 ```
 
----
+Run `bash desktop/build.sh` without `--install` to compile only. The build reads `package.json` for the app version. Runtime settings, credentials, indexes, and logs live under `~/.clef/` (or `CLEF_HOME`), separate from the checkout and app bundle; settings containing credentials use mode 0600.
 
-## MCP Tools (`clef`)
+## MCP Tools & Daily Commands
 
-| Tool | Description |
+| Tool | Purpose |
 | --- | --- |
-| `agent_start` | Start or resume a detached background worker session; returns `session_id`, live monitor URL, and 0-token wait command. |
-| `agent_run` | Run a short worker turn synchronously and return the final result. |
-| `agent_reply` | Resume an existing session with a follow-up prompt or confirmation decision. |
-| `agent_review` | Read-only review shortcut (`permissionMode=read-only`, `taskMode=plan`) that physically prevents file edits. |
-| `agent_batch` | Launch parallel worker tasks with isolated `git worktree` branches and automatic concurrency queueing. |
-| `agent_wait` | Single-call 0-token blocking wait for one or more sessions or a batch (supports up to 12h timeout). |
-| `agent_view` | Inspect incremental or full execution steps of a session on demand. |
-| `agent_list_sessions` | List Clef-managed sessions and their live status. |
-| `agent_name_session` | Rename an existing Clef session. |
-| `agent_interrupt` | Terminate a running worker process group (`SIGTERM`). |
-| `agent_check_update` | Check GitHub Releases for a newer Clef version (read-only by default; pass `apply: true` to install & restart). |
+| `agent_start` | Start/resume a detached Worker; return session/turn IDs, monitor link, and wait command. |
+| `agent_run` | Run a Worker turn synchronously and return its result. |
+| `agent_reply` | Resume a session with a follow-up or confirmation decision. |
+| `agent_review` | Deep-model analysis/review with inherited permissions. |
+| `agent_batch` | Run parallel tasks, worktree isolation, and queued slots; can resume `tasks[].session_id`. |
+| `agent_wait` | One blocking, zero-model-token wait for sessions/a batch; default 12h, maximum 24h. |
+| `agent_view` | Inspect execution steps/results on demand. |
+| `agent_list_sessions` | List managed sessions and status. |
+| `agent_name_session` | Rename a session. |
+| `agent_interrupt` | Interrupt a Worker and its subtree using each driver's signal. |
+| `agent_check_update` | Check releases; `apply: true` explicitly requests installation/restart. |
 
----
+Writable Workers receive Clef MCP; Read-only sessions do not. Headless Workers and the new drivers use blocking waits. Interactive Claude Masters keep background-bash waiting. When a client supplies an MCP progress token, `agent_wait` sends progress every 30 seconds. Workers run detached and survive an MCP restart. Antigravity's native long-wait timeout still needs a real CLI validation.
 
-## Daily Usage & Commands
+```bash
+node monitor/launch.mjs --restart
+node cli.mjs <start|reply|batch|interrupt|list|view>
+```
 
-- **Start or safely restart the monitor server** (terminates only the `LISTEN` process):
-  ```bash
-  node monitor/launch.mjs --restart
-  ```
-- **Direct CLI usage**:
-  ```bash
-  node cli.mjs <start|reply|batch|interrupt|list|view>
-  ```
-- **Run full self-tests**:
-  ```bash
-  CLEF_UPDATER_DISABLED=1 node tests/desktop-selftest.mjs
-  CLEF_UPDATER_DISABLED=1 node tests/desktop-ui-selftest.mjs
-  CLEF_UPDATER_DISABLED=1 node tests/v3-selftest.mjs
-  ```
-- **Runtime data directory**: All settings, credentials, session indexes, and logs live in `~/.clef/` (`settings.json` enforced `0600`), isolated from the repo and `.app` bundle so upgrades preserve everything.
+The monitor uses `http://127.0.0.1:43917` by default; restart targets only its listening process. Use `model_tier: "deep" | "standard"` / `--model-tier` for presets. Legacy `plan/build` and `task_mode` remain readable; saved settings use `deep/standard`. `agent_wait` and `wait.mjs` accept `sessionId:turnId` for a specific turn. `run_id`, `run_title`, and `workflow_stage` group collaboration rounds.
 
----
+## Adding a Driver
 
-## Updates & Maintainer Releases
+Add one `.mjs` file under `adapters/` that exports a `descriptor`, `buildCommand`, and `parseStreamLine`. The registry discovers files automatically and drives settings, UI, MCP enums, and supported hooks—no central provider list to edit. The descriptor declares identity, `order` (new drivers follow 30), optional `shortLabel`, color, defaults, protocols, capabilities, success rule, interrupt signal, and auth/model/integration hooks. See [OpenCode](adapters/opencode.mjs), [pi](adapters/pi.mjs), [dsh](adapters/dsh.mjs), and [the registry test](tests/registry-selftest.mjs). A driver without `order` sorts last; optional `experimental: true` follows the General switch.
 
-- **In-app / Menu-bar / MCP Updates**: Click the version bar at the bottom-left of the sidebar, open **Settings → General & Updates**, select **Check for Updates…** in the macOS menu bar, or invoke `agent_check_update` via MCP.
-- **One-Command Release (Maintainers)**:
-  ```bash
-  bash scripts/release.sh 1.0.2
-  ```
-  Automatically bumps `package.json`, runs regression tests, commits & tags `v1.0.2`, and atomically pushes `main` + the tag so GitHub Actions builds and publishes `Clef-v1.0.2-macos-arm64.zip` and `SHA256SUMS.txt`.
+## Tests & Manual Model Validation
+
+```bash
+node tests/run-regressions.mjs
+```
+
+The runner discovers all selftests/smoke scripts and isolates HOME, Clef state, CLI configuration, and XDG directories. Its 13 scripts include 144 frozen legacy snapshots, 256 new-driver argv/config snapshots, protocol migration, nested dispatch, UI, and MCP progress. Regressions use fake CLIs; provider JSONL fixtures marked **synthetic, awaiting real replay** came from installed CLIs talking to a local synthetic API. They do not demonstrate real-model/account compatibility.
+
+Browser smoke defaults to system Chrome. Optionally select a compatible Chrome/headless-shell binary and append a JSON array of arguments; no extra arguments are enabled by default:
+
+```bash
+CLEF_TEST_CHROME_BIN=/path/to/chrome-headless-shell \
+CLEF_TEST_CHROME_ARGS='[]' \
+node tests/run-regressions.mjs
+```
+
+Smoke screenshots and test logs stay in the printed temporary directories. For real-model validation, select the installed CLI and explicitly supply `CLEF_LIVE_API_KEY` through your local credential workflow (do not put a Key in argv, shell history, or the repository):
+
+```bash
+export CLEF_PI_BIN=/path/to/pi
+node tests/fixtures/provider-live.mjs pi anthropic https://api.deepseek.com/anthropic deepseek-flash S1
+node tests/fixtures/provider-live.mjs pi openai-chat https://api.deepseek.com deepseek-flash S3
+```
+
+Arguments are `<driver> <protocol> <baseUrl> <model> [scene]`. Replace `pi` with `opencode` or `dsh` and set the corresponding binEnv. The script creates a new HOME/XDG/state, never reads native account credentials, and redacts the explicit Key from output. S1 also checks resume/fork; S3 checks fully open file/tool execution; S4 / S4-read-only check refusal; S5 checks a deliberately invalid Key; S6 prints a CLI PID for SIGTERM; S8 exercises >60s waits with fake child Workers. Use a source/Key/model that supports Responses for `openai-responses`.
+
+The remaining real-Key, native login/takeover, dsh upload network audit, OpenCode V2, and Antigravity long-wait checks are listed in the [implementation log](docs/impl-log.md#阶段-4p2-实测--p3-opencode--p4-pi--p5-dsh). The dsh upload evidence currently covers effective configuration and local native-route requests, not a real DeepSeek network audit.
+
+## Updates & Releases
+
+Check for updates from the sidebar version, Settings → Version Updates, the macOS menus, or `agent_check_update`. Available releases support checksum/signature verification and app replacement; source installs support the existing Git update path. Release automation lives in [scripts/release.sh](scripts/release.sh) and requires a separate maintainer action; editing the version or building locally does not publish a release.

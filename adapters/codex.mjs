@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
 /**
  * Codex CLI adapter (`codex exec --json` / `resume` / `fork`) + lossless
  * incremental byte-offset reader for Codex's native rollout JSONL files.
  */
 
 import {
+  chmodSync, writeFileSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -18,12 +20,12 @@ import {
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { resolvePermissionMode } from "../core/permissions.mjs";
-import { normalizeProviderBaseUrl } from "../core/store.mjs";
+import { APP_ROOT, normalizeProviderBaseUrl } from "../core/store-base.mjs";
 import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { BRIDGE_ROOT, truncateText } from "../core/store.mjs";
+import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
 import { quoteShell } from "../core/shell.mjs";
-import { normalizeUsage } from "../core/usage.mjs";
+import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
 const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
 export const BRIDGE_CODEX_HOME = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
@@ -70,6 +72,7 @@ export function ensureBridgeCodexHome() {
 }
 
 export function resolveCodexBin() {
+  if (process.env.CLEF_CODEX_BIN) return process.env.CLEF_CODEX_BIN;
   const candidates = [
     join(dirname(process.execPath), "codex"),
     "/usr/local/bin/codex",
@@ -125,13 +128,14 @@ export function buildCommand({
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
 
   // Disable plugins + all user-configured MCPs (except explicitly allowed ones).
-  // Only a writable Platform Master session (`role === "master"`) may enable `clef`.
+  // Writable Workers also get clef; the MCP server enforces their dispatch lineage.
   const allowSet = new Set(Array.isArray(allowMcp) ? allowMcp : []);
   const isMaster = role === "master" && permission !== "read-only";
-  if (isMaster) {
+  const isWorkerMcp = role === "worker" && permission !== "read-only";
+  if (isMaster || isWorkerMcp) {
     allowSet.add("clef");
   } else {
-    allowSet.delete("clef"); // never allow recursive clef in worker
+    allowSet.delete("clef");
     allowSet.delete("agent-bridge");
   }
   const disableFlags = ["--disable", "plugins"];
@@ -142,6 +146,14 @@ export function buildCommand({
   }
   if (isMaster) {
     disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]');
+  }
+
+  if (isWorkerMcp) {
+    disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
+      "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
+      "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
+      "-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]',
+      "-c", "mcp_servers.clef.tool_timeout_sec=43200");
   }
 
   const commonOpts = [
@@ -182,6 +194,7 @@ export function buildCommand({
 
 /** Parse one JSONL line from `codex exec --json` into canonical bridge events. */
 export function parseStreamLine(raw, ctx) {
+  if (raw?.type === "token_count" || raw?.payload?.type === "token_count" || raw?.rate_limits) observeQuota(parseCodexQuota(raw));
   const out = [];
   if (!raw || typeof raw !== "object") return out;
 
@@ -295,6 +308,7 @@ export function parseStreamLine(raw, ctx) {
   }
 
   if (raw.type === "turn.failed" || raw.type === "error") {
+    ctx.isError = true;
     const msg = raw.error?.message || raw.message || JSON.stringify(raw);
     ctx.errorMessage = msg;
     out.push({ type: "error", message: msg });
@@ -303,9 +317,10 @@ export function parseStreamLine(raw, ctx) {
   return out;
 }
 
-export function takeoverCommand(nativeSessionId, cwd, legacy = false) {
+export function takeoverCommand(nativeSessionId, cwd, legacy = false, { desktop = false } = {}) {
   if (!nativeSessionId) return "";
-  const cmd = `${legacy ? "" : `CODEX_HOME=${quoteShell(BRIDGE_CODEX_HOME)} `}codex resume ${quoteShell(nativeSessionId)}`;
+  const home = desktop ? join(BRIDGE_ROOT, "codex-home") : BRIDGE_CODEX_HOME;
+  const cmd = `${legacy ? "" : `CODEX_HOME=${quoteShell(home)} `}codex resume ${quoteShell(nativeSessionId)}`;
   return cwd ? `cd ${quoteShell(cwd)} && ${cmd}` : cmd;
 }
 
@@ -407,6 +422,7 @@ function extractContentImages(content) {
 }
 
 function applyRolloutRecord(entry, rec) {
+  if (rec.payload?.type === "token_count") observeQuota(parseCodexQuota(rec, parseTsMs(rec.timestamp) || Date.now()));
   const recTs = parseTsMs(rec.timestamp);
 
   if (rec.type === "session_meta") {
@@ -696,6 +712,146 @@ export function parseCodexRolloutsIncremental(nativeSessionId, rolloutPaths = []
     totalCommands: entry.totalCommands, totalFilesChanged: entry.totalFilesChanged,
     fileSize: entry.files.reduce((n, f) => n + f.offset, 0),
     rolloutPath: paths[0], rolloutPaths: paths, referencedImages: [...entry.referencedImages],
-    usage: normalizeUsage("codex", entry.usage),
+    usage: normalizeUsage(entry.usage),
   };
 }
+
+export async function preflight({ isResume, targetNativeId, waitLockSec }) {
+  if (isResume && targetNativeId) {
+    const { inspectCodexLock, waitForCodexUnlock, formatLockAdvice } = await import("../core/codex-lock.mjs");
+    const lockInfo = waitLockSec > 0 ? await waitForCodexUnlock(targetNativeId, Number(waitLockSec)) : inspectCodexLock(targetNativeId);
+    if (lockInfo.locked) return { ok: false, locked: true, lockInfo, error: formatLockAdvice(targetNativeId, lockInfo) };
+  }
+  return { ok: true };
+}
+
+export function prepareEnv({ custom, childEnv }) {
+  if (custom) for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL"]) delete childEnv[key];
+}
+
+const validTokenCount = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const tokenCount = (value) => validTokenCount(value) ? value : 0;
+export function normalizeUsage(raw) {
+  if (validTokenCount(raw)) return { total: raw, estimatedOnly: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (!["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"].some((key) => validTokenCount(raw[key]))) return null;
+  const input = tokenCount(raw.input_tokens), output = tokenCount(raw.output_tokens);
+  return { input, cacheRead: tokenCount(raw.cached_input_tokens), cacheWrite: tokenCount(raw.cache_write_input_tokens),
+    output, reasoning: tokenCount(raw.reasoning_output_tokens), total: tokenCount(raw.total_tokens) || input + output };
+}
+
+export async function authProbe({ run, env, ensureCodexHome = ensureBridgeCodexHome }) {
+  const bin = resolveCodexBin();
+  const loginCommand = descriptor.loginCommand();
+  try {
+    const { stdout = "", stderr = "" } = await run(bin, ["login", "status"], {
+      env,
+      timeout: 4000,
+      maxBuffer: 64 * 1024,
+      encoding: "utf8",
+    });
+    const text = `${stdout}\n${stderr}`.trim();
+    const loggedIn = /logged in/i.test(text);
+    if (loggedIn) {
+      try { ensureCodexHome(); } catch {}
+    }
+    const isChatGpt = /chatgpt/i.test(text);
+    const isApiKey = /api[\s_-]*key/i.test(text);
+    return {
+      provider: "codex",
+      installed: true,
+      loggedIn,
+      status: loggedIn ? "ok" : "unauthenticated",
+      method: isChatGpt ? "chatgpt" : isApiKey ? "api_key" : loggedIn ? "unknown" : "none",
+      summary: loggedIn
+        ? isChatGpt ? "已授权（ChatGPT 账号）" : isApiKey ? "已授权（API Key）" : "已授权"
+        : "尚未授权 Codex CLI",
+      detail: loggedIn
+        ? "Codex 凭据有效，已自动同步至 ~/.clef/codex-home/auth.json。"
+        : "无需安装 Codex 桌面版，点击「发起授权」将在终端启动浏览器 OAuth 登录。",
+      loginCommand,
+      loginLabel: loggedIn ? "重新授权" : "发起授权",
+      canAuthorize: true,
+    };
+  } catch (err) {
+    const missing = err?.code === "ENOENT";
+    return {
+      provider: "codex",
+      installed: !missing,
+      loggedIn: false,
+      status: missing ? "missing" : "unauthenticated",
+      method: "none",
+      summary: missing ? "未安装 Codex CLI" : "尚未授权 Codex CLI",
+      detail: missing
+        ? "请先安装 codex CLI 后再刷新检测。"
+        : "无需安装 Codex 桌面版，点击「发起授权」将在终端启动浏览器 OAuth 登录。",
+      loginCommand,
+      loginLabel: "发起授权",
+      canAuthorize: !missing,
+    };
+  }
+}
+
+
+export async function listModels({ home, codexHome, item, validModel }) {
+  for (const dir of [...new Set([codexHome, join(home, ".codex")])]) {
+    try {
+      const data = JSON.parse(await readFile(join(dir, "models_cache.json"), "utf8"));
+      const models = (Array.isArray(data) ? data : data.models || []).filter((m) => m.visibility === "list" && validModel(m.slug))
+        .map((m) => item(m.slug, m.display_name || m.slug,
+          (m.supported_reasoning_levels || []).map((x) => x.effort).filter((x) => typeof x === "string")));
+      if (models.length) return models;
+    } catch {}
+  }
+  throw new Error("未找到可用的 Codex 本机模型目录");
+}
+
+const integration = {
+  files: (home) => ({ codex: join(home, ".codex", "config.toml") }),
+  state({ files, errors }) {
+    let text = "";
+    try { text = readFileSync(files.codex, "utf8"); } catch (e) { if (e.code !== "ENOENT") errors.codex = e.message; }
+    const section = text.match(/^\s*\[mcp_servers\.(?:clef|"clef"|'clef')\]\s*(?:#.*)?\r?\n?([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m);
+    return { mcp: Boolean(section), enabled: Boolean(section) && !/^\s*enabled\s*=\s*false\b/m.test(section?.[1] || "") };
+  },
+  async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment }) {
+    if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
+    if (enabled || before.targets.codex.mcp) {
+      const args = enabled ? ["mcp", "add", "clef", "--env", "AGENT_BRIDGE_CALLER=codex", "--", nodePath, serverPath] : ["mcp", "remove", "clef"];
+      await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
+    }
+    if (existsSync(files.codex)) {
+      if (enabled) {
+        try {
+          const raw = readFileSync(files.codex, "utf8");
+          if (/^\[mcp_servers\.clef\]\s*$/m.test(raw) && !/^\[mcp_servers\.clef\][\s\S]*?^tool_timeout_sec\s*=/m.test(raw)) {
+            writeFileSync(files.codex, raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n"), "utf8");
+          }
+        } catch {}
+      }
+      chmodSync(files.codex, 0o600);
+    }
+  },
+};
+
+export const descriptor = {
+  id: "codex", order: 10, aliases: [], label: "Codex", color: "#10a37f", binEnv: "CLEF_CODEX_BIN", binName: "codex",
+  catalog: { models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
+    efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },
+  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
+  customProtocols: ["openai-responses"],
+  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
+    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
+  preflight, prepareEnv,
+  normalizeUsage,
+  mergeUsage: (previous, raw) => ({ usage: normalizeUsage(raw) || previous?.usage || null }),
+  quota: ({ homes, recentFiles, scanFile }) => {
+    for (const home of new Set(homes)) for (const dir of ["sessions", "archived_sessions"]) {
+      for (const file of recentFiles(join(home, dir), /^rollout-.*\.jsonl$/, true)) scanFile(file, parseCodexQuota);
+    }
+  },
+  integration, listModels,
+  authProbe, loginCommand: () => "codex login", takeoverCommand,
+  successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking",
+};

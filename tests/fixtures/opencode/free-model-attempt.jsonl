@@ -1,0 +1,2 @@
+{"fixture": {"synthetic": false, "success": false, "provider": "opencode", "version": "1.2.9", "scene": "S1 free model attempt", "model": "opencode/gpt-5-nano", "note": "No credentials; models listed it but run returned Model not found. Not counted as successful S1."}}
+{"type":"error","timestamp":1796644138083,"sessionID":"ses_dafaa13fbffedMHaYv7R0RsV3q","error":{"name":"UnknownError","data":{"message":"Model not found: opencode/gpt-5-nano."}}}

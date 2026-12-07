@@ -10,12 +10,13 @@
  *  - Working directory set via spawn cwd + `--add-dir <cwd>`
  */
 
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { truncateText } from "../core/store.mjs";
+import { truncateText } from "../core/store-base.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
+import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
 import { quoteShell } from "../core/shell.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
@@ -74,6 +75,7 @@ const AGY_WRITABLE_ALLOW = [
 ];
 
 export function resolveAgyBin() {
+  if (process.env.CLEF_AGY_BIN) return process.env.CLEF_AGY_BIN;
   const candidates = [
     join(homedir(), ".local", "bin", "agy"),
     "/usr/local/bin/agy",
@@ -94,16 +96,34 @@ function compareSemver(a, b) {
   return 0;
 }
 
+const agyCapabilities = new Map();
+export function detectAgyCapabilities(bin, version, run = (command, args, options) => {
+  const result = spawnSync(command, args, options);
+  return `${result.stdout || ""}\n${result.stderr || ""}`;
+}) {
+  const key = `${bin}:${version}`;
+  if (agyCapabilities.has(key)) return agyCapabilities.get(key);
+  let help = "";
+  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
+  const capabilities = {
+    disableSlashCommands: /--disable-slash-commands\b/.test(help),
+    inputFormatStreamJson: /--input-format\b[^\n]*stream-json/.test(help),
+    stdinValidated: Boolean(version && compareSemver(version, "1.5.25") >= 0),
+  };
+  agyCapabilities.set(key, capabilities);
+  return capabilities;
+}
+
 export function checkAgyVersion() {
   const bin = resolveAgyBin();
   try {
-    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 5000 }).trim();
+    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 5000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
     const m = out.match(/(\d+\.\d+\.\d+)/);
     const version = m ? m[1] : out;
     if (m && compareSemver(version, AGY_MIN_VERSION) < 0) {
       return { ok: false, version, error: `agy version ${version} < required ${AGY_MIN_VERSION}` };
     }
-    return { ok: true, version };
+    return { ok: true, version, capabilities: detectAgyCapabilities(bin, version) };
   } catch (e) {
     return { ok: false, version: null, error: `agy not runnable: ${e.message}` };
   }
@@ -212,11 +232,16 @@ export function buildCommand({
   model = "",
   effort = "",
   role = "worker",
+  capabilities,
 }) {
   void role; // MCP gating for agy is enforced via AGENT_BRIDGE_ROLE in worker-exec.mjs
   const bin = resolveAgyBin();
   const workDir = cwd || process.cwd();
-  const args = ["-p", prompt, "--output-format", "stream-json", "--add-dir", workDir];
+  const supported = capabilities || checkAgyVersion().capabilities || {};
+  // stdin mode is enabled only for versions validated by the real CLI smoke test.
+  const useStdin = supported.inputFormatStreamJson && supported.stdinValidated === true;
+  const args = [...(useStdin ? ["--print=", "--input-format", "stream-json"] : ["-p", prompt]), "--output-format", "stream-json", "--add-dir", workDir];
+  if (supported.disableSlashCommands) args.push("--disable-slash-commands");
 
   if (mode === "resume" && nativeSessionId) {
     args.push("--conversation", nativeSessionId);
@@ -251,10 +276,11 @@ export function buildCommand({
     bin,
     args,
     cwd: workDir,
-    stdinText: null, // MUST close stdin immediately for agy
+    stdinText: useStdin ? JSON.stringify({ event: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\n" : null,
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
     model: resolved.model || null,
     effort: resolved.effort || (effort ? String(effort).trim().toLowerCase() : null),
-    sandbox: permission === "read-only" ? "plan" : permission === "turbo" ? "bypassPermissions" : "accept-edits+sandbox",
+    sandbox: permission === "read-only" ? "read-only" : permission === "turbo" ? "bypassPermissions" : "accept-edits+sandbox",
   };
 }
 
@@ -362,6 +388,13 @@ export function parseStreamLine(raw, ctx) {
     ctx.usage = r.usage || null;
     if (resp) ctx.finalMessage = resp;
 
+    if (r.finished_reason === "interrupted") {
+      ctx.interrupted = true;
+      ctx.isError = false;
+      ctx.errorMessage = "";
+      return out;
+    }
+
     // Stage 0 verified: agy exits 0 even when headless permission denial leaves empty response.
     if (!okStatus) {
       ctx.isError = true;
@@ -380,3 +413,187 @@ export function takeoverCommand(nativeSessionId, cwd) {
   const cmd = `agy --conversation ${quoteShell(nativeSessionId)}`;
   return cwd ? `cd ${quoteShell(cwd)} && ${cmd}` : cmd;
 }
+
+const AGY_USAGE_TIMEOUT_MS = 18_000;
+const AGY_UNAUTH_RE = /not\s+logged\s+in|unauthenticated|login\s+required|please\s+sign\s+in|no\s+credentials|unauthorized|auth(?:entication)?\s+(?:failed|expired|required)/i;
+export function parseAgyUsageText(text, observedAtMs = Date.now()) {
+  const records = parseAgyQuota(text, observedAtMs);
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  let weekly = null;
+  let fiveHour = null;
+  for (const line of lines) {
+    const pct = line.match(/(\d+(?:\.\d+)?)%/);
+    if (!pct) continue;
+    if (/weekly/i.test(line) && weekly === null) weekly = pct[1];
+    else if (/five\s*hour/i.test(line) && fiveHour === null) fiveHour = pct[1];
+  }
+  return { weekly, fiveHour, records, hasQuota: records.length > 0 || weekly !== null || fiveHour !== null };
+}
+
+function readAgyLocalOnboarding(home) {
+  try {
+    const file = join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json");
+    if (!existsSync(file)) return false;
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    return Boolean(data?.onboardingComplete || data?.consumerOnboardingComplete || data?.enterpriseOnboardingComplete);
+  } catch {
+    return false;
+  }
+}
+
+function isTimeoutOrTransientErr(err) {
+  if (!err) return false;
+  if (err.killed || err.signal === "SIGTERM" || err.signal === "SIGKILL") return true;
+  const code = String(err.code || "");
+  if (["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND"].includes(code)) return true;
+  const msg = `${err.message || ""}\n${err.stderr || ""}\n${err.stdout || ""}`;
+  return /timed?\s*out|deadline\s+exceeded|network|connection\s+(?:reset|refused|closed)|temporarily\s+unavailable|unavailable/i.test(msg);
+}
+
+export async function authProbe({ home, run, env, now, stateDir, previousOk = null }) {
+  const bin = resolveAgyBin();
+  const loginCommand = descriptor.loginCommand();
+  const localOnboarded = readAgyLocalOnboarding(home);
+  try {
+    const { stdout = "" } = await run(bin, ["usage"], {
+      env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      timeout: AGY_USAGE_TIMEOUT_MS,
+      maxBuffer: 128 * 1024,
+      encoding: "utf8",
+    });
+    const parsed = parseAgyUsageText(stdout, now());
+    observeQuota(parsed.records, stateDir);
+    const loggedIn = parsed.hasQuota || /limit|remaining/i.test(stdout);
+    const quotaSummary = parsed.records.length ? parsed.records.map((r) => `${r.family} ${r.window} 已用 ${r.usedPct}%`).join(" · ") : [
+      parsed.weekly !== null ? `周余量 ${parsed.weekly}%` : "",
+      parsed.fiveHour !== null ? `5h 余量 ${parsed.fiveHour}%` : "",
+    ].filter(Boolean).join(" · ");
+    return {
+      provider: "antigravity",
+      installed: true,
+      loggedIn,
+      status: loggedIn ? "ok" : "unauthenticated",
+      method: loggedIn ? "google_oauth" : "none",
+      quotaSummary,
+      summary: loggedIn
+        ? parsed.records.length
+          ? "已授权（Google 账号）"
+          : `已授权${quotaSummary ? `（${quotaSummary}）` : ""}`
+        : "尚未授权 Antigravity CLI",
+      detail: loggedIn
+        ? "Antigravity CLI 账号授权有效，可直接作为主会话或子执行器调度。"
+        : "无需安装 Antigravity 桌面版，点击「发起授权」将在终端启动 agy 并按提示完成浏览器 Google 登录。",
+      loginCommand,
+      loginLabel: loggedIn ? "终端切换账号" : "发起授权",
+      canAuthorize: true,
+    };
+  } catch (err) {
+    const missing = err?.code === "ENOENT";
+    if (missing) {
+      return {
+        provider: "antigravity",
+        installed: false,
+        loggedIn: false,
+        status: "missing",
+        method: "none",
+        quotaSummary: "",
+        summary: "未安装 Antigravity CLI (agy)",
+        detail: "请先安装 agy CLI 后再刷新检测。",
+        loginCommand,
+        loginLabel: "发起授权",
+        canAuthorize: false,
+      };
+    }
+    const combined = `${err?.stdout || ""}\n${err?.stderr || ""}\n${err?.message || ""}`;
+    const explicitUnauth = AGY_UNAUTH_RE.test(combined);
+    if (!explicitUnauth && (isTimeoutOrTransientErr(err) || previousOk || localOnboarded)) {
+      if (previousOk || localOnboarded) {
+        const prevQuota = previousOk?.quotaSummary || "";
+        return {
+          provider: "antigravity",
+          installed: true,
+          loggedIn: true,
+          status: "ok",
+          method: "google_oauth",
+          quotaSummary: prevQuota,
+          transientFailure: true,
+          summary: prevQuota ? `已授权（${prevQuota}）` : "已授权（配额同步较慢）",
+          detail: "本机 Antigravity 授权有效；本次 agy usage 配额查询超时或网络波动，已保留授权状态，稍后可手动刷新余量。",
+          loginCommand,
+          loginLabel: "终端切换账号",
+          canAuthorize: true,
+        };
+      }
+      return {
+        provider: "antigravity",
+        installed: true,
+        loggedIn: false,
+        status: "warn",
+        method: "unknown",
+        quotaSummary: "",
+        transientFailure: true,
+        summary: "Antigravity 授权检测超时",
+        detail: "agy usage 查询超时或网络波动，未确认未登录状态，请稍后点击刷新重试。",
+        loginCommand,
+        loginLabel: "发起授权",
+        canAuthorize: true,
+      };
+    }
+    return {
+      provider: "antigravity",
+      installed: true,
+      loggedIn: false,
+      status: "unauthenticated",
+      method: "none",
+      quotaSummary: "",
+      summary: "尚未授权 Antigravity CLI",
+      detail: "无需安装 Antigravity 桌面版，点击「发起授权」将在终端启动 agy 并按提示完成浏览器 Google 登录。",
+      loginCommand,
+      loginLabel: "发起授权",
+      canAuthorize: true,
+    };
+  }
+}
+
+
+authProbe.okCacheTtlMs = 5 * 60_000;
+
+export async function listModels({ run, item, validModel, maxBytes }) {
+  const { stdout } = await run(resolveAgyBin(), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: maxBytes, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
+  const raw = String(stdout).replace(/\x1b\[[0-9;]*m/g, "").split("\n").flatMap((line) => {
+    const match = line.trim().replace(/^[*•]\s+/, "").match(/^([A-Za-z0-9._:/-]+)(?:\s+(.+))?$/);
+    return match && validModel(match[1]) && !/^(id|model|models|available)$/i.test(match[1]) ? [item(match[1], match[2] || match[1])] : [];
+  });
+  return groupAgyModels(raw);
+}
+
+const integration = {
+  files: (home) => ({ antigravity: join(home, ".gemini", "config", "mcp_config.json") }),
+  state({ read }) {
+    const config = read("antigravity");
+    return { mcp: Boolean(config.mcpServers?.clef), enabled: Boolean(config.mcpServers?.clef) && !config.mcpServers.clef.disabled };
+  },
+  async change({ files, enabled, nodePath, serverPath, readObject, atomicJson }) {
+    const config = readObject(files.antigravity);
+    if (config.mcpServers !== undefined && (!config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers))) throw new Error("mcpServers 配置无效");
+    config.mcpServers ||= {};
+    if (enabled) config.mcpServers.clef = { command: nodePath, args: [serverPath], env: { AGENT_BRIDGE_CALLER: "antigravity" } };
+    else delete config.mcpServers.clef;
+    atomicJson(files.antigravity, config);
+  },
+};
+
+export const descriptor = {
+  id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#4285f4", binEnv: "CLEF_AGY_BIN", binName: "agy",
+  catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
+  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  customProtocols: [],
+  capabilities: { fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
+    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  preflight: () => checkAgyVersion(),
+  mergeUsage: (previous, raw) => ({ rawUsage: raw || previous?.rawUsage || null }),
+  quota: () => {},
+  integration, listModels,
+  authProbe, loginCommand: () => "agy", takeoverCommand,
+  successRule: "resultEvent", interruptSignal: "SIGINT", callerWaitStrategy: "background-generic",
+};

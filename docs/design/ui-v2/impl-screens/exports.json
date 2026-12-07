@@ -1,0 +1,475 @@
+{
+  "screenshots": [
+    {
+      "file": "01-hub-attention.png",
+      "viewport": [
+        1440,
+        1280
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 9,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "02-hub-running.png",
+      "viewport": [
+        1440,
+        1100
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 9,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "03-split-empty.png",
+      "viewport": [
+        1440,
+        900
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 0,
+        "paths": 8,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "03b-history.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 7,
+        "paths": 13,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "03c-narrow.png",
+      "viewport": [
+        1180,
+        1100
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1180,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 9,
+        "paths": 6,
+        "direction": "vertical"
+      }
+    },
+    {
+      "file": "04-sidebar.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 9,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "05-settings-general.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 0,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "06-session-question.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 0,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "07-split-question.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 0,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    },
+    {
+      "file": "08-provider-template-menu.png",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "scale": 2,
+      "audit": {
+        "filterOverlap": false,
+        "filterOverflow": "auto",
+        "visibleCardCount": 4,
+        "sectionTitles": [
+          "进行中 / 待确认（4）"
+        ],
+        "viewport": 1440,
+        "boardOverflow": false,
+        "rows": [
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          },
+          {
+            "height": 59.1875,
+            "metaAlign": "left",
+            "metaOverflow": "ellipsis",
+            "metaLines": 1
+          }
+        ],
+        "cards": 0,
+        "paths": 16,
+        "direction": "horizontal"
+      }
+    }
+  ],
+  "javascriptExceptions": 0
+}

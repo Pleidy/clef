@@ -1,0 +1,91 @@
+{
+  "synthetic": true,
+  "awaitingRealReplay": true,
+  "version": "0.2.2-rc.5",
+  "route": "deepseek-official",
+  "model": "deepseek-flash",
+  "effectiveConfig": {
+    "session-log-deepseek": {
+      "enabled": false
+    },
+    "session-telemetry-otel": {
+      "mode": "DISABLED"
+    },
+    "agent-default-model": {
+      "provider": "deepseek-official",
+      "model": "deepseek-flash"
+    }
+  },
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "keys": [
+        "model",
+        "stream",
+        "messages",
+        "max_tokens",
+        "thinking",
+        "output_config",
+        "system",
+        "tools",
+        "dsh_plugin_packages"
+      ],
+      "tools": [
+        "bash",
+        "create_goal",
+        "edit",
+        "get_goal",
+        "glob",
+        "grep",
+        "job_kill",
+        "job_list",
+        "job_output",
+        "list_agents",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "mcp__clef__agent_batch",
+        "mcp__clef__agent_check_update",
+        "mcp__clef__agent_interrupt",
+        "mcp__clef__agent_list_sessions",
+        "mcp__clef__agent_name_session",
+        "mcp__clef__agent_reply",
+        "mcp__clef__agent_review",
+        "mcp__clef__agent_run",
+        "mcp__clef__agent_start",
+        "mcp__clef__agent_view",
+        "mcp__clef__agent_wait",
+        "read",
+        "read_image",
+        "read_mcp_resource",
+        "send_message",
+        "skill",
+        "subagent",
+        "subagent_fork",
+        "todo_write",
+        "update_goal",
+        "wait_agent",
+        "web_fetch",
+        "web_search",
+        "workflow",
+        "working_directory",
+        "write"
+      ],
+      "hasSessionLog": false
+    },
+    {
+      "path": "/v1/messages",
+      "keys": [
+        "model",
+        "stream",
+        "messages",
+        "max_tokens",
+        "thinking",
+        "system",
+        "dsh_plugin_packages"
+      ],
+      "tools": [],
+      "hasSessionLog": false
+    }
+  ],
+  "scope": "Local HTTP DeepSeek Messages endpoint; no dsh_session_log on either model request. Telemetry DISABLED verified in dump. Not a system-wide packet capture or real DeepSeek upload audit."
+}

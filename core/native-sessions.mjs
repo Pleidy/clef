@@ -3,8 +3,8 @@ import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { findCodexRolloutPaths, parseCodexRolloutsIncremental, takeoverCommand as codexTakeover } from "../adapters/codex.mjs";
-import { takeoverCommand as claudeTakeover } from "../adapters/claude.mjs";
+import { findCodexRolloutPaths, parseCodexRolloutsIncremental } from "../adapters/codex.mjs";
+import { getAdapter, getDescriptor } from "../adapters/index.mjs";
 import { readHiddenLegacySet, truncateText } from "./store.mjs";
 import { addUsage, normalizeUsage } from "./usage.mjs";
 
@@ -284,13 +284,13 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
 
   function record(provider, id, values) {
     return {
-      sessionId: id, nativeSessionId: id, provider, providerLabel: provider === "codex" ? "Codex" : "Claude",
+      sessionId: id, nativeSessionId: id, provider, providerLabel: getDescriptor(provider).label,
       masterCaller: "native", masterCallerLabel: "本机", masterSessionId: "", masterTitle: "",
       source: "native", readonlyNative: true, status: "completed", legacy: false,
       deniedCount: 0, questionInfo: null, currentStep: { kind: "done", label: "本机原生历史" },
       totalTurns: 0, totalCommands: 0, totalFilesChanged: 0,
       ...values,
-      takeoverCommand: provider === "codex" ? codexTakeover(id, values.cwd, true) : claudeTakeover(id, values.cwd),
+      takeoverCommand: getAdapter(provider).takeoverCommand(id, values.cwd, true),
     };
   }
   const codexRecord = (row) => record("codex", row.id, {
@@ -402,7 +402,7 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
     const cwd = entry.cwd || found.meta.cwd;
     return {
       ...found.meta, title: entry.title || found.meta.title, cwd, model: entry.model || found.meta.model,
-      takeoverCommand: claudeTakeover(id, cwd), turns: entry.turns.slice(-20),
+      takeoverCommand: getAdapter(found.provider).takeoverCommand(id, cwd), turns: entry.turns.slice(-20),
       totalTurns: entry.totalTurns, totalCommands: entry.totalCommands, totalFilesChanged: entry.totalFilesChanged,
       fileSize: found.file.st.size, lastPreview: truncateText(last?.finalMessage || found.meta.lastPreview, 160),
       lastTurnStepsCount: last?.steps.length || 0, bytesRead: entry.bytesRead,

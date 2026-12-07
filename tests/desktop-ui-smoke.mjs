@@ -1,12 +1,45 @@
 #!/usr/bin/env node
-/** Optional real-browser smoke test, using built-in CDP/WebSocket APIs and a temporary Chrome profile. */
+/** Optional browser smoke with a temporary profile. CLEF_TEST_CHROME_ARGS appends a JSON array of flags; empty by default. */
 import assert from "node:assert/strict";
+import { installFakeClis } from "./fixtures/environment.mjs";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const chromePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const fixtureRoot = mkdtempSync(join(tmpdir(), "clef-ui-smoke-data-"));
+os.homedir = () => fixtureRoot; syncBuiltinESMExports();
+Object.assign(process.env, { CLEF_HOME: join(fixtureRoot, ".clef"), CLEF_CODEX_HOME: join(fixtureRoot, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureRoot, "codex-home"), CODEX_HOME: join(fixtureRoot, ".codex"), CLEF_UPDATER_DISABLED: "1" });
+installFakeClis(fixtureRoot);
+const store = await import("../core/store.mjs");
+const masterId = "aaaaaaaa-1111-4111-8111-111111111111";
+const secondMasterId = "dddddddd-1111-4111-8111-111111111111";
+const createdAtMs = Date.now() - 60_000;
+const seeds = [
+  { sessionId: masterId, provider: "antigravity", sessionRole: "master", workflowStage: "design", title: "Clef 架构升级与并发治理", status: "waiting_input", questionInfo: { riskLevel: "high", question: "确认主会话方案？", options: ["继续", "修改"] }, taskIntent: "analysis" },
+  { sessionId: "aaaaaaaa-2222-4222-8222-222222222222", provider: "claude", workflowStage: "review", title: "方案审核", roleLabel: "方案审核", status: "completed", taskIntent: "analysis", modelTier: "deep" },
+  ...[1, 2, 3, 4].map((n) => ({ sessionId: `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, "0")}`, provider: n === 3 ? "claude" : "codex", workflowStage: "execute", title: `B${n} · ${["工作区锁内核", "中控与分屏 UI", "权限与规则审查", "回归测试与文档"][n - 1]}`, roleLabel: `B${n} · ${["工作区锁内核", "中控与分屏 UI", "权限与规则审查", "回归测试与文档"][n - 1]}`, taskIntent: n === 3 ? "analysis" : "write", status: n === 4 ? "queued" : n === 3 ? "waiting_input" : "running", questionInfo: n === 3 ? { riskLevel: "high", question: '{"question":"确认排队策略？","options":["FIFO","手动"]}' } : null, mode: "new", queueInfo: n === 4 ? { reason: "workspace", enqueuedAtMs: Date.now() - 42_000, blockedBy: ["bbbbbbbb-0000-4000-8000-000000000001"] } : null })),
+  { sessionId: "cccccccc-0000-4000-8000-000000000001", provider: "antigravity", workflowStage: "verify", title: "验收审查", status: "completed", taskIntent: "analysis" },
+  { sessionId: "history-question", runId: "old-round", provider: "claude", workflowStage: "review", title: "历史待确认", status: "waiting_input", questionInfo: { riskLevel: "high", question: "历史轮继续？" } },
+  { sessionId: "normal-question", runId: "old-round", provider: "claude", workflowStage: "execute", title: "待主会话确认", status: "waiting_input", questionInfo: { riskLevel: "normal", question: "普通问题由主会话处理？" } },
+  { sessionId: secondMasterId, masterSessionId: secondMasterId, masterTitle: "双窗协作", provider: "codex", sessionRole: "master", workflowStage: "design", title: "双窗协作", status: "completed", taskIntent: "analysis" },
+  ...[1, 2].map((n) => ({ sessionId: `dddddddd-0000-4000-8000-${String(n).padStart(12, "0")}`, masterSessionId: secondMasterId, masterTitle: "双窗协作", provider: "codex", workflowStage: "execute", title: `双窗任务 ${n}`, status: "completed", taskIntent: "analysis" })),
+];
+for (const [index, seed] of seeds.entries()) {
+  const session = { ...seed, cwd: fixtureRoot, masterSessionId: masterId, masterTitle: "Clef 架构升级与并发治理", masterCaller: "antigravity", nativeSessionId: `fixture-${index}`, permissionMode: "auto", modelTier: "standard", ...seed,
+    createdAtMs: seed.runId === "old-round" ? createdAtMs - 10000 + index : createdAtMs + index * 100, updatedAtMs: Date.now(), runId: seed.runId || "build-v3", runTitle: "B+C 工作区防冲突 · 中控分屏", activeTurnId: "turn", turnStartedAtMs: createdAtMs, usage: { input: 1000, output: 100, total: 1100, cacheRead: 900 }, totalCommands: index };
+  store.upsertSessionMeta(seed.sessionId, session);
+  store.writeLiveState(seed.sessionId, { ...session, turnId: "turn", pid: seed.status === "running" ? process.pid : null, currentStep: { kind: seed.status === "queued" ? "queued" : "thinking", label: seed.status === "queued" ? "排队等待工作区释放" : "思考中" }, finalMessage: seed.status === "completed" ? "已完成方案核对" : "" });
+  if (seed.status !== "queued") {
+    store.appendEvent(seed.sessionId, { type: "turn_start", turnId: "turn", prompt: seed.title });
+    store.appendEvent(seed.sessionId, { type: "message", turnId: "turn", phase: "commentary", text: `已检查 ${seed.title}，正在处理当前任务。\n${"真实会话输出与增量更新。 ".repeat(30)}` });
+    if (["completed", "waiting_input"].includes(seed.status)) store.appendEvent(seed.sessionId, { type: "turn_complete", turnId: "turn", status: seed.status, durationMs: 1000,
+      finalMessage: seed.questionInfo ? `<agent_bridge_question risk="${seed.questionInfo.riskLevel}">${JSON.stringify({ waitingInput: true, ...seed.questionInfo })}</agent_bridge_question>` : "已完成方案核对", questionInfo: seed.questionInfo ? { waitingInput: true, ...seed.questionInfo } : null });
+  }
+}
+const chromePath = process.env.CLEF_TEST_CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 assert(existsSync(chromePath), "Chrome is required only for this optional UI smoke test");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const reservation = createServer();
@@ -17,7 +50,7 @@ process.env.AGENT_BRIDGE_PORT = String(port);
 const { server } = await import("../monitor/server.mjs");
 await new Promise((r) => server.listen(port, "127.0.0.1", r));
 const profile = mkdtempSync(join(tmpdir(), "agent-bridge-ui-"));
-const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 let chromeErrors = "";
 chrome.stderr.on("data", (b) => { chromeErrors = (chromeErrors + b).slice(-8000); });
 let socket;
@@ -59,40 +92,117 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/` });
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
-  await evaluate("document.querySelector('[data-source=all]').click()");
-  await waitFor("document.querySelectorAll('.session-row').length > 0");
-  assert(await evaluate("typeof window.__agentBridgeSelect === 'function'"));
-  await evaluate("document.getElementById('btn-new-session').click()");
-  await waitFor("!document.getElementById('detail-new-chat').classList.contains('hidden')");
-  assert(await evaluate("document.getElementById('btn-pick-directory').classList.contains('hidden')"));
-  await evaluate("document.getElementById('btn-close-new-session').click(); document.querySelector('[data-source=native]').click()");
-  await waitFor("document.querySelectorAll('.session-row').length > 0 && Array.from(document.querySelectorAll('.session-row .flow-tag')).every(e=>e.textContent.includes('原生'))");
-  assert(!(await evaluate("Boolean(document.querySelector('[data-action=clear-history]'))")));
-  await evaluate("document.querySelector('.session-row .provider-claude').closest('.session-row').click()");
-  await waitFor("document.getElementById('detail-meta').textContent.includes('原生 Claude') && document.getElementById('detail-stream').textContent.length > 20");
-  assert(await evaluate("document.getElementById('detail-composer').classList.contains('hidden')"));
+  await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-flow-group .hub-task-card').length===4");
+  assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
+  assert(await evaluate("document.querySelector('#provider-filters [data-provider=antigravity]').textContent==='Agy' && document.querySelector('#provider-filters [data-provider=antigravity]').title==='Antigravity'"));
+  assert(await evaluate("[...document.querySelectorAll('#list-items > .list-section-head')].length===2 && [...document.querySelectorAll('#list-items > .list-section-head')].every(n=>n.textContent.includes('（1）'))"));
+  // Provider counts and long names wrap at every sidebar width, without clipping or scrolling.
+  await evaluate("window.__filterButtons=[...document.getElementById('provider-filters').children]");
+  for (const count of [1, 7, 16, 32]) {
+    await evaluate(`(() => {
+      const filters=document.getElementById('provider-filters');filters.replaceChildren();
+      const labels=['全部','Codex','Claude Code','Agy','OpenCode','pi','dsh'];
+      for(let i=0;i<${count};i++) { const button=document.createElement('button');button.className='filter-chip';button.textContent=labels[i] || (i===7 ? 'FutureDriverWithAVeryLongUnbrokenLabel' : 'Future Driver '+i);filters.appendChild(button); }
+    })()`);
+    for (const sidebarWidth of [312, 260, 200]) {
+      await evaluate(`document.querySelector('.pane-list').style.width='${sidebarWidth}px'`);
+      const layout = await evaluate(`(() => {
+        const filters=document.getElementById('provider-filters'), box=filters.getBoundingClientRect(), status=document.querySelector('.compact-status');
+        return {wrap:getComputedStyle(filters).flexWrap,overflowX:getComputedStyle(filters).overflowX,noScroll:filters.scrollWidth<=filters.clientWidth,count:filters.children.length,
+          separateCounts:box.bottom<=status.getBoundingClientRect().top && status.scrollWidth<=status.clientWidth,
+          buttons:[...filters.children].map(button=>{const r=button.getBoundingClientRect();return button.scrollWidth<=button.clientWidth && r.left>=box.left-1 && r.right<=box.right+1 && r.top>=box.top-1 && r.bottom<=box.bottom+1;})};
+      })()`);
+      assert.equal(layout.count, count); assert.equal(layout.wrap, "wrap"); assert.equal(layout.overflowX, "visible");
+      assert(layout.noScroll && layout.separateCounts && layout.buttons.every(Boolean), `filter clipping: ${count} buttons at ${sidebarWidth}px: ${JSON.stringify(layout)}`);
+    }
+  }
+  await evaluate("document.getElementById('provider-filters').replaceChildren(...window.__filterButtons);delete window.__filterButtons;document.querySelector('.pane-list').style.width=''");
+  assert(await evaluate("(() => {const meta=document.querySelector('.master-row .chain-meta'), provider=meta.querySelector('.chain-provider'), sep=meta.querySelector('.chain-sep'), gap=sep.getBoundingClientRect().left-provider.getBoundingClientRect().right;return getComputedStyle(meta).textAlign==='left' && gap>=4 && gap<=6;})()"));
+  assert(await evaluate("document.getElementById('hub-board').textContent.includes('切 worktree 并行')"));
+  await waitFor("document.querySelectorAll('.hub-flow-lines path').length>0");
+  assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 3);
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await waitFor("getComputedStyle(document.querySelector('.hub-current-run .hub-flow-diagram')).getPropertyValue('--flow-direction').trim()==='horizontal'");
+  assert(await evaluate("(() => {const graph=document.querySelector('.hub-current-run .hub-flow-diagram'), group=graph.querySelector('.hub-flow-group').getBoundingClientRect(), stages=[...graph.querySelectorAll(':scope > .hub-flow-stage')]; return stages.every(n=>{const r=n.getBoundingClientRect();return Math.abs(r.y+r.height/2-group.y-group.height/2)<1;}) && !graph.querySelector('.hub-flow-lines').innerHTML.includes('NaN');})()"));
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
+  await waitFor("getComputedStyle(document.querySelector('.hub-current-run .hub-flow-diagram')).getPropertyValue('--flow-direction').trim()==='vertical'");
+  assert(await evaluate("getComputedStyle(document.querySelector('.hub-current-run .hub-execution-tasks')).gridTemplateColumns.split(' ').length===2"));
+  assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') && !document.querySelector('.hub-attention').textContent.includes('普通问题由主会话处理')`));
+  assert(await evaluate("document.querySelector('.hub-history').querySelectorAll('[data-hub-action=auto-split]').length===0 && document.getElementById('hub-board').textContent.includes('待主会话确认')"));
+  assert(await evaluate("[...document.querySelectorAll('.master-row')].every(n=>n.getBoundingClientRect().height<=65 && getComputedStyle(n.querySelector('.chain-meta')).whiteSpace==='nowrap' && getComputedStyle(n.querySelector('.chain-meta')).textOverflow==='ellipsis')"));
+  assert.equal(await evaluate("document.getElementById('split-view-label').textContent"), "分屏");
+  await evaluate("document.querySelector('[data-workspace-view=split]').click()");
+  assert(await evaluate("!document.getElementById('split-empty').classList.contains('hidden') && document.querySelectorAll('.live-pane').length===0 && document.getElementById('split-empty-title').textContent.includes('4 个会话')"));
+  await evaluate("document.querySelector('#split-empty [data-hub-action=auto-split]').click()");
+  await waitFor("document.querySelectorAll('.live-pane').length===4 && Array.from(document.querySelectorAll('.live-pane-stream')).filter(n=>n.textContent.trim()).length===4");
+  assert(await evaluate(`document.getElementById('split-view-label').textContent==='分屏 · 4' && [...document.querySelectorAll('.live-pane-stream')].some(n=>n.textContent.includes('确认排队策略？') && n.textContent.includes('FIFO')) && [...document.querySelectorAll('.live-pane-stream')].every(n=>!n.textContent.includes('agent_bridge_question') && !n.textContent.includes('"waitingInput"'))`));
+  assert(await evaluate("document.getElementById('split-grid').dataset.layout==='horizontal' && document.getElementById('split-grid').dataset.count==='4' && document.getElementById('split-grid').scrollWidth>document.getElementById('split-grid').clientWidth"));
+  assert(await evaluate("!document.querySelector('.live-pane-badges,.live-pane-foot,.split-footer,#split-chain-context') && getComputedStyle(document.querySelector('.live-pane-stream')).fontSize==='11.5px' && Math.round(document.querySelector('.live-pane-head').getBoundingClientRect().height)===32 && Math.round(document.getElementById('workspace-toolbar').getBoundingClientRect().height)===40"));
+  await evaluate("window.__paneKept=document.querySelectorAll('.live-pane')[1]; window.__paneStreamKept=window.__paneKept.querySelector('.live-pane-stream').firstElementChild; window.__paneKept.querySelector('.live-pane-scroll').scrollTop=0");
+  await sleep(1200);
+  assert(await evaluate("document.querySelectorAll('.live-pane')[1]===window.__paneKept && window.__paneKept.querySelector('.live-pane-stream').firstElementChild===window.__paneStreamKept"));
+  const paneScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
+  mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
+  writeFileSync(join(fixtureRoot, "screenshots/ui-split-smoke.png"), Buffer.from(paneScreenshot.data, "base64"));
+  for (const layout of ["single", "grid", "horizontal"]) {
+    await evaluate(`document.querySelector('[data-hub-action="layout"][data-layout="${layout}"]').click()`);
+    assert(await evaluate(`document.getElementById('split-grid').dataset.layout==='${layout}' && document.querySelectorAll('.live-pane').length===4 && document.querySelectorAll('.live-pane')[1]===window.__paneKept && window.__paneKept.querySelector('.live-pane-stream').firstElementChild===window.__paneStreamKept && window.__paneKept.querySelector('.live-pane-scroll').scrollTop===0`));
+    assert.equal(await evaluate("document.querySelectorAll('.live-pane:not(.hidden)').length"), layout === "single" ? 1 : 4);
+  }
+  await evaluate("document.querySelector('[data-hub-action=maximize]').click()");
+  assert(await evaluate("document.querySelectorAll('.live-pane.is-maximized').length===1"));
+  await evaluate("document.querySelector('.live-pane.is-maximized [data-hub-action=maximize]').click(); document.querySelector('[data-workspace-view=hub]').click()");
+  await waitFor("!document.getElementById('hub-board').classList.contains('hidden')");
+  const boardScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(fixtureRoot, "screenshots/ui-hub-smoke.png"), Buffer.from(boardScreenshot.data, "base64"));
+  await evaluate(`window.__agentBridgeSelect('${secondMasterId}')`);
+  assert(await evaluate(`(async () => {const descriptor=(await(await fetch('/api/providers')).json()).providers.find(p=>p.id==='codex'), label=document.querySelector('.master-row[data-master-id="${secondMasterId}"] .chain-provider');return label.textContent===descriptor.label && label.style.getPropertyValue('--provider-color')===descriptor.color;})()`));
+  assert.equal(await evaluate("document.querySelectorAll('#split-grid .live-pane').length"), 0, "changing master groups clears all previous pane DOM");
+  await evaluate("document.querySelector('[data-workspace-view=hub]').click()");
+  await waitFor("document.getElementById('hub-board').textContent.includes('一键分屏 (2)')");
+  await evaluate("document.querySelector('[data-workspace-view=split]').click()");
+  assert.equal(await evaluate("document.querySelectorAll('#split-grid .live-pane').length"), 0);
+  assert.equal(await evaluate("document.getElementById('split-view-label').textContent"), "分屏");
+  await evaluate("document.querySelector('#split-empty [data-hub-action=auto-split]').click()");
+  await waitFor("document.querySelectorAll('#split-grid .live-pane').length===2 && document.getElementById('split-grid').dataset.count==='2'");
+  assert(await evaluate("(() => { const panes=[...document.querySelectorAll('#split-grid .live-pane')].map(n=>n.getBoundingClientRect()); return Math.abs(panes[0].width-panes[1].width)<1 && Math.abs(panes[0].height-panes[1].height)<1 && document.getElementById('split-grid').scrollWidth<=document.getElementById('split-grid').clientWidth+1; })()"));
+  await evaluate(`window.__agentBridgeSelect('${masterId}')`);
+  assert.equal(await evaluate("document.querySelectorAll('#split-grid .live-pane').length"), 0);
+  await evaluate("document.querySelector('[data-workspace-view=single]').click()");
+  await waitFor("!document.getElementById('detail-content').classList.contains('hidden')");
+  await waitFor("document.querySelector('#detail-stream .bridge-question-summary')?.textContent.includes('确认主会话方案？')");
+  assert(await evaluate(`!document.getElementById('detail-stream').textContent.includes('agent_bridge_question') && !document.getElementById('detail-stream').textContent.includes('"waitingInput"')`));
   await evaluate("document.getElementById('btn-bridge-info').click()");
-  await waitFor("document.querySelectorAll('.integration-row').length === 3");
+  await waitFor("document.querySelectorAll('.integration-row').length===3");
+  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('[data-guardrails-text]').length===3"));
+  assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker').open"));
+  await evaluate("document.getElementById('btn-add-custom-provider').click()");
+  assert(await evaluate("document.getElementById('custom-provider-picker').open && document.querySelector('[data-custom-template=deepseek]')?.textContent==='DeepSeek' && document.querySelectorAll('[data-custom-template]').length===2"));
+  await evaluate("document.getElementById('custom-provider-picker').close()");
+  await evaluate("document.querySelector('[data-settings-tab=general]').click()");
+  assert(await evaluate("!document.getElementById('settings-pane-general').classList.contains('hidden') && document.getElementById('settings-conflict-policy').closest('section').id==='settings-pane-general' && document.getElementById('settings-default-provider').closest('section').id==='settings-pane-general' && !document.getElementById('settings-footer').classList.contains('hidden')"));
+  assert(await evaluate("document.getElementById('settings-dispatch-allow').checked && document.getElementById('settings-dispatch-budget').value==='16' && document.getElementById('settings-dispatch-depth').value==='3'"));
   // A page-only desktop mock verifies payloads without triggering native actions/configuration changes.
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__nativeCalls=[]; window.webkit={messageHandlers:{agentBridge:{postMessage:async (body)=>{window.__nativeCalls.push(body); if(body.action==='pickDirectory') return '/private/tmp'; if(body.action==='getLaunchAtLogin')return {enabled:false};return true;}}}};` });
   await cdp("Page.reload");
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
-  await evaluate("document.querySelector('[data-source=all]').click()");
-  await waitFor("document.querySelectorAll('.session-row').length > 0 && window.__nativeCalls?.some(c=>c.action==='updateBadge')");
-  await evaluate("document.querySelector('[data-source=native]').click()");
-  await waitFor("Array.from(document.querySelectorAll('.session-row .flow-tag')).every(e=>e.textContent.includes('原生')) && document.querySelectorAll('.session-row').length > 0");
-  await evaluate("document.querySelector('.session-row .provider-claude').closest('.session-row').click()");
+  await waitFor("window.__nativeCalls?.some(c=>c.action==='updateBadge') && document.querySelectorAll('.master-row').length===2");
+  await evaluate("document.querySelector('[data-workspace-view=single]').click()");
   await waitFor("Boolean(document.querySelector('[data-action=desktop-terminal]'))");
   await evaluate("document.querySelector('[data-action=desktop-terminal]').click()");
   const terminal = await evaluate("window.__nativeCalls.find(c=>c.action==='openTerminal')");
   assert.deepEqual(Object.keys(terminal).sort(), ["action", "sessionId"]);
-  await evaluate("document.getElementById('btn-new-session').click(); document.getElementById('btn-pick-directory').click()");
+  await evaluate("document.getElementById('btn-new-session').click()");
+  await waitFor("!document.getElementById('detail-new-chat').classList.contains('hidden')");
+  await evaluate("document.getElementById('btn-pick-directory').click()");
   await waitFor("document.getElementById('new-cwd').value === '/private/tmp'");
+  assert(await evaluate("document.getElementById('new-driver-field').classList.contains('hidden') && document.getElementById('new-driver-summary').classList.contains('hidden')"));
+  assert.equal(await evaluate("document.querySelectorAll('#new-driver option').length"), 0);
   // Intercept /api/start in the page: exercise form serialization without starting any worker.
   await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/start'){window.__startBody=JSON.parse(opts.body); return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='read-only'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
   await waitFor("Boolean(window.__startBody)");
   const startBody = await evaluate("window.__startBody");
-  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "customProviderId", "cwd", "effort", "model", "permissionMode", "prompt", "provider", "taskMode", "title"]);
+  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "customProviderId", "cwd", "effort", "model", "modelTier", "permissionMode", "prompt", "provider", "title"]);
   assert.equal(startBody.permissionMode, "read-only");
   assert.equal(startBody.asMaster, false);
   assert.equal(startBody.cwd, "/private/tmp");
@@ -100,10 +210,10 @@ try {
   await waitFor("document.querySelectorAll('.integration-row').length === 3");
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  mkdirSync(new URL("../desktop/build", import.meta.url), { recursive: true });
-  writeFileSync(new URL("../desktop/build/ui-smoke.png", import.meta.url), Buffer.from(screenshot.data, "base64"));
-  console.log("PASS browser and desktop-mock UI: source switch, readonly composer, integration panel, directory picker, sessionId-only terminal bridge, start whitelist; 0 JS exceptions");
-  console.log("Screenshot: desktop/build/ui-smoke.png");
+  mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
+  writeFileSync(join(fixtureRoot, "screenshots/ui-smoke.png"), Buffer.from(screenshot.data, "base64"));
+  console.log("PASS browser and desktop-mock UI: stage-2 SVG flows; acceptance fixes: 1/7/16/32 wrapped filters at 312/260/200px without clipping/full titles, compact metadata/card counts, readable detail/pane questions, template popup; general tab, empty/explicit split; dynamic 2/4 panes; horizontal/grid/single preserve DOM/scroll; compact 40px toolbar/32px pane heads; cross-master zero orphans; maximize, tiers/guardrails, settings, directory picker, sessionId-only terminal, start whitelist; 0 JS exceptions");
+  console.log(`Screenshot: ${join(fixtureRoot, "screenshots/ui-smoke.png")}`);
 } finally {
   socket?.close();
   chrome.kill("SIGTERM");

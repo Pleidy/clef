@@ -1,0 +1,8 @@
+{"fixture":{"synthetic":true,"awaitingRealReplay":true,"provider":"dsh","scene":"S1-anthropic","version":"0.2.2-rc.5"}}
+{"type":"session","sessionId":"session-939aebf7-6c25-44cd-9307-55049577b939","cwd":"/private/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-stage0-dsh-lbFQIB/workspace"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"text","text":"SYNTHETIC_STAGE0_OK"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":12,"outputTokens":4,"totalTokens":16}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-939aebf7-6c25-44cd-9307-55049577b939","reason":{"kind":"completed"},"text":"SYNTHETIC_STAGE0_OK"}

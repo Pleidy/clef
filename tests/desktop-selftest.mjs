@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /** Fixtures write only under a fresh temporary directory; real homes are read-only. */
+import { installFakeClis } from "./fixtures/environment.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -18,7 +20,19 @@ import { takeoverCommand as codexTakeover, findCodexRolloutPaths, parseStreamLin
 import { takeoverCommand as claudeTakeover, parseStreamLine as parseClaudeStream } from "../adapters/claude.mjs";
 import { takeoverCommand as agyTakeover, parseStreamLine as parseAgyStream } from "../adapters/antigravity.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
+import { getDescriptor } from "../adapters/index.mjs";
 import { addUsage, normalizeUsage } from "../core/usage.mjs";
+
+// Module constants must see the fixture home before they are imported. Keep the
+// real OS home available for the explicit read-only native-session assertions.
+if (!process.env.CLEF_DESKTOP_TEST_BOOTSTRAPPED) {
+  const fixtureState = mkdtempSync(join(tmpdir(), "clef-desktop-state-"));
+  installFakeClis(fixtureState);
+  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, CLEF_HOME: fixtureState, CLEF_CODEX_HOME: join(fixtureState, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureState, "codex-home"), CLEF_DESKTOP_TEST_BOOTSTRAPPED: "1" }, stdio: "inherit",
+  });
+  process.exit(result.status ?? 1);
+}
 
 const root = mkdtempSync(join(tmpdir(), "agent-bridge-desktop-test-"));
 const home = join(root, "fixture-home");
@@ -168,12 +182,12 @@ assert.deepEqual(addUsage({ total: 100, estimatedOnly: true }, codexDetail.usage
 
 // Run the actual worker body with in-memory IO/child processes; never launch a CLI.
 const workerSource = readFileSync(new URL("../core/worker-exec.mjs", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^#!.*\n/, "");
-async function workerUsage(provider, previous, raw) {
+async function workerUsage(provider, previous, raw, outcome = {}) {
   let metadata = previous || {};
   const child = new EventEmitter(), lines = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdout = new EventEmitter();
-  child.stdin = { end() {} };
+  child.stdin = { end() {}, on() {} };
   const parseStreamLine = { codex: parseCodexStream, claude: parseClaudeStream, antigravity: parseAgyStream }[provider];
   const noop = () => {};
   await vm.runInNewContext(`(async () => {${workerSource}})()`, {
@@ -182,17 +196,20 @@ async function workerUsage(provider, previous, raw) {
     resolvePermissionMode,
     prepareWorkerCommand: async () => ({ cmdSpec: { bin: "fixture", args: [], cwd: root, stdinText: null, sandbox: "read-only" }, childEnv: {}, secrets: [] }),
     readFileSync: () => JSON.stringify({ provider, sessionId: "fixture-worker", turnId: "turn", cwd: root, prompt: "test" }), unlinkSync: noop,
-    normalizeProvider: (p) => p, getAdapter: () => ({ parseStreamLine, buildCommand: () => ({ bin: "fixture", args: [], stdinText: null, sandbox: "read-only" }) }),
+    normalizeProvider: (p) => p, getAdapter: () => ({ descriptor: getDescriptor(provider), parseStreamLine, buildCommand: () => ({ bin: "fixture", args: [], stdinText: null, sandbox: "read-only" }) }),
     ensureDirs: noop, appendEvent: noop, writeLiveState: noop, launchNextBatchTasks: noop,
+    readLiveState: () => null, appendLog: noop, sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
+    snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: async () => ({}),
+    classifyStopCause: () => null, cliAuth: { clearCache: noop },
     getSessionMeta: () => metadata, upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; },
     truncateText: (value, length) => String(value || "").slice(0, length), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
     batchPath: noop, logPath: noop, readJsonSafe: noop, atomicWriteJson: noop, withDirLock: (_, fn) => fn(),
     normalizeUsage, addUsage, setTimeout: () => ({ unref: noop }), clearTimeout: noop,
   }, { filename: "core/worker-exec.mjs" });
-  lines.emit("line", JSON.stringify(provider === "codex" ? { type: "turn.completed", usage: raw }
+  if (outcome.emit !== false) lines.emit("line", JSON.stringify(outcome.event || (provider === "codex" ? { type: "turn.completed", usage: raw }
     : provider === "claude" ? { type: "result", subtype: "success", result: "done", usage: raw }
-    : { event: "result", result: { status: "SUCCESS", response: "done", usage: raw } }));
-  child.emit("close", 0, null);
+    : { event: "result", result: { status: "SUCCESS", response: "done", usage: raw } })));
+  child.emit("close", outcome.code ?? 0, outcome.signal || null);
   return JSON.parse(JSON.stringify(metadata));
 }
 const codexFirst = await workerUsage("codex", null, { input_tokens: 100, cached_input_tokens: 80, output_tokens: 20 });
@@ -209,6 +226,14 @@ const agyMeta = await workerUsage("antigravity", null, agyRaw);
 assert.deepEqual(agyMeta.rawUsage, agyRaw);
 assert.equal(agyMeta.usage, undefined);
 assert.deepEqual((await workerUsage("antigravity", agyMeta, null)).rawUsage, agyRaw);
+for (const provider of ["codex", "claude", "antigravity"]) {
+  assert.equal((await workerUsage(provider, null, null, { code: 7 })).status, "completed");
+  assert.equal((await workerUsage(provider, null, null, { emit: false })).status, provider === "antigravity" ? "failed" : "completed");
+  assert.equal((await workerUsage(provider, null, null, { emit: false, code: 7 })).status, "failed");
+  assert.equal((await workerUsage(provider, null, null, { signal: "SIGINT" })).status, "interrupted");
+  const event = provider === "antigravity" ? { event: "result", result: { status: "ERROR" } } : provider === "claude" ? { type: "result", is_error: true } : { type: "turn.failed", error: { message: "fixture" } };
+  assert.equal((await workerUsage(provider, null, null, { event })).status, "failed");
+}
 console.log("PASS usage/worker: Codex caches/reasoning included once and cumulative overwrite; Claude per-turn accumulation; invalid/missing usage; estimated aggregation; Antigravity raw-only retention");
 
 for (const takeover of [codexTakeover, claudeTakeover, agyTakeover]) {
@@ -274,31 +299,14 @@ assert.equal(updatePluginDirs("", watch, true), watch);
 await assert.rejects(fixtureIntegrations.toggle("unknown", true));
 console.log("PASS integration fixtures: official CLI arguments; 60s cache; scoped plugin toggles; codex-watch/legacy preservation; atomic JSON and 0600 permissions");
 
-const hash = (file) => { try { return createHash("sha256").update(readFileSync(file)).digest("hex"); } catch { return null; } };
-const realFiles = [".claude.json", ".claude/settings.json", ".codex/config.toml", ".gemini/config/mcp_config.json"].map((f) => join(homedir(), f));
-const before = realFiles.map(hash);
-const realList = nativeSessions.list();
-const realDb = new DatabaseSync(join(homedir(), ".codex/state_5.sqlite"), { readOnly: true });
-for (const session of realList.sessions.filter((s) => s.provider === "codex")) {
-  const row = realDb.prepare("SELECT source, archived FROM threads WHERE id = ?").get(session.nativeSessionId);
-  assert(["cli", "vscode", "exec"].includes(row.source) && row.archived === 0);
-}
-realDb.close();
-const detectionStart = performance.now();
-const realState = getIntegrations();
-const detectionMs = performance.now() - detectionStart;
-const versions = await probeIntegrationVersions();
-assert(realState.targets.claude.skill === existsSync(join(homedir(), ".claude/skills/agent/SKILL.md")));
-assert.deepEqual(realFiles.map(hash), before);
-console.log(JSON.stringify({ pass: "real homes read-only", nativeDisplayed: realList.sessions.length, nativeCounts: realList.counts, cliDetectionMs: Math.round(detectionMs * 100) / 100, integrations: Object.fromEntries(Object.entries(versions.targets).map(([k, v]) => [k, { installed: v.cli.installed, version: v.cli.version, mcp: v.mcp, agentWatch: v.agentWatch }])) }));
-
+// Native parsing and integration probing above use explicit fixture homes and fake CLIs.
 const reservation = createNetServer();
 await new Promise((resolve) => reservation.listen(0, "127.0.0.1", resolve));
 const testPort = reservation.address().port;
 await new Promise((resolve) => reservation.close(resolve));
 process.env.AGENT_BRIDGE_PORT = String(testPort);
 const { server, buildSessionsList, validateStartRequest, validateSettingsUpdate } = await import("../monitor/server.mjs");
-const { readSettings, writeSettings } = await import("../core/store.mjs");
+const { readSettings, writeSettings, upsertSessionMeta, DATA_ROOT } = await import("../core/store.mjs");
 const { buildCommand: buildCodexCmd } = await import("../adapters/codex.mjs");
 const { buildCommand: buildClaudeCmd } = await import("../adapters/claude.mjs");
 
@@ -309,8 +317,8 @@ assert.equal(defSettings.defaultProvider, "codex");
 assert.equal(defSettings.providers.codex.allowMasterOrchestration, true);
 const savedSettings = writeSettings({ defaultProvider: "claude", providers: { codex: { effort: "ultra" }, claude: { model: "opus", effort: "xhigh" } } }, testSettingsFile);
 assert.equal(savedSettings.defaultProvider, "claude");
-assert.equal(savedSettings.providers.codex.build.effort, "ultra");
-assert.equal(savedSettings.providers.claude.build.model, "opus");
+assert.equal(savedSettings.providers.codex.standard.effort, "ultra");
+assert.equal(savedSettings.providers.claude.standard.model, "opus");
 assert.equal(statSync(testSettingsFile).mode & 0o777, 0o600);
 assert.throws(() => validateSettingsUpdate({ defaultProvider: "bad" }));
 assert.throws(() => validateSettingsUpdate({ providers: { codex: { model: "bad model with spaces" } } }));
@@ -319,7 +327,8 @@ assert.throws(() => validateSettingsUpdate({ providers: { codex: { defaultCwd: j
 
 // Master vs Worker adapter MCP gating check
 const codexWorker = buildCodexCmd({ prompt: "hi", cwd, role: "worker", allowMcp: ["clef"] });
-assert(codexWorker.args.includes("mcp_servers.clef.enabled=false") || !codexWorker.args.includes("clef"));
+assert(codexWorker.args.includes("mcp_servers.clef.enabled=true"));
+assert(codexWorker.args.includes("mcp_servers.clef.tool_timeout_sec=43200"));
 const codexMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(!codexMaster.args.includes("mcp_servers.clef.enabled=false"));
 assert(codexMaster.args.includes('mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]'));
@@ -327,8 +336,8 @@ const codexReadOnlyMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", r
 assert(codexReadOnlyMaster.sandbox === "read-only");
 assert(!codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
 const claudeWorker = buildClaudeCmd({ prompt: "hi", cwd, role: "worker", readOnly: false });
-assert(claudeWorker.args.some((a) => a.endsWith("empty-mcp.json")));
-assert(!claudeWorker.args.some((a) => a.includes("mcp__clef__*")));
+assert(claudeWorker.args.some((a) => a.endsWith("worker-claude-mcp.json")));
+assert(claudeWorker.args.some((a) => a.includes("mcp__clef__*")));
 const claudeMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(claudeMaster.args.some((a) => a.endsWith("master-mcp.json")));
 assert(claudeMaster.args.some((a) => a.includes("mcp__clef__*")));
@@ -383,6 +392,40 @@ try {
   assert.equal((await fetchLocal("/api/integrations/toggle", { method: "POST", headers: mutationHeaders, body: JSON.stringify({ target: "claude", enabled: "yes" }) })).status, 400);
   assert.equal((await fetchLocal("/api/native-image?sessionId=bad&uuid=bad&idx=0", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
   assert.equal((await fetchLocal("/api/image?sessionId=bad&path=/etc/passwd", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+  // Frozen from Swift before the acceptance fix: execute no commands, only
+  // compare the protected endpoint's results with the old terminal lines.
+  const terminalFixtures = JSON.parse(readFileSync(new URL("./fixtures/desktop-terminal-commands.json", import.meta.url), "utf8"));
+  const commandRequest = (body, headers = mutationHeaders) => fetchLocal("/api/terminal-command", { method: "POST", headers, body: JSON.stringify(body) });
+  assert.equal((await commandRequest({ action: "login", provider: "codex" }, { "Content-Type": "application/json" })).status, 403);
+  assert.equal((await commandRequest({ action: "login", provider: "codex" }, { ...mutationHeaders, Origin: "https://evil.invalid" })).status, 403);
+  const originalSettings = readSettings(), originalNativeDetail = nativeSessions.detail;
+  try {
+    for (const fixture of terminalFixtures.login) {
+      writeSettings({ providers: { claude: { proxyGuard: fixture.proxyGuard || { enabled: false } } } });
+      const response = await commandRequest({ action: "login", provider: fixture.provider });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).command, fixture.command);
+    }
+    for (const [index, fixture] of terminalFixtures.takeover.entries()) {
+      const sessionId = `dddddddd-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      const session = { sessionId, provider: fixture.provider, nativeSessionId: fixture.nativeSessionId, cwd, status: "completed", legacy: fixture.legacy };
+      if (fixture.source === "native") nativeSessions.detail = async () => ({ ...session, source: "native", readonlyNative: true, turns: [] });
+      else upsertSessionMeta(sessionId, session);
+      const response = await commandRequest({ action: "takeover", sessionId });
+      assert.equal(response.status, 200);
+      const expected = fixture.command.replace("'$CWD'", quoteShell(realpathSync(cwd))).replace("'$CODEX_HOME'", quoteShell(join(DATA_ROOT, "codex-home")));
+      assert.equal((await response.json()).command, expected);
+      nativeSessions.detail = originalNativeDetail;
+    }
+  } finally {
+    nativeSessions.detail = originalNativeDetail;
+    writeSettings(originalSettings);
+  }
+  const swift = readFileSync(new URL("../desktop/Sources/main.swift", import.meta.url), "utf8");
+  assert(swift.includes('"api/terminal-command"') && swift.includes('"X-Bridge-Token"'));
+  assert(!/switch provider|provider ==|\["codex", "claude", "antigravity"\]/.test(swift));
+  assert(!swift.includes("codex resume") && !swift.includes("claude --resume") && !swift.includes("agy --conversation"));
+  console.log(`PASS desktop terminal commands: ${terminalFixtures.login.length} frozen logins + ${terminalFixtures.takeover.length} bridge/native/legacy takeovers; existing token/origin auth; provider-free Swift`);
   const bridgeSnapshot = await (await fetchLocal("/api/sessions?source=bridge")).json();
   assert(bridgeSnapshot.sessions.every((s) => s.source === "bridge" && !s.readonlyNative));
   assert.equal(bridgeSnapshot.etag.length, 64);
@@ -393,7 +436,6 @@ try {
     assert.equal(detail.session.status, "completed");
     assert(!JSON.stringify(detail).includes('"data":"'));
   }
-  assert.deepEqual(realFiles.map(hash), before);
 } finally { await new Promise((resolve) => server.close(resolve)); }
 console.log("PASS HTTP on isolated random port: source buckets/counts; native completed isolation; start whitelist/cwd; Host/Origin/Fetch-Site/token/JSON defenses; no real mutations");
 
@@ -436,6 +478,9 @@ chainDb.close();
 put(join(chainHome, ".cache/codex-bridge/claude-runs.jsonl"), jsonl(legacyIds.map((id, i) => ({ id, at: chainNow - 3600_000, claudeSessionId: i ? "ended-legacy-master" : "active-master", claudeTitle: "Legacy master" }))));
 const chainEnv = { ...process.env };
 delete chainEnv.CODEX_HOME;
+delete chainEnv.CLEF_HOME;
+delete chainEnv.CLEF_CODEX_HOME;
+delete chainEnv.BRIDGE_CODEX_HOME;
 const chainOutput = execFileSync(process.execPath, ["--input-type=module", "-e", String.raw`
   import assert from 'node:assert/strict';
   import os from 'node:os';
@@ -493,9 +538,7 @@ const chainOutput = execFileSync(process.execPath, ["--input-type=module", "-e",
   console.log('PASS chain HTTP fixtures: whole-chain active/history/counts across providers; running/starting/waiting and legacy cleanup protection; rollout > meta > SQLite; never live.usage; no session.chain field');
 `, new URL("../monitor/server.mjs", import.meta.url).href, chainHome, JSON.stringify(legacyIds)], { env: chainEnv, encoding: "utf8", timeout: 30_000 });
 process.stdout.write(chainOutput);
-assert.deepEqual(realFiles.map(hash), before);
 console.log(`PASS all desktop self-checks; fixture directory: ${root}`);
 
 // V3 tests run with a fresh fixture-only home in an isolated process.
-process.stdout.write(execFileSync(process.execPath, [new URL("./v3-selftest.mjs", import.meta.url).pathname], { encoding: "utf8", timeout: 60_000 }));
-assert.deepEqual(realFiles.map(hash), before);
+// v3-selftest.mjs runs separately in the concentrated regression.

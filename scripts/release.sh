@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION="${1:-}"
 if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "Usage: bash scripts/release.sh <X.Y.Z>  (e.g. 1.0.1)" >&2
+  echo "Usage: bash scripts/release.sh <X.Y.Z>  (e.g. 1.1.0)" >&2
   exit 2
 fi
 

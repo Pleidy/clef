@@ -1,0 +1,7 @@
+{"fixture":{"synthetic":true,"awaitingRealReplay":true,"provider":"dsh","scene":"S1-bad-key","version":"0.2.2-rc.5"}}
+{"type":"session","sessionId":"session-b29d2b8a-a458-4074-8767-943078b9f654","cwd":"/private/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-stage0-dsh-U6d1NC/workspace"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"401: {\"message\":\"synthetic invalid API key\",\"type\":\"authentication_error\"}","code":"AUTH"}}}
+{"type":"final","sessionId":"session-b29d2b8a-a458-4074-8767-943078b9f654","reason":{"kind":"error","error":{"message":"401: {\"message\":\"synthetic invalid API key\",\"type\":\"authentication_error\"}","code":"AUTH"}},"text":""}

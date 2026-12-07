@@ -138,9 +138,9 @@ export function sha256File(filePath) {
 export function readCurrentVersion(appRoot = APP_ROOT) {
   try {
     const pkg = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8"));
-    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "1.0.0";
+    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "1.1.0";
   } catch {
-    return "1.0.0";
+    return "1.1.0";
   }
 }
 
@@ -261,7 +261,7 @@ function buildProxyEnv(baseEnv = process.env, settingsReader = readSettings) {
   return out;
 }
 
-async function defaultCurlJson(url, { etag = "", userAgent = "Clef/1.0.0", env = process.env } = {}) {
+async function defaultCurlJson(url, { etag = "", userAgent = `Clef/${readCurrentVersion()}`, env = process.env } = {}) {
   const headerFile = join(UPDATES_DIR, `hdr-${process.pid}-${randomBytes(4).toString("hex")}.txt`);
   mkdirSync(UPDATES_DIR, { recursive: true });
   const args = [
@@ -301,7 +301,7 @@ async function defaultCurlJson(url, { etag = "", userAgent = "Clef/1.0.0", env =
   }
 }
 
-async function defaultCurlDownload(url, destPath, { userAgent = "Clef/1.0.0", env = process.env, maxTimeSec = 180 } = {}) {
+async function defaultCurlDownload(url, destPath, { userAgent = `Clef/${readCurrentVersion()}`, env = process.env, maxTimeSec = 180 } = {}) {
   mkdirSync(join(destPath, ".."), { recursive: true });
   const args = [
     "-fsSL",

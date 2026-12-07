@@ -474,7 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "仅接受有效的 sessionId"); return }
             openTerminal(sessionId: id, reply: replyHandler)
         case "launchCliAuth":
-            guard let provider = body["provider"] as? String, ["codex", "claude", "antigravity"].contains(provider) else { replyHandler(nil, "仅接受 codex / claude / antigravity"); return }
+            guard let provider = body["provider"] as? String else { replyHandler(nil, "provider 必须是字符串"); return }
             launchCliAuth(provider: provider, reply: replyHandler)
         case "revealInFinder", "openWithPreview":
             do {
@@ -499,6 +499,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return url
     }
 
+    private func fetchTerminalCommand(_ body: [String: String], timeout: TimeInterval, reply: @escaping (Any?, String?) -> Void, completion: @escaping (String, String) -> Void) {
+        webView.evaluateJavaScript("document.querySelector('meta[name=\"bridge-token\"]')?.content") { value, error in
+            if let error = error { reply(nil, error.localizedDescription); return }
+            guard let token = value as? String else { reply(nil, "无法读取监听页鉴权令牌，请刷新页面后重试"); return }
+            do {
+                var request = URLRequest(url: serviceURL.appendingPathComponent("api/terminal-command"))
+                request.httpMethod = "POST"
+                request.timeoutInterval = timeout
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue(token, forHTTPHeaderField: "X-Bridge-Token")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                URLSession.shared.dataTask(with: request) { data, response, error in
+                    do {
+                        if let error = error { throw error }
+                        guard let data = data,
+                              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw DesktopError.message("无法读取终端命令") }
+                        guard (response as? HTTPURLResponse)?.statusCode == 200,
+                              let title = root["title"] as? String,
+                              let command = root["command"] as? String else { throw DesktopError.message(root["error"] as? String ?? "无法读取终端命令") }
+                        completion(title, command)
+                    } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
+                }.resume()
+            } catch { reply(nil, error.localizedDescription) }
+        }
+    }
+
     private func launchCliAuth(provider: String, reply: @escaping (Any?, String?) -> Void) {
         let openWithCommand: (String, String) -> Void = { title, command in
             do {
@@ -520,68 +546,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
         }
 
-        if provider == "codex" {
-            openWithCommand("Codex CLI 授权登录", "codex login")
-            return
-        }
-        if provider == "antigravity" {
-            openWithCommand("Antigravity CLI 授权登录", "agy")
-            return
-        }
-        // Claude official OAuth login: isolate third-party relay env and honor HTTP(S) proxy guard if enabled.
-        var request = URLRequest(url: serviceURL.appendingPathComponent("api/settings"))
-        request.timeoutInterval = 5
-        URLSession.shared.dataTask(with: request) { data, _, _ in
-            var proxyExports = ""
-            if let data = data,
-               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let settings = root["settings"] as? [String: Any],
-               let providers = settings["providers"] as? [String: Any],
-               let claude = providers["claude"] as? [String: Any],
-               let guardCfg = claude["proxyGuard"] as? [String: Any],
-               (guardCfg["enabled"] as? Bool) == true,
-               let rawProxy = guardCfg["proxyUrl"] as? String,
-               let u = URLComponents(string: rawProxy.trimmingCharacters(in: .whitespacesAndNewlines)),
-               let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme),
-               u.user == nil, u.password == nil, let host = u.host, !host.isEmpty {
-                let clean = rawProxy.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
-                let q = shellQuote(clean)
-                proxyExports = "HTTP_PROXY=\(q) HTTPS_PROXY=\(q) http_proxy=\(q) https_proxy=\(q) NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' "
-            }
-            let oauthJson = "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\"}}"
-            let cmd = "env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_CUSTOM_HEADERS -u CLAUDE_CODE_OAUTH_TOKEN \(proxyExports)claude --settings \(shellQuote(oauthJson)) auth login"
-            openWithCommand("Claude Code 官方 OAuth 授权", cmd)
-        }.resume()
+        fetchTerminalCommand(["action": "login", "provider": provider], timeout: 5, reply: reply, completion: openWithCommand)
     }
 
     private func openTerminal(sessionId: String, reply: @escaping (Any?, String?) -> Void) {
-        var components = URLComponents(url: serviceURL.appendingPathComponent("api/session"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "id", value: sessionId)]
-        var request = URLRequest(url: components.url!)
-        request.timeoutInterval = 20
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        fetchTerminalCommand(["action": "takeover", "sessionId": sessionId], timeout: 20, reply: reply) { _, command in
             do {
-                if let error = error { throw error }
-                guard (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
-                      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let session = root["session"] as? [String: Any],
-                      let provider = session["provider"] as? String, ["codex", "claude", "antigravity"].contains(provider),
-                      let nativeID = session["nativeSessionId"] as? String, matches(nativeID, "^[0-9a-fA-F-]{8,64}$") else { throw DesktopError.message("会话暂时没有可接管的原生 ID") }
-                let cwd = try self.existingPath(session["cwd"])
-                var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw DesktopError.message("会话目录不存在") }
-                let isolated = session["source"] as? String != "native" && !(session["legacy"] as? Bool ?? false)
-                var command: String
-                switch provider {
-                case "codex": command = (isolated ? "CODEX_HOME=\(shellQuote(dataRoot.appendingPathComponent("codex-home").path)) " : "") + "codex resume \(shellQuote(nativeID))"
-                case "claude": command = "claude --resume \(shellQuote(nativeID))"
-                default: command = "agy --conversation \(shellQuote(nativeID))"
-                }
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("clef-takeover-" + UUID().uuidString)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 let file = directory.appendingPathComponent("takeover.command")
                 let path = self.runtime?.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                let script = "#!/bin/zsh -l\nexport PATH=\(shellQuote(path))\ncd \(shellQuote(cwd.path)) && \(command)\nexec \"${SHELL:-/bin/zsh}\" -l\n"
+                let script = "#!/bin/zsh -l\nexport PATH=\(shellQuote(path))\n\(command)\nexec \"${SHELL:-/bin/zsh}\" -l\n"
                 try script.write(to: file, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
                 DispatchQueue.main.async {
@@ -592,7 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     }
                 }
             } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
-        }.resume()
+        }
     }
 
     private func selectSession(_ id: String) {

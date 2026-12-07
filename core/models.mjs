@@ -1,12 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat, open } from "node:fs/promises";
+
 import { homedir } from "node:os";
-import { join } from "node:path";
+
 import { promisify } from "node:util";
 import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
-import { groupAgyModels, resolveAgyBin } from "../adapters/antigravity.mjs";
-import { PROVIDER_CATALOG } from "../adapters/index.mjs";
+import { PROVIDER_CATALOG, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
 import { normalizeProviderBaseUrl, readSettings } from "./store.mjs";
 
 export const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -35,7 +34,7 @@ export async function readLimitedJson(response, maxBytes = MAX_MODELS_BYTES) {
 
 export function modelsEndpoint(provider) {
   const base = normalizeProviderBaseUrl(provider.baseUrl, provider.protocol);
-  return provider.protocol === "openai" ? `${base}/models` : /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
+  return provider.protocol === "openai-responses" ? `${base}/models` : /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
 }
 
 export function createModelCatalog({ home = homedir(), codexHome = process.env.BRIDGE_CODEX_HOME || BRIDGE_CODEX_HOME,
@@ -45,8 +44,8 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
     if (customProviderId) {
       const custom = settingsReader().customProviders.find((p) => p.id === customProviderId);
       if (!custom) throw new Error("仅接受已保存的 customProviderId");
-      const driver = custom.protocol === "openai" ? "codex" : "claude";
-      if (provider && provider !== driver) throw new Error("自定义服务商与执行端不匹配");
+      const driver = provider || custom.defaultDriver || "";
+      if (driver && !driversForProtocol(custom.protocol).includes(driver)) throw new Error("自定义服务商与执行端不匹配");
       const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.apiKey])).digest("hex");
       return { provider: driver, custom, key: `custom:${custom.id}:${digest}` };
     }
@@ -54,102 +53,8 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
     return { provider, key: provider };
   }
   const fallback = (src) => src.custom
-    ? [...new Set([...(src.custom.models || []), src.custom.plan?.model, src.custom.build?.model].filter(Boolean))].map((id) => item(id))
+    ? [...new Set([...(src.custom.models || []), src.custom.deep?.model, src.custom.standard?.model].filter(Boolean))].map((id) => item(id))
     : PROVIDER_CATALOG[src.provider].models.map((id) => item(id, id, src.provider === "codex" ? null : PROVIDER_CATALOG[src.provider].efforts));
-  async function fetchCodex() {
-    for (const dir of [...new Set([codexHome, join(home, ".codex")])]) {
-      try {
-        const data = JSON.parse(await readFile(join(dir, "models_cache.json"), "utf8"));
-        const models = (Array.isArray(data) ? data : data.models || []).filter((m) => m.visibility === "list" && validModel(m.slug))
-          .map((m) => item(m.slug, m.display_name || m.slug,
-            (m.supported_reasoning_levels || []).map((x) => x.effort).filter((x) => typeof x === "string")));
-        if (models.length) return models;
-      } catch {}
-    }
-    throw new Error("未找到可用的 Codex 本机模型目录");
-  }
-  async function readClaudeModelCatalogCache() {
-    const dir = join(home, ".claude/cache/model-catalog");
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    const candidates = [];
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const filePath = join(dir, entry.name);
-      try {
-        const [raw, info] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
-        const data = JSON.parse(raw);
-        const rawModels = data?.catalog?.config?.models;
-        if (!Array.isArray(rawModels) || rawModels.length === 0) continue;
-        candidates.push({
-          fetchedAt: Number(data?.fetchedAt) || info.mtimeMs || 0,
-          models: rawModels,
-        });
-      } catch {}
-    }
-    if (!candidates.length) return [];
-    candidates.sort((a, b) => b.fetchedAt - a.fetchedAt);
-    const rawModels = candidates[0].models;
-    const ordered = [
-      ...rawModels.filter((m) => m?.section === "main"),
-      ...rawModels.filter((m) => m?.section !== "main"),
-    ];
-    const out = [];
-    const seen = new Set();
-    for (const m of ordered) {
-      const id = typeof m?.id === "string" ? m.id.trim() : "";
-      if (!id || !validModel(id) || seen.has(id)) continue;
-      seen.add(id);
-      const rawEfforts = Array.isArray(m?.runtime?.effort_levels)
-        ? m.runtime.effort_levels
-        : Array.isArray(m?.thinking?.effort_options)
-          ? m.thinking.effort_options.map((x) => x?.id)
-          : [];
-      const efforts = [...new Set(rawEfforts.filter((x) => typeof x === "string" && x.trim()))];
-      const label = typeof m?.name === "string" && m.name.trim() ? m.name.trim() : id;
-      out.push(item(id, label, efforts));
-    }
-    return out;
-  }
-  async function fetchClaude() {
-    const byId = new Map();
-    byId.set("", item("", "跟随 CLI 默认", PROVIDER_CATALOG.claude.efforts));
-    const officialModels = await readClaudeModelCatalogCache();
-    for (const m of officialModels) {
-      if (!byId.has(m.id)) byId.set(m.id, m);
-    }
-    for (const alias of ["opus", "sonnet", "haiku"]) {
-      if (!byId.has(alias)) byId.set(alias, item(alias, alias, PROVIDER_CATALOG.claude.efforts));
-    }
-    const files = [];
-    const root = join(home, ".claude/projects");
-    for (const dir of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-      if (!dir.isDirectory()) continue;
-      const folder = join(root, dir.name);
-      for (const file of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
-        if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
-        const path = join(folder, file.name);
-        const info = await stat(path).catch(() => null);
-        if (info) files.push({ path, ...info });
-      }
-    }
-    for (const file of files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 30)) {
-      let handle;
-      try {
-        handle = await open(file.path, "r");
-        const length = Math.min(file.size, 128 * 1024), buffer = Buffer.alloc(length);
-        await handle.read(buffer, 0, length, file.size - length);
-        for (const line of buffer.toString("utf8").split("\n")) {
-          try {
-            const rec = JSON.parse(line), id = rec.message?.model || rec.requestedModel || rec.model;
-            if (validModel(id) && id && id !== "<synthetic>" && !byId.has(id)) {
-              byId.set(id, item(id, id, PROVIDER_CATALOG.claude.efforts));
-            }
-          } catch {}
-        }
-      } catch {} finally { await handle?.close(); }
-    }
-    return [...byId.values()];
-  }
   async function fetchModels(src) {
     if (src.custom) {
       const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 6000);
@@ -162,14 +67,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
         return (Array.isArray(data.data) ? data.data : []).filter((x) => validModel(x.id) && x.id).map((x) => item(x.id));
       } finally { clearTimeout(timer); }
     }
-    if (src.provider === "codex") return fetchCodex();
-    if (src.provider === "claude") return fetchClaude();
-    const { stdout } = await run(resolveAgyBin(), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: MAX_MODELS_BYTES });
-    const raw = String(stdout).replace(/\x1b\[[0-9;]*m/g, "").split("\n").flatMap((line) => {
-      const match = line.trim().replace(/^[*•]\s+/, "").match(/^([A-Za-z0-9._:/-]+)(?:\s+(.+))?$/);
-      return match && validModel(match[1]) && !/^(id|model|models|available)$/i.test(match[1]) ? [item(match[1], match[2] || match[1])] : [];
-    });
-    return groupAgyModels(raw);
+    return getDescriptor(src.provider).listModels({ home, codexHome, run, item, validModel, maxBytes: MAX_MODELS_BYTES });
   }
   function result(src) {
     const entry = cache.get(src.key);
@@ -196,7 +94,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
   }
   function sources({ provider = "", customProviderId = "" } = {}) {
     if (customProviderId || provider) return [source(provider, customProviderId)];
-    return [...Object.keys(PROVIDER_CATALOG).map((p) => source(p)), ...settingsReader().customProviders.map((p) => source("", p.id))];
+    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.defaultDriver).map((p) => source("", p.id))];
   }
   return {
     get(options = {}) {

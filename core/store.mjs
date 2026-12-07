@@ -8,90 +8,46 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolvePermissionMode } from "./permissions.mjs";
 import {
-  appendFileSync,
-  chmodSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  rmdirSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
+  appendFileSync, closeSync, existsSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
-import { addUsage, normalizeUsage } from "./usage.mjs";
-
-export const APP_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..");
-export const DATA_ROOT = process.env.CLEF_HOME || join(homedir(), ".clef");
-export const BRIDGE_ROOT = DATA_ROOT;
-export const STATE_DIR = join(BRIDGE_ROOT, "state");
-export const SESSIONS_FILE = join(STATE_DIR, "sessions.json");
-export const LIVE_DIR = join(STATE_DIR, "live");
-export const EVENTS_DIR = join(STATE_DIR, "events");
-export const LOGS_DIR = join(STATE_DIR, "logs");
-export const BATCHES_DIR = join(STATE_DIR, "batches");
-export const WORKTREES_DIR = join(STATE_DIR, "worktrees");
-export const MASTERS_DIR = join(STATE_DIR, "masters");
-export const EMPTY_MCP_FILE = join(STATE_DIR, "empty-mcp.json");
-export const MASTER_MCP_FILE = join(STATE_DIR, "master-mcp.json");
-export const SETTINGS_FILE = join(STATE_DIR, "settings.json");
-export const HIDDEN_LEGACY_FILE = join(STATE_DIR, "hidden-legacy.json");
-export const UPDATE_LOCK_FILE = join(STATE_DIR, "update.lock");
+import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
+import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
+import {
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText
+} from "./store-base.mjs";
+export * from "./store-base.mjs";
 
 export const DEFAULT_SETTINGS = {
   defaultProvider: "codex",
+  experimentalProviders: false,
+  workspaceConflictPolicy: "queue",
+  dispatch: { ...DISPATCH_DEFAULTS },
   customProviders: [],
   updater: {
     autoCheck: true,
     autoInstall: false,
   },
-  providers: Object.fromEntries(["codex", "claude", "antigravity"].map((key) => [key, {
-    plan: { model: key === "codex" ? "gpt-6.1-sol" : "", effort: key === "codex" ? "max" : "" },
-    build: { model: key === "codex" ? "gpt-6.1-sol" : "", effort: key === "codex" ? "max" : "" },
-    permissionMode: "auto",
-    defaultCwd: "",
-    allowMasterOrchestration: true,
-    ...(key === "claude" ? {
-      authMode: "native_env",
-      proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] },
-    } : {}),
-  }])),
+  providers: Object.fromEntries(PROVIDER_IDS.map((key) => {
+    const { catalog, defaults } = getDescriptor(key);
+    return [key, {
+      deep: { model: catalog.defaultModel, effort: catalog.defaultEffort },
+      standard: { model: catalog.defaultModel, effort: catalog.defaultEffort },
+      guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode,
+      defaultCwd: "", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
+    }];
+  })),
 };
 
-export const CUSTOM_PROVIDER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-
-export function validateProviderBaseUrl(value) {
-  if (typeof value !== "string" || value.length > 2048) throw new Error("baseUrl 必须是 HTTP(S) URL");
-  let url;
-  try { url = new URL(value); } catch { throw new Error("baseUrl 必须是 HTTP(S) URL"); }
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("baseUrl 仅接受不含凭据、查询参数或片段的 HTTP(S) URL");
-  }
-  return url.href.replace(/\/+$/, "");
-}
-
-export function normalizeProviderBaseUrl(value, protocol = "") {
-  const base = validateProviderBaseUrl(value);
-  if (protocol === "openai" && !/\/v1$/i.test(base)) return `${base}/v1`;
-  return base;
-}
-
 function normalizeProfile(src = {}, def = {}) {
-  const preset = (mode) => ({
-    model: typeof src[mode]?.model === "string" ? src[mode].model : typeof src.model === "string" ? src.model : def[mode]?.model ?? "",
-    effort: typeof src[mode]?.effort === "string" ? src[mode].effort : typeof src.effort === "string" ? src.effort : def[mode]?.effort ?? "",
-  });
+  const preset = (mode, legacy) => Object.fromEntries(["model", "effort"].map((field) =>
+    [field, src[mode]?.[field] ?? src[legacy]?.[field] ?? src[field] ?? def[mode]?.[field] ?? ""]));
   return {
-    plan: preset("plan"), build: preset("build"),
+    deep: preset("deep", "plan"), standard: preset("standard", "build"),
+    guardrails: { enabled: src.guardrails?.enabled ?? def.guardrails?.enabled ?? true,
+      text: typeof src.guardrails?.text === "string" ? src.guardrails.text : def.guardrails?.text ?? "" },
     permissionMode: resolvePermissionMode({ permissionMode: src.permissionMode, readOnly: src.readOnly }, def.permissionMode),
     defaultCwd: typeof src.defaultCwd === "string" ? src.defaultCwd : def.defaultCwd ?? "",
     allowMasterOrchestration: typeof src.allowMasterOrchestration === "boolean" ? src.allowMasterOrchestration : def.allowMasterOrchestration !== false,
@@ -110,95 +66,39 @@ export const CALLER_PREFIX = {
   desktop: "dt",
 };
 
-export function ensureDirs() {
-  for (const d of [STATE_DIR, LIVE_DIR, EVENTS_DIR, LOGS_DIR, BATCHES_DIR, WORKTREES_DIR, MASTERS_DIR]) {
-    mkdirSync(d, { recursive: true });
-  }
-  if (!existsSync(EMPTY_MCP_FILE)) {
-    writeFileSync(EMPTY_MCP_FILE, '{"mcpServers":{}}\n', "utf8");
-  }
-}
-
-/** Cross-process directory lock identical to legacy ~/.claude/mcp/codex-mcp/set-title.mjs. */
-export function withDirLock(targetFile, fn) {
-  const lock = `${targetFile}.lock`;
-  mkdirSync(dirname(targetFile), { recursive: true });
-  for (let i = 0; i < 200; i++) {
-    try {
-      mkdirSync(lock);
-      try {
-        return fn();
-      } finally {
-        try { rmdirSync(lock); } catch {}
-      }
-    } catch (e) {
-      if (e.code !== "EEXIST") return fn();
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > 10000) rmdirSync(lock);
-      } catch {}
-      const until = Date.now() + 25;
-      while (Date.now() < until) {}
-    }
-  }
-  return fn();
-}
-
-export function atomicWriteJson(filePath, obj, { mode } = {}) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  const data = JSON.stringify(obj, null, 2) + "\n";
-  try {
-    if (typeof mode === "number") {
-      writeFileSync(tmp, data, { encoding: "utf8", mode, flag: "wx" });
-      chmodSync(tmp, mode);
-    } else {
-      writeFileSync(tmp, data, "utf8");
-    }
-    renameSync(tmp, filePath);
-    if (typeof mode === "number") chmodSync(filePath, mode);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch {}
-    throw err;
-  }
-}
-
 export function readSettings(settingsPath = SETTINGS_FILE) {
   const raw = readJsonSafe(settingsPath, null);
   const providers = {};
-  for (const key of ["codex", "claude", "antigravity"]) {
+  for (const key of PROVIDER_IDS) {
     const def = DEFAULT_SETTINGS.providers[key];
     const src = raw?.providers?.[key] || {};
     providers[key] = normalizeProfile(src, def);
-    if (key === "claude") {
-      providers[key].authMode = src.authMode === "oauth" ? "oauth" : "native_env";
-      const guard = src.proxyGuard || {};
-      providers[key].proxyGuard = {
-        enabled: guard.enabled === true,
-        proxyUrl: typeof guard.proxyUrl === "string" ? guard.proxyUrl : def.proxyGuard.proxyUrl,
-        allowedRegions: Array.isArray(guard.allowedRegions) ? guard.allowedRegions : [],
-        blockedRegions: Array.isArray(guard.blockedRegions) ? guard.blockedRegions : [],
-      };
+    const descriptor = getDescriptor(key);
+    for (const field of Object.keys(descriptor.defaults.extraProfileFields)) {
+      providers[key][field] = src[field] ?? structuredClone(def[field]);
     }
+    Object.assign(providers[key], descriptor.normalizeProfile?.(src, def));
   }
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
-    .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && ["anthropic", "openai"].includes(p.protocol))
+    .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
     .map((p) => ({
-      id: p.id, name: String(p.name || ""), protocol: p.protocol, baseUrl: String(p.baseUrl || ""),
+      id: p.id, name: String(p.name || ""), protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver || legacyDefaultDriver(p.protocol) || driversForProtocol(normalizeCustomProtocol(p.protocol))[0] || "", baseUrl: String(p.baseUrl || ""),
       apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
-      plan: { model: p.plan?.model ?? p.model ?? "", effort: p.plan?.effort ?? p.effort ?? "" },
-      build: { model: p.build?.model ?? p.model ?? "", effort: p.build?.effort ?? p.effort ?? "" },
+      deep: { model: p.deep?.model ?? p.plan?.model ?? p.model ?? "", effort: p.deep?.effort ?? p.plan?.effort ?? p.effort ?? "" },
+      standard: { model: p.standard?.model ?? p.build?.model ?? p.model ?? "", effort: p.standard?.effort ?? p.build?.effort ?? p.effort ?? "" },
+      guardrails: { enabled: p.guardrails?.enabled !== false, text: typeof p.guardrails?.text === "string" ? p.guardrails.text : "" },
       ...(p.permissionMode || p.readOnly === true ? { permissionMode: resolvePermissionMode(p) } : {}),
       ...(typeof p.defaultCwd === "string" && p.defaultCwd ? { defaultCwd: p.defaultCwd } : {}),
       ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
       models: Array.isArray(p.models) ? p.models.filter((m) => typeof m === "string") : [],
     }));
-  const dp = ["codex", "claude", "antigravity"].includes(raw?.defaultProvider) ? raw.defaultProvider : DEFAULT_SETTINGS.defaultProvider;
+  const dp = PROVIDER_IDS.includes(raw?.defaultProvider) ? raw.defaultProvider : DEFAULT_SETTINGS.defaultProvider;
   const rawUpdater = raw?.updater && typeof raw.updater === "object" ? raw.updater : {};
   const updater = {
     autoCheck: typeof rawUpdater.autoCheck === "boolean" ? rawUpdater.autoCheck : DEFAULT_SETTINGS.updater.autoCheck,
     autoInstall: typeof rawUpdater.autoInstall === "boolean" ? rawUpdater.autoInstall : DEFAULT_SETTINGS.updater.autoInstall,
   };
-  return { defaultProvider: dp, providers, customProviders, updater };
+  return { defaultProvider: dp, experimentalProviders: raw?.experimentalProviders === true, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
 }
 
 export function sanitizeSettingsForPublic(settings) {
@@ -212,22 +112,28 @@ export function sanitizeSettingsForPublic(settings) {
 
 function mergeProfile(previous, patch) {
   const next = { ...previous, ...patch };
-  for (const mode of ["plan", "build"]) {
-    next[mode] = { ...previous[mode], ...patch[mode] };
+  for (const mode of ["deep", "standard"]) {
+    const preset = patch[mode] ?? patch[mode === "deep" ? "plan" : "build"];
+    next[mode] = { ...previous[mode], ...preset };
     for (const field of ["model", "effort"]) {
-      if (typeof patch[field] === "string" && patch[mode]?.[field] === undefined) next[mode][field] = patch[field];
+      if (typeof patch[field] === "string" && preset?.[field] === undefined) next[mode][field] = patch[field];
     }
   }
   next.permissionMode = resolvePermissionMode(patch, previous.permissionMode);
   delete next.model; delete next.effort; delete next.readOnly;
+  delete next.plan; delete next.build;
+  next.guardrails = { enabled: true, text: "", ...previous.guardrails, ...patch.guardrails };
   if (patch.proxyGuard) next.proxyGuard = { ...previous.proxyGuard, ...patch.proxyGuard };
   return next;
 }
 
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
-  if (["codex", "claude", "antigravity"].includes(next?.defaultProvider)) merged.defaultProvider = next.defaultProvider;
-  for (const key of ["codex", "claude", "antigravity"]) {
+  if (typeof next?.experimentalProviders === "boolean") merged.experimentalProviders = next.experimentalProviders;
+  if (PROVIDER_IDS.includes(next?.defaultProvider)) merged.defaultProvider = next.defaultProvider;
+  if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
+  if (next?.dispatch) merged.dispatch = { ...merged.dispatch, ...next.dispatch };
+  for (const key of PROVIDER_IDS) {
     const patch = next?.providers?.[key];
     if (patch && typeof patch === "object") merged.providers[key] = mergeProfile(merged.providers[key], patch);
   }
@@ -239,11 +145,18 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       if (!CUSTOM_PROVIDER_ID_RE.test(id) || ids.has(id)) throw new Error("自定义服务商 ID 无效或重复");
       ids.add(id);
       const previous = old.get(id);
-      const base = previous || { plan: { model: "", effort: "" }, build: { model: "", effort: "" } };
+      const base = previous || { deep: { model: "", effort: "" }, standard: { model: "", effort: "" }, guardrails: { enabled: true, text: "" } };
       const item = mergeProfile(base, { ...patch, id, permissionMode: patch.permissionMode || previous?.permissionMode });
       if (patch.permissionMode === "" || (!patch.permissionMode && !previous?.permissionMode && patch.readOnly !== true)) delete item.permissionMode;
       if (!item.defaultCwd) delete item.defaultCwd;
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
+      item.protocol = normalizeCustomProtocol(item.protocol);
+      item.defaultDriver = item.defaultDriver || legacyDefaultDriver(item.protocol) || driversForProtocol(item.protocol)[0] || "";
+      if (!CUSTOM_PROTOCOLS.includes(item.protocol)) throw new Error("无效的服务商协议");
+      const drivers = driversForProtocol(item.protocol);
+      if (typeof item.defaultDriver !== "string" || (item.defaultDriver ? !drivers.includes(item.defaultDriver) : drivers.length > 0)) {
+        throw new Error("默认执行端与服务商协议不匹配");
+      }
       item.apiKey = typeof patch.apiKey === "string" && patch.apiKey !== "" ? patch.apiKey : previous?.apiKey || "";
       delete item.hasApiKey; delete item.apiKeyMasked;
       return item;
@@ -257,49 +170,6 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   }
   atomicWriteJson(settingsPath, merged, { mode: 0o600 });
   return readSettings(settingsPath);
-}
-
-export function ensureMasterMcpFile(nodePath = process.execPath, targetPath = MASTER_MCP_FILE) {
-  ensureDirs();
-  const mcpServerPath = join(APP_ROOT, "mcp", "server.mjs");
-  const cfg = {
-    mcpServers: {
-      clef: {
-        command: nodePath,
-        args: [mcpServerPath],
-        env: {
-          AGENT_BRIDGE_CALLER: "claude",
-        },
-      },
-    },
-  };
-  atomicWriteJson(targetPath, cfg, { mode: 0o600 });
-  return targetPath;
-}
-
-export function readJsonSafe(filePath, fallback) {
-  try {
-    if (!existsSync(filePath)) return fallback;
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
-    return fallback;
-  }
-}
-
-export function truncateText(text, maxChars = 600) {
-  if (typeof text !== "string") return "";
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}…`;
-}
-
-export function isPidAlive(pid) {
-  if (!pid || typeof pid !== "number" || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Git repo name (worktree-aware) or folder name; "无" for scratch/temp/home. */
@@ -370,12 +240,13 @@ export function formatSessionTitle({ caller = "cli", cwd = "", masterTitle = "",
 // ---------------------------------------------------------------------------
 
 export function readSessionsIndex() {
-  return readJsonSafe(SESSIONS_FILE, { sessions: {} });
+  const index = readJsonSafe(SESSIONS_FILE, { sessions: {} });
+  return { ...index, sessions: Object.fromEntries(Object.entries(index.sessions || {}).map(([id, session]) => [id, migrateLineage(session, index.sessions)])) };
 }
 
 export function getSessionMeta(sessionId) {
   const idx = readSessionsIndex();
-  return idx.sessions?.[sessionId] || null;
+  return Object.hasOwn(idx.sessions || {}, sessionId) ? idx.sessions[sessionId] : null;
 }
 
 export function findSessionByNativeId(nativeId) {
@@ -387,13 +258,17 @@ export function findSessionByNativeId(nativeId) {
   return null;
 }
 
-export function upsertSessionMeta(sessionId, patch) {
+export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
   ensureDirs();
   return withDirLock(SESSIONS_FILE, () => {
     const idx = readSessionsIndex();
     if (!idx.sessions) idx.sessions = {};
     const prev = idx.sessions[sessionId] || { sessionId, createdAtMs: Date.now() };
+    if (expectedTurnId && ((prev.activeTurnId && prev.activeTurnId !== expectedTurnId) ||
+        (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== expectedTurnId))) return prev;
+    const live = readLiveState(sessionId);
     const next = { ...prev, ...patch, sessionId, updatedAtMs: Date.now() };
+    if (expectedTurnId && live?.turnId === expectedTurnId && live.status === "interrupting" && ["starting", "running"].includes(next.status)) next.status = "interrupting";
     idx.sessions[sessionId] = next;
     atomicWriteJson(SESSIONS_FILE, idx);
     return next;
@@ -420,14 +295,99 @@ export function readLiveState(sessionId) {
   return readJsonSafe(livePath(sessionId), null);
 }
 
-export function writeLiveState(sessionId, data) {
+export function writeLiveState(sessionId, data, { expectedTurnId = data.turnId, allowNewTurn = false, locked = false } = {}) {
   ensureDirs();
-  atomicWriteJson(livePath(sessionId), { ...data, updatedAtMs: Date.now() });
+  const write = () => {
+    const current = readLiveState(sessionId);
+    if (!allowNewTurn && expectedTurnId && current?.turnId && current.turnId !== expectedTurnId) return false;
+    // Late stream flushes must not turn an interrupt request back into "running".
+    const status = current?.turnId === data.turnId && current?.status === "interrupting" &&
+      ["starting", "running"].includes(data.status) ? "interrupting" : data.status;
+    const interrupt = current && current.turnId === data.turnId && current.interruptReason ? { interruptReason: current.interruptReason } : {};
+    atomicWriteJson(livePath(sessionId), { ...interrupt, ...data, status, updatedAtMs: Date.now() });
+    return true;
+  };
+  return locked ? write() : withDirLock(livePath(sessionId), write);
+}
+
+/** Strip OSC (including clipboard and proprietary commands), retaining SGR/text. */
+export function stripTerminalOsc(text) {
+  return String(text).replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, "");
+}
+
+export function sanitizeTerminalValue(value) {
+  if (typeof value === "string") return stripTerminalOsc(value);
+  if (Array.isArray(value)) return value.map(sanitizeTerminalValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeTerminalValue(v)]));
+  return value;
+}
+
+function appendRotating(file, text) {
+  withDirLock(file, () => {
+    let size = 0;
+    try { size = statSync(file).size; } catch {}
+    if (size && size + Buffer.byteLength(text) > ROTATE_BYTES) renameSync(file, `${file}.old`);
+    appendFileSync(file, text, "utf8");
+  });
+}
+
+export function appendLog(sessionId, text) {
+  ensureDirs();
+  const safe = stripTerminalOsc(text);
+  // Split abnormally long output so a single write cannot bypass the size cap.
+  for (let i = 0; i < safe.length; i += ROTATE_BYTES / 4) appendRotating(logPath(sessionId), safe.slice(i, i + ROTATE_BYTES / 4));
 }
 
 export function appendEvent(sessionId, evt) {
   ensureDirs();
-  appendFileSync(eventsPath(sessionId), JSON.stringify({ ts: Date.now(), ...evt }) + "\n", "utf8");
+  appendRotating(eventsPath(sessionId), JSON.stringify(sanitizeTerminalValue({ ts: Date.now(), ...evt })) + "\n");
+}
+
+export function isPlatformMaster(session) {
+  return session?.sessionRole === "master" && session?.masterSessionId === session?.sessionId;
+}
+
+export function canQueueSession(session) {
+  return Boolean(session && !session.readonlyNative && (!session.masterSessionId || isPlatformMaster(session)));
+}
+
+export function queuePath(sessionId) {
+  if (!/^[a-zA-Z0-9_-]{1,120}$/.test(sessionId)) throw new Error("无效的 sessionId");
+  return join(QUEUE_DIR, `${sessionId}.json`);
+}
+
+export function readQueuedMessages(sessionId) {
+  return readJsonSafe(queuePath(sessionId), []);
+}
+
+export function updateQueue(sessionId, fn) {
+  const file = queuePath(sessionId);
+  return withDirLock(file, () => {
+    const queue = readQueuedMessages(sessionId);
+    const result = fn(queue);
+    atomicWriteJson(file, queue);
+    return result;
+  });
+}
+
+export function enqueueMessage(sessionId, { prompt, immediate = false } = {}) {
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 200_000) throw new Error("排队消息不能为空或超过 200000 字");
+  return updateQueue(sessionId, (queue) => {
+    if (queue.length >= 20) throw new Error("最多可排队 20 条消息");
+    const item = { id: randomUUID(), prompt, immediate: immediate === true, createdAtMs: Date.now() };
+    queue.push(item);
+    return item;
+  });
+}
+
+export function removeQueuedMessage(sessionId, id) {
+  return updateQueue(sessionId, (queue) => {
+    const index = queue.findIndex((item) => item.id === id);
+    if (index < 0) return false;
+    if (queue[index].dispatchId && Date.now() - queue[index].dispatchAtMs < 30_000) throw new Error("消息正在发送，暂时无法撤回");
+    queue.splice(index, 1);
+    return true;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +437,18 @@ export function hideLegacySession(id) {
 
 export function deleteBridgeSession(sessionId) {
   ensureDirs();
+  const live = readLiveState(sessionId);
+  if (["queued", "starting", "running", "interrupting"].includes(live?.status)) return false;
+  for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
+    const path = join(WORKSPACES_DIR, file);
+    withDirLock(path, () => {
+      const ledger = readJsonSafe(path, null);
+      if (!ledger) return;
+      ledger.active = (ledger.active || []).filter((item) => item.sessionId !== sessionId);
+      ledger.queue = (ledger.queue || []).filter((item) => item.sessionId !== sessionId);
+      atomicWriteJson(path, ledger, { mode: 0o600 });
+    });
+  }
   let removed = false;
   withDirLock(SESSIONS_FILE, () => {
     const idx = readSessionsIndex();
@@ -486,7 +458,7 @@ export function deleteBridgeSession(sessionId) {
       removed = true;
     }
   });
-  for (const fp of [livePath(sessionId), eventsPath(sessionId), logPath(sessionId)]) {
+  for (const fp of [livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
     try { rmSync(fp, { force: true }); } catch {}
   }
   try {
@@ -524,7 +496,29 @@ const HIGH_RISK_RE = new RegExp(
   "i"
 );
 
-const QUESTION_TAIL_RE = /(请确认|请选择|请决定|请指示|是否继续|是否允许|要不要|需要你确认|等待你确认|待确认|which option|please confirm|how would you like|would you like me to|should i proceed|do you want me to)/i;
+function cleanQuestionBody(body) {
+  const text = body.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  if (!/^[{\[]/.test(text)) return text;
+  return text.replace(/"(?:question|options|impact|risk)"\s*:/g, "")
+    .replace(/[{}\[\]"]/g, "").replace(/\\n/g, "\n").replace(/\\"/g, '"')
+    .replace(/^[\s,]+|[\s,]+$/g, "").trim();
+}
+
+function recoverQuestionBody(body) {
+  const decode = (value = "") => {
+    try { return JSON.parse(`"${value}"`); }
+    catch { return value.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\"); }
+  };
+  const question = body.match(/"question"\s*:\s*"([\s\S]*?)"\s*(?:,\s*"(?:options|impact|risk)"|\s*})/);
+  const options = body.match(/"options"\s*:\s*\[([\s\S]*?)\]/);
+  const impact = body.match(/"impact"\s*:\s*"([\s\S]*?)"\s*(?:,\s*"(?:question|options|risk)"|\s*})/);
+  return {
+    question: question ? decode(question[1]) : cleanQuestionBody(body),
+    options: options ? [...options[1].matchAll(/"((?:\\.|[^"\\])*)"/g)].map((match) => decode(match[1])) : [],
+    impact: impact ? decode(impact[1]) : "",
+    risk: body.match(/"risk"\s*:\s*"(normal|high)"/i)?.[1] || "",
+  };
+}
 
 /**
  * Inspect ONLY the final message of a completed turn to determine if the worker
@@ -545,16 +539,18 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
     try {
       parsed = JSON.parse(rawBody);
     } catch {
-      parsed = { question: rawBody };
+      parsed = recoverQuestionBody(rawBody);
     }
-    const question = String(parsed?.question || rawBody || "").trim();
+    const question = String(parsed?.question || cleanQuestionBody(rawBody) || "等待主会话确认").trim();
     const options = Array.isArray(parsed?.options) ? parsed.options.map((x) => String(x)) : [];
     const impact = String(parsed?.impact || "").trim();
-    const bodyRisk = String(parsed?.risk || declaredRisk || "").toLowerCase();
+    const bodyRisk = String(parsed?.risk || "").trim().toLowerCase();
 
     // Conservative monotonic rule: unknown -> high; high-risk keywords only upgrade
-    let riskLevel = bodyRisk === "normal" ? "normal" : "high";
-    if (HIGH_RISK_RE.test(`${question} ${impact} ${text}`) || hasDenied) {
+    let riskLevel = declaredRisk !== "high" && bodyRisk !== "high" &&
+      [declaredRisk, bodyRisk].every((risk) => !risk || risk === "normal") &&
+      (declaredRisk === "normal" || bodyRisk === "normal") ? "normal" : "high";
+    if (HIGH_RISK_RE.test(`${question} ${options.join(" ")} ${impact}`) || hasDenied) {
       riskLevel = "high";
     }
     return {
@@ -567,34 +563,8 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
     };
   }
 
-  // 2. Denied operations without completing the task -> always high risk
-  if (hasDenied && (!text || QUESTION_TAIL_RE.test(text.slice(-600)))) {
-    const deniedSummary = deniedActions
-      .map((d) => d.command || d.display_name || d.tool_name || d.action || JSON.stringify(d))
-      .join("; ");
-    return {
-      waitingInput: true,
-      riskLevel: "high",
-      question: text || `子会话有操作被权限模式拒绝：${deniedSummary}`,
-      options: [],
-      impact: `被拒绝的操作：${deniedSummary}`,
-      recommendedAction: "ask_user_first",
-    };
-  }
-
-  // 3. Unstructured question at the tail of the final message -> conservative default "high"
-  const tail = text.slice(-500);
-  if (text && QUESTION_TAIL_RE.test(tail) && (tail.includes("？") || tail.includes("?") || /^\s*([1-9][.)、]|[-*]\s)/m.test(tail))) {
-    return {
-      waitingInput: true,
-      riskLevel: "high",
-      question: truncateText(tail, 800),
-      options: [],
-      impact: HIGH_RISK_RE.test(text) ? "涉及潜在高风险或不可逆操作" : "未明确标注风险等级，按保守策略升级为用户确认",
-      recommendedAction: "ask_user_first",
-    };
-  }
-
+  // Report prose and permission-denial records are not requests for user input.
+  // Only the bridge protocol tag can pause a completed turn for a decision.
   return {
     waitingInput: false,
     riskLevel: null,
@@ -730,6 +700,7 @@ function applyBridgeEvent(entry, ev) {
 
   if (ev.type === "turn_complete") {
     t.status = ev.status || "completed";
+    t.stopCause = ev.stopCause || null;
     t.completedAtMs = ts;
     t.durationMs = ev.durationMs ?? (t.startedAtMs ? Math.max(0, ts - t.startedAtMs) : null);
     if (ev.finalMessage) {
@@ -755,16 +726,15 @@ function applyBridgeEvent(entry, ev) {
         }
       }
     }
-    if (ev.questionInfo?.waitingInput) {
+    if (ev.resolved) {
+      t.questionInfo = null;
+    } else if (ev.questionInfo?.waitingInput) {
       t.questionInfo = ev.questionInfo;
     }
     if (ev.usage) {
       const prov = entry.provider || ev.provider || "";
-      if (prov === "codex") {
-        entry.usage = normalizeUsage("codex", ev.usage) || entry.usage;
-      } else if (prov === "claude") {
-        entry.usage = addUsage(entry.usage, normalizeUsage("claude", ev.usage));
-      }
+      const merged = getDescriptor(prov)?.mergeUsage?.({ usage: entry.usage }, ev.usage);
+      if (merged?.usage) entry.usage = merged.usage;
     }
   }
 }

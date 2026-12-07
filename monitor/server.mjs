@@ -30,16 +30,17 @@ try {
 const LEGACY_RUNS_FILE = join(homedir(), ".cache", "codex-bridge", "claude-runs.jsonl");
 const LEGACY_CODEX_DB = join(homedir(), ".codex", "state_5.sqlite");
 let legacyCache = { mtimeMs: 0, size: 0, dbMtimeMs: 0, items: [] };
-import { BRIDGE_CODEX_HOME, parseCodexRolloutIncremental, takeoverCommand as codexTakeover } from "../adapters/codex.mjs";
-import { takeoverCommand as claudeTakeover } from "../adapters/claude.mjs";
-import { takeoverCommand as agyTakeover } from "../adapters/antigravity.mjs";
-import { PROVIDER_CATALOG } from "../adapters/index.mjs";
+import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
+import { PROVIDER_CATALOG, PROVIDER_IDS, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
 import { modelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
-import { APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
-import { interruptSession, startWorkerSession } from "../core/runner.mjs";
+import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
+import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
+import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
+import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
@@ -75,28 +76,12 @@ const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
 
-const CALLER_LABEL = {
-  claude: "Claude",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  cli: "CLI",
-  desktop: "Desktop",
-};
+const CALLER_LABEL = { ...Object.fromEntries(PROVIDER_IDS.map((id) => [id, getDescriptor(id).label])), cli: "CLI", desktop: "Desktop" };
 
-const PROVIDER_LABEL = {
-  codex: "Codex",
-  antigravity: "Antigravity",
-  claude: "Claude",
-};
+const PROVIDER_LABEL = Object.fromEntries(PROVIDER_IDS.map((id) => [id, getDescriptor(id).label]));
 
 function takeoverFor(provider, nativeId, cwd, legacy = false) {
-  if (!nativeId) return "";
-  if (provider === "codex") {
-    return codexTakeover(nativeId, cwd, legacy);
-  }
-  if (provider === "claude") return claudeTakeover(nativeId, cwd);
-  if (provider === "antigravity") return agyTakeover(nativeId, cwd);
-  return "";
+  return nativeId ? getDescriptor(provider)?.takeoverCommand?.(nativeId, cwd, legacy) || "" : "";
 }
 
 function queryLegacyCodexDb(ids) {
@@ -295,6 +280,7 @@ function computeSmartRunningStep(live, turns, now) {
 function collectMasterSessionIds(masterSessionId) {
   const idSet = new Set();
   if (!masterSessionId) return idSet;
+  idSet.add(masterSessionId);
   const tracked = readMasterAssociation(masterSessionId);
   if (tracked) {
     for (const sid of tracked.sessionIds || []) idSet.add(sid);
@@ -317,10 +303,10 @@ function loadSessionTimeline(meta, live) {
   const provider = meta.provider || live?.provider || "codex";
 
   // Lossless Codex native rollout reader (also captures manual `codex resume` turns!)
-  if (provider === "codex" && meta.nativeSessionId) {
-    const rollout = parseCodexRolloutIncremental(meta.nativeSessionId);
+  if (getDescriptor(provider)?.liveTimeline && meta.nativeSessionId) {
+    const rollout = getDescriptor(provider).liveTimeline(meta.nativeSessionId);
     if (rollout.turns.length || rollout.usage) {
-      return { ...rollout, source: "codex-rollout" };
+      return rollout;
     }
   }
   const evs = parseBridgeEventsIncremental(eventsPath(sid), provider);
@@ -344,15 +330,15 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   ) {
     status = "starting";
   }
-  if (status === "running" || status === "starting") {
+  if (["running", "starting", "interrupting"].includes(status)) {
     const deadPid = live?.pid && !isPidAlive(live.pid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
     const neverStarted = status === "starting" && !live && now - (meta.updatedAtMs || 0) > 15_000;
     if (deadPid || neverStarted) status = "failed";
   }
 
   // Only parse timeline on detail view, active/recently updated sessions, or older bridge sessions lacking cached meta.usage
-  const isFresh = status === "running" || status === "starting" || now - (meta.updatedAtMs || 0) < 30 * 60 * 1000;
-  const needBackfillUsage = !meta.legacy && !meta.usage && (provider === "codex" || provider === "claude");
+  const isFresh = ["running", "starting", "interrupting"].includes(status) || now - (meta.updatedAtMs || 0) < 30 * 60 * 1000;
+  const needBackfillUsage = !meta.legacy && !meta.usage && Boolean(getDescriptor(provider)?.normalizeUsage);
   const timeline = includeDetail || isFresh || needBackfillUsage
     ? loadSessionTimeline(meta, live)
     : { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0 };
@@ -362,7 +348,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   // If user manually resumed a Codex session in terminal (active within last 15 min), reflect running state
   const rolloutActiveMs = lastTurn?.lastActivityAtMs || lastTurn?.startedAtMs || 0;
   if (
-    provider === "codex" &&
+    getDescriptor(provider)?.liveTimeline &&
     lastTurn &&
     lastTurn.status === "running" &&
     status === "completed" &&
@@ -373,8 +359,10 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   }
 
   let currentStep = null;
-  if (status === "running" || status === "starting") {
+  if (["running", "starting", "interrupting"].includes(status)) {
     currentStep = computeSmartRunningStep(live, timeline.turns, now);
+  } else if (status === "queued") {
+    currentStep = { kind: "queued", label: "排队等待工作区释放" };
   } else if (status === "waiting_input") {
     const q = live?.questionInfo || meta.questionInfo || lastTurn?.questionInfo;
     currentStep = {
@@ -391,7 +379,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     const finalMsg = live?.finalMessage || lastTurn?.finalMessage || meta.lastFinalMessage || "";
     currentStep = {
       kind: "done",
-      label: timeline.totalTurns ? `已完成（共 ${timeline.totalTurns} 轮）` : "已完成",
+      label: live?.resolvedReason ? live.currentStep?.label || "已处理" : timeline.totalTurns ? `已完成（共 ${timeline.totalTurns} 轮）` : "已完成",
       detail: truncateText(finalMsg, 220),
     };
   }
@@ -438,7 +426,14 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     sandbox: resolvedSandbox,
     readOnly: isReadOnly,
     permissionMode: meta.permissionMode || live?.permissionMode || inferredPermissionMode,
-    taskMode: meta.taskMode || live?.taskMode || "build",
+    modelTier: meta.modelTier || live?.modelTier || (["deep", "plan"].includes(meta.taskMode || live?.taskMode) ? "deep" : "standard"),
+    taskIntent: live?.taskIntent || meta.taskIntent || "write", mode: meta.mode || "new",
+    worktreeRoot: meta.worktreeRoot || live?.worktreeRoot || "",
+    queueInfo: live?.queueInfo || meta.queueInfo || null,
+    isolation: meta.isolation ? { ...meta.isolation, ...(includeDetail ? { diff: inspectWorktreeDiff(meta.isolation) } : {}) } : null,
+    roleLabel: meta.roleLabel || "", runId: meta.runId || "", runTitle: meta.runTitle || "", workflowStage: meta.workflowStage || "",
+    ...Object.fromEntries(["rootSessionId", "parentSessionId", "depth", "promptHash"].filter((key) => meta[key] !== undefined).map((key) => [key, meta[key]])),
+    dispatchBudget: (() => { const tree = !isDispatchMaster(meta) && readDispatchTree(meta.rootSessionId); return tree?.schemaVersion === 2 ? { used: tree.used, limit: tree.limit } : undefined; })(),
     customProviderId: meta.customProviderId || live?.customProviderId || "",
     forkedFromId: meta.forkedFromId || null,
     batchId: meta.batchId || live?.batchId || null,
@@ -460,6 +455,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     fileSize: timeline.fileSize || 0,
     lastTurnStepsCount: lastTurn?.steps?.length || 0,
     error: status === "failed" ? live?.error || meta.error || null : null,
+    stopCause: live?.stopCause || meta.stopCause || lastTurn?.stopCause || null,
     takeoverCommand: takeoverFor(provider, nativeSessionId, cwd, Boolean(meta.legacy)),
     createdAtMs: meta.createdAtMs || meta.updatedAtMs || now,
     updatedAtMs: Math.max(meta.updatedAtMs || 0, live?.updatedAtMs || 0, lastTurn?.lastActivityAtMs || 0) || now,
@@ -469,7 +465,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
 
   let liveStream = null;
   if (
-    (status === "running" || status === "starting") &&
+    (["running", "starting", "interrupting"].includes(status)) &&
     live?.stream &&
     typeof live.stream === "object" &&
     lastTurn?.status === "running" &&
@@ -494,7 +490,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   };
 }
 
-const active = (s) => ["running", "starting", "waiting_input"].includes(s.status);
+const active = (s) => ["queued", "running", "starting", "interrupting", "waiting_input"].includes(s.status);
 function activeRowFilter(sessions) {
   const activeMasters = new Set(sessions.filter(active).map((s) => s.masterSessionId).filter(Boolean));
   return (s) => active(s) || Boolean(s.masterSessionId && activeMasters.has(s.masterSessionId));
@@ -524,13 +520,13 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
   }
   for (const [id, chain] of chains) {
     const root = byId.get(id);
-    const caller = chain.find((s) => ["codex", "claude", "antigravity"].includes(s.masterCaller))?.masterCaller;
+    const caller = chain.find((s) => PROVIDER_IDS.includes(s.masterCaller))?.masterCaller;
     owners.set(id, root?.provider || caller || chain[0].provider);
   }
   for (const session of allBridge) session.chainOwner = owners.get(session.masterSessionId) ||
-    (["codex", "claude", "antigravity"].includes(session.masterCaller) ? session.masterCaller : session.provider);
+    (PROVIDER_IDS.includes(session.masterCaller) ? session.masterCaller : session.provider);
   const isActiveRow = activeRowFilter(allBridge);
-  const running = (s) => !s.readonlyNative && ["running", "starting"].includes(s.status);
+  const running = (s) => !s.readonlyNative && ["running", "starting", "interrupting"].includes(s.status);
   const waitingHigh = (s) => !s.readonlyNative && s.status === "waiting_input" && s.questionInfo?.riskLevel === "high";
   // Desktop badges/notifications always see all bridge tasks, independent of UI filters.
   const desktop = {
@@ -548,7 +544,7 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
 
   const includeNative = source !== "bridge" && !(scope === "current" && masterSessionId) && (caller === "all" || caller === "native");
   const native = includeNative ? nativeSessions.list({ excludeIds: seenIds, provider, limitPerProvider: 30 }) : { sessions: [], counts: { codex: 0, claude: 0 } };
-  const nativeCount = provider === "all" ? native.counts.codex + native.counts.claude : native.counts[provider] || 0;
+  const nativeCount = provider === "all" ? Object.values(native.counts).reduce((sum, count) => sum + count, 0) : native.counts[provider] || 0;
   const counts = {
     all: bridge.length + nativeCount,
     active: bridge.filter(isActiveRow).length,
@@ -577,14 +573,14 @@ function inspectWorktreeDiff(task) {
   let shortstat = "";
   let files = [];
   try {
-    shortstat = execFileSync("git", ["-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
+    shortstat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
     }).trim();
   } catch {}
   try {
-    const raw = execFileSync("git", ["-C", task.worktree, "status", "--short"], {
+    const raw = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "status", "--short"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
@@ -607,9 +603,11 @@ function buildBatchInfo(batchId) {
       provider: t.provider,
       sessionId: t.sessionId,
       state: live?.status || t.state,
-      branch: t.branch,
+      branch: t.retainedBranch || t.branch,
       worktree: t.worktree,
       base: t.base,
+      cleanedAtMs: t.cleanedAtMs || null,
+      branchRetained: Boolean(t.branchRetained),
       durationMs: live?.durationMs || t.durationMs || null,
       diff,
     };
@@ -633,6 +631,8 @@ export async function buildSingleDetail(inputId) {
   }
   const session = meta ? buildSessionRecord(meta, { includeDetail: true }) : await nativeSessions.detail(inputId);
   if (!session) return null;
+  session.queuedMessages = meta && !session.legacy ? readQueuedMessages(session.sessionId) : [];
+  session.canQueue = canQueueSession(session);
   if (session.batchId) {
     session.batchInfo = buildBatchInfo(session.batchId);
   }
@@ -640,6 +640,10 @@ export async function buildSingleDetail(inputId) {
   const lastStep = lastTurn?.steps?.[lastTurn.steps.length - 1] || null;
   const etag = [
     session.sessionId,
+    JSON.stringify(session.queuedMessages),
+    JSON.stringify(session.isolation),
+    JSON.stringify(session.queueInfo),
+    JSON.stringify(session.batchInfo?.tasks?.map((t) => t.cleanedAtMs) || []),
     session.title,
     session.status,
     session.updatedAtMs,
@@ -661,7 +665,7 @@ export async function buildSingleDetail(inputId) {
     session.currentStep?.startedAtMs || "",
     session.liveStream ? `${(session.liveStream.text || "").length}:${(session.liveStream.thinking || "").length}:${session.liveStream.thinkingTokens || 0}:${session.liveStream.activeTool || ""}` : "",
   ].join("|");
-  return { sessionId: session.sessionId, session, etag };
+  return { sessionId: session.sessionId, session, queuedMessages: session.queuedMessages, etag };
 }
 
 const MODEL_NAME_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
@@ -690,18 +694,28 @@ function validateModel(model) {
   return model;
 }
 function validateEffort(effort, provider) {
+  if (!provider) {
+    if (typeof effort !== "string" || (effort && !/^[a-z]{1,16}$/.test(effort))) throw new Error("无效的思考强度");
+    return effort;
+  }
   const supported = provider === "codex" ? ["", "none", "minimal", ...PROVIDER_CATALOG.codex.efforts] : PROVIDER_CATALOG[provider]?.efforts || [""];
   if (typeof effort !== "string" || !supported.includes(effort)) throw new Error("无效的思考强度");
   return effort;
 }
 function validateProfile(cfg, provider, extra = []) {
-  objectFields(cfg, ["plan", "build", "model", "effort", "readOnly", "permissionMode", "defaultCwd", "allowMasterOrchestration", ...extra], "服务商配置");
+  objectFields(cfg, ["deep", "standard", "plan", "build", "guardrails", "model", "effort", "readOnly", "permissionMode", "defaultCwd", "allowMasterOrchestration", ...extra], "服务商配置");
   const out = {};
-  for (const mode of ["plan", "build"]) if (cfg[mode] !== undefined) {
+  for (const mode of ["deep", "standard", "plan", "build"]) if (cfg[mode] !== undefined) {
     objectFields(cfg[mode], ["model", "effort"], mode);
     out[mode] = {};
     if (cfg[mode].model !== undefined) out[mode].model = validateModel(cfg[mode].model);
     if (cfg[mode].effort !== undefined) out[mode].effort = validateEffort(cfg[mode].effort, provider);
+  }
+  if (cfg.guardrails !== undefined) {
+    objectFields(cfg.guardrails, ["enabled", "text"], "guardrails");
+    if (cfg.guardrails.enabled !== undefined && typeof cfg.guardrails.enabled !== "boolean") throw new Error("guardrails.enabled 必须为布尔值");
+    if (cfg.guardrails.text !== undefined && typeof cfg.guardrails.text !== "string") throw new Error("guardrails.text 必须为文本");
+    out.guardrails = cfg.guardrails;
   }
   if (cfg.model !== undefined) out.model = validateModel(cfg.model);
   if (cfg.effort !== undefined) out.effort = validateEffort(cfg.effort, provider);
@@ -717,9 +731,74 @@ function validateProfile(cfg, provider, extra = []) {
   return out;
 }
 
+export function providersPayload() {
+  const settings = readSettings(), visible = visibleProviderIds(settings);
+  return { ok: true, defaultProvider: settings.defaultProvider,
+    providers: visible.map((id) => {
+      const d = getDescriptor(id);
+      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview,
+        catalog: d.catalog, defaults: d.defaults, customProtocols: d.customProtocols, capabilities: d.capabilities,
+        successRule: d.successRule, interruptSignal: d.interruptSignal, callerWaitStrategy: d.callerWaitStrategy,
+        loginCommand: d.loginCommand?.(undefined, { profile: settings.providers[id] }) || "", auth: Boolean(d.authProbe), integration: Boolean(d.integration) };
+    }),
+    templates: CUSTOM_PROVIDER_TEMPLATES,
+    protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)), requiresExperimental: driversForProtocol(id).length > 0 && !driversForProtocol(id).some((driver) => visible.includes(driver)) })),
+  };
+}
+
+async function terminalCommand(body) {
+  objectFields(body, ["action", "provider", "sessionId"], "终端命令");
+  if (body.action === "login") {
+    const descriptor = getDescriptor(body.provider);
+    if (!descriptor?.loginCommand) throw new Error("执行端没有可用的登录命令");
+    const profile = readSettings().providers[descriptor.id];
+    return { ok: true, title: descriptor.loginTitle || `${descriptor.label} CLI 授权登录`,
+      command: await descriptor.loginCommand(profile?.proxyGuard, { desktop: true, profile }) };
+  }
+  if (body.action === "takeover") {
+    const detail = await buildSingleDetail(body.sessionId);
+    const session = detail?.session;
+    const descriptor = getDescriptor(session?.provider);
+    if (!session?.nativeSessionId || !descriptor?.takeoverCommand) throw new Error("会话暂时没有可接管的原生 ID");
+    if (typeof session.cwd !== "string" || !isAbsolute(session.cwd) || session.cwd.includes("\0")) throw new Error("需要本地绝对路径");
+    const cwd = realpathSync(session.cwd);
+    if (!statSync(cwd).isDirectory()) throw new Error("会话目录不存在");
+    return { ok: true, title: `${descriptor.label} 会话接管`,
+      command: await descriptor.takeoverCommand(session.nativeSessionId, cwd, session.source === "native" || Boolean(session.legacy), { desktop: true }) };
+  }
+  throw new Error("无效的终端命令操作");
+}
+
+function settingsPayload(settings) {
+  return { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG,
+    warnings: settings.customProviders.filter((provider) => !driversForProtocol(provider.protocol).length)
+      .map((provider) => ({ customProviderId: provider.id, message: "暂无兼容执行端" })),
+  };
+}
+
 export function validateSettingsUpdate(body) {
-  objectFields(body, ["defaultProvider", "providers", "customProviders", "updater"], "设置");
+  objectFields(body, ["defaultProvider", "experimentalProviders", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater"], "设置");
   const out = {};
+  if (body.experimentalProviders !== undefined) {
+    if (typeof body.experimentalProviders !== "boolean") throw new Error("experimentalProviders 必须是布尔值");
+    out.experimentalProviders = body.experimentalProviders;
+  }
+  if (body.dispatch !== undefined) {
+    objectFields(body.dispatch, ["allowNested", "budget", "maxDepth"], "派发设置");
+    out.dispatch = {};
+    if (body.dispatch.allowNested !== undefined) {
+      if (typeof body.dispatch.allowNested !== "boolean") throw new Error("dispatch.allowNested 必须是布尔值");
+      out.dispatch.allowNested = body.dispatch.allowNested;
+    }
+    for (const key of ["budget", "maxDepth"]) if (body.dispatch[key] !== undefined) {
+      if (!Number.isSafeInteger(body.dispatch[key]) || body.dispatch[key] < (key === "budget" ? 1 : 0)) throw new Error(`dispatch.${key} 必须是${key === "budget" ? "正" : "非负"}整数`);
+      out.dispatch[key] = body.dispatch[key];
+    }
+  }
+  if (body.workspaceConflictPolicy !== undefined) {
+    if (!["queue", "worktree"].includes(body.workspaceConflictPolicy)) throw new Error("无效的工作区冲突策略");
+    out.workspaceConflictPolicy = body.workspaceConflictPolicy;
+  }
   if (body.updater !== undefined) {
     objectFields(body.updater, ["autoCheck", "autoInstall"], "更新设置");
     out.updater = {};
@@ -731,21 +810,18 @@ export function validateSettingsUpdate(body) {
     }
   }
   if (body.defaultProvider !== undefined) {
-    if (!["codex", "claude", "antigravity"].includes(body.defaultProvider)) throw new Error("无效的默认服务商");
+    if (!PROVIDER_IDS.includes(body.defaultProvider)) throw new Error("无效的默认服务商");
     out.defaultProvider = body.defaultProvider;
   }
   if (body.providers !== undefined) {
-    objectFields(body.providers, ["codex", "claude", "antigravity"], "providers");
+    objectFields(body.providers, PROVIDER_IDS, "providers");
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
-      const next = validateProfile(cfg, key, key === "claude" ? ["authMode", "proxyGuard"] : []);
-      if (key === "claude") {
-        if (cfg.authMode !== undefined) {
-          if (!["native_env", "oauth"].includes(cfg.authMode)) throw new Error("无效的 Claude authMode");
-          next.authMode = cfg.authMode;
-        }
-        if (cfg.proxyGuard !== undefined) next.proxyGuard = validateProxyGuard(cfg.proxyGuard);
-      }
+      const descriptor = getDescriptor(key);
+      const extra = Object.keys(descriptor.defaults.extraProfileFields);
+      const next = validateProfile(cfg, key, extra);
+      for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
+      Object.assign(next, descriptor.validateProfile?.(cfg));
       out.providers[key] = next;
     }
   }
@@ -753,14 +829,17 @@ export function validateSettingsUpdate(body) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models"];
-      const driver = cfg?.protocol === "openai" ? "codex" : "claude";
+      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver"];
+      const protocol = normalizeCustomProtocol(cfg?.protocol);
+      const driver = protocol === "openai-chat" ? cfg?.defaultDriver || driversForProtocol(protocol)[0] || "" : cfg?.defaultDriver ?? legacyDefaultDriver(protocol);
       const next = validateProfile(cfg, driver, extra);
-      if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || ["codex", "claude", "antigravity"].includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
+      if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || PROVIDER_IDS.includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
       if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
       if (typeof cfg.name !== "string" || !cfg.name.trim() || cfg.name.length > 80) throw new Error("服务商名称必须为 1–80 字符");
-      if (!["anthropic", "openai"].includes(cfg.protocol)) throw new Error("协议必须是 anthropic 或 openai");
-      next.name = cfg.name.trim(); next.protocol = cfg.protocol; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
+      if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new Error("无效的服务商协议");
+      const drivers = driversForProtocol(protocol);
+      if (typeof driver !== "string" || (driver ? !drivers.includes(driver) : drivers.length > 0)) throw new Error("默认执行端与服务商协议不匹配");
+      next.name = cfg.name.trim(); next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
       if (cfg.apiKey !== undefined) {
         if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
         next.apiKey = cfg.apiKey;
@@ -776,8 +855,8 @@ export function validateSettingsUpdate(body) {
 }
 
 export function validateStartRequest(body, settings = readSettings()) {
-  objectFields(body, ["provider", "customProviderId", "taskMode", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
-  if (!["codex", "claude", "antigravity"].includes(body.provider)) throw new Error("无效的执行端");
+  objectFields(body, ["provider", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
+  if (!PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
   if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
   if (body.model !== undefined) validateModel(body.model);
@@ -1049,6 +1128,33 @@ export const server = createServer(async (req, res) => {
   if (req.method === "GET" && p === "/api/health") {
     return sendJson(res, { ok: true, pid: process.pid, port: PORT });
   }
+  if (req.method === "GET" && p === "/api/quota") return sendJson(res, { ok: true, quotas: quotaReader.inspect() });
+  if (req.method === "POST" && p === "/api/batch/cleanup") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["batchId", "taskIndex", "force"], "清理请求");
+      if (body.force !== undefined && typeof body.force !== "boolean") throw new Error("force 必须是布尔值");
+      const result = cleanupBatchWorktree(body);
+      return sendJson(res, result, result.ok ? 200 : 400);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "POST" && ["/api/queue", "/api/queue/remove"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req);
+      objectFields(body, p === "/api/queue" ? ["sessionId", "prompt", "immediate"] : ["sessionId", "id"], "排队请求");
+      const meta = getSessionMeta(body.sessionId);
+      if (!canQueueSession(meta)) return sendJson(res, { ok: false, error: "该子会话由外部主会话控制，运行中请等待主会话续接" }, 409);
+      if (p === "/api/queue/remove") {
+        const removed = removeQueuedMessage(body.sessionId, body.id);
+        return sendJson(res, { ok: true, removed, queuedMessages: readQueuedMessages(body.sessionId) });
+      }
+      if (body.immediate !== undefined && typeof body.immediate !== "boolean") throw new Error("immediate 必须是布尔值");
+      const result = await queueSessionMessage(body);
+      return sendJson(res, result, result.ok ? 200 : 409);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "GET" && p === "/api/status") {
     const masterSessionId = url.searchParams.get("masterSessionId") || "";
     const snap = buildSessionsList({
@@ -1059,7 +1165,7 @@ export const server = createServer(async (req, res) => {
     const list = Array.isArray(snap.sessions) ? snap.sessions : [];
     const pickPriority = (s) => {
       if (s.status === "waiting_input" && s.riskLevel === "high") return 0;
-      if (s.status === "running" || s.status === "starting") return 1;
+      if (["running", "starting", "interrupting"].includes(s.status)) return 1;
       if (s.status === "waiting_input") return 2;
       return 3;
     };
@@ -1203,6 +1309,11 @@ export const server = createServer(async (req, res) => {
       return sendJson(res, { ok: false, error: error.message }, 400);
     }
   }
+  if (req.method === "POST" && p === "/api/terminal-command") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try { return sendJson(res, await terminalCommand(await readJsonBody(req))); }
+    catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "GET" && p === "/api/cli-auth") {
     try {
       const provider = (url.searchParams.get("provider") || "").trim();
@@ -1233,8 +1344,11 @@ export const server = createServer(async (req, res) => {
       return sendJson(res, result);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
+  if (req.method === "GET" && p === "/api/providers") {
+    return sendJson(res, providersPayload());
+  }
   if (req.method === "GET" && p === "/api/settings") {
-    return sendJson(res, { ok: true, settings: sanitizeSettingsForPublic(readSettings()), catalog: PROVIDER_CATALOG });
+    return sendJson(res, settingsPayload(readSettings()));
   }
   if (req.method === "POST" && p === "/api/settings") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
@@ -1242,7 +1356,7 @@ export const server = createServer(async (req, res) => {
       const patch = validateSettingsUpdate(await readJsonBody(req));
       const settings = writeSettings(patch);
       cliAuth.clearCache();
-      return sendJson(res, { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG });
+      return sendJson(res, settingsPayload(settings));
     } catch (e) {
       return sendJson(res, { ok: false, error: String(e.message || e) }, 400);
     }
@@ -1254,11 +1368,29 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     const body = await readJsonBody(req, 4096);
     if (!body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).some((k) => !["target", "enabled"].includes(k)) ||
-      !["codex", "claude", "antigravity"].includes(body.target) || typeof body.enabled !== "boolean") {
+      !PROVIDER_IDS.includes(body.target) || typeof body.enabled !== "boolean") {
       return sendJson(res, { ok: false, error: "仅接受 target 与布尔 enabled" }, 400);
     }
     try { return sendJson(res, await toggleIntegration(body.target, body.enabled)); }
     catch (e) { return sendJson(res, { ok: false, error: e.message, state: getIntegrations() }, 400); }
+  }
+  if (req.method === "POST" && ["/api/session/promote-worktree", "/api/session/cleanup-worktree"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    const body = await readJsonBody(req, 4096);
+    objectFields(body, p.endsWith("cleanup-worktree") ? ["sessionId", "force"] : ["sessionId"], "worktree 请求");
+    if (typeof body.sessionId !== "string" || (body.force !== undefined && typeof body.force !== "boolean")) return sendJson(res, { ok: false, error: "会话或 force 参数无效" }, 400);
+    const result = p.endsWith("promote-worktree") ? await promoteQueuedToWorktree(body.sessionId) : cleanupSessionWorktree(body);
+    return sendJson(res, result, result.ok ? 200 : 400);
+  }
+  if (req.method === "POST" && p === "/api/session/resolve-waiting") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["sessionId"], "待确认结案请求");
+      if (typeof body.sessionId !== "string" || !body.sessionId.trim()) throw new Error("sessionId 无效");
+      const result = await resolveWaitingSession(body.sessionId);
+      return sendJson(res, result, result.ok ? 200 : 400);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
   if (req.method === "POST" && p === "/api/start") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
@@ -1271,7 +1403,9 @@ export const server = createServer(async (req, res) => {
         cwd: body.cwd,
         readOnly: body.readOnly,
         permissionMode: body.permissionMode,
-        taskMode: body.taskMode,
+        modelTier: body.modelTier, taskMode: body.taskMode,
+        isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
+        runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage,
         customProviderId: body.customProviderId,
         title: body.title,
         model: body.model,
@@ -1289,7 +1423,7 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     readJsonBody(req)
       .then(async (body) => {
-        objectFields(body, ["id", "prompt", "customProviderId", "taskMode", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
+        objectFields(body, ["id", "prompt", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
         if (body.fork !== undefined && typeof body.fork !== "boolean") throw new Error("fork 必须是布尔值");
         const id = String(body.id || url.searchParams.get("id") || "").trim();
         const prompt = String(body.prompt || "").trim();
@@ -1299,14 +1433,16 @@ export const server = createServer(async (req, res) => {
           return sendJson(res, { ok: false, error: "旧桥历史会话暂不支持直接续接，请点「复制接管命令」在终端恢复。" }, 400);
         }
         const rec = buildSessionRecord(meta, { includeDetail: false });
-        if (rec.status === "running" || rec.status === "starting") {
+        if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
           return sendJson(res, { ok: false, error: "该会话正在运行中，请等本轮完成后再续接。" }, 409);
         }
         const r = await startWorkerSession({
           sessionId: meta.sessionId,
           prompt,
           customProviderId: body.customProviderId !== undefined ? body.customProviderId : meta.customProviderId,
-          taskMode: body.taskMode, permissionMode: body.permissionMode,
+          modelTier: body.modelTier, taskMode: body.taskMode,
+          isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
+          runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage, permissionMode: body.permissionMode,
           model: body.model, effort: body.effort, readOnly: body.readOnly, fork: body.fork,
           role: rec.sessionRole === "master" && !rec.readOnly ? "master" : "worker",
           masterCaller: meta.masterCaller || "cli",
@@ -1340,7 +1476,18 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res)) return;
     const id = (url.searchParams.get("id") || "").trim();
     if (!id) return sendJson(res, { error: "missing id" }, 400);
+    const count = activeDescendants(id).length;
+    if (count && url.searchParams.get("confirm") !== "1") return sendJson(res, { ok: true, needsConfirm: true, descendantCount: count, message: `同时中断 ${count} 个子会话` });
     const r = interruptSession(id);
+    return sendJson(res, r, r.ok ? 200 : 400);
+  }
+  if (req.method === "POST" && p === "/api/dispatch-budget") {
+    if (!verifyMutationAuth(req, res)) return;
+    const body = await readJsonBody(req);
+    const meta = getSessionMeta(body.sessionId);
+    if (!meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+    if (isDispatchMaster(meta)) return sendJson(res, { ok: false, error: "请选择需要追加额度的 Worker 子树" }, 400);
+    const r = addDispatchBudget(meta.rootSessionId);
     return sendJson(res, r, r.ok ? 200 : 400);
   }
   if (req.method === "POST" && p === "/api/delete") {
@@ -1350,7 +1497,7 @@ export const server = createServer(async (req, res) => {
     const meta = getSessionMeta(id) || findSessionByNativeId(id);
     if (meta) {
       const rec = buildSessionRecord(meta, { includeDetail: false });
-      if (rec.status === "running" || rec.status === "starting") {
+      if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
         return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束或手动终止。" }, 409);
       }
       deleteBridgeSession(meta.sessionId);
@@ -1359,7 +1506,7 @@ export const server = createServer(async (req, res) => {
     const legacyMeta = loadLegacyCodexMetas().find((m) => m.sessionId === id);
     if (legacyMeta) {
       const rec = buildSessionRecord(legacyMeta, { includeDetail: false });
-      if (rec.status === "running" || rec.status === "starting") {
+      if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
         return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束。" }, 409);
       }
     }

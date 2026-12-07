@@ -1,3 +1,4 @@
+import { open, readFile, readdir, stat } from "node:fs/promises";
 /**
  * Claude Code CLI adapter (`claude -p --output-format stream-json --verbose`).
  *
@@ -8,87 +9,18 @@
  *    `--disallowed-tools` destructive blocklist for writable (captures denials in `result.permission_denials`)
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { EMPTY_MCP_FILE, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store.mjs";
+import { EMPTY_MCP_FILE, ensureDirs, ensureMasterMcpFile, ensureWorkerMcpFile, truncateText } from "../core/store-base.mjs";
+import { validateProxyGuard } from "../core/proxy-guard.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
+import { addUsage } from "../core/usage-math.mjs";
 import { quoteShell } from "../core/shell.mjs";
+import { observeQuota, parseClaudeQuota } from "../core/quota-events.mjs";
 
-// Physically block irreversible destructive commands in worker mode.
-export const CLAUDE_WORKER_DISALLOWED_TOOLS = [
-  "Bash(rm *)",
-  "Bash(rmdir *)",
-  "Bash(git reset --hard *)",
-  "Bash(git push --force *)",
-  "Bash(git push -f *)",
-  "Bash(git clean -f*)",
-  "Bash(sudo *)",
-  "Bash(mkfs *)",
-  "Bash(dd *)",
-];
-
-export const CLAUDE_READONLY_ALLOWED_TOOLS = [
-  "Read",
-  "Glob",
-  "Grep",
-  "Bash(git status*)",
-  "Bash(git diff*)",
-  "Bash(git log*)",
-  "Bash(git branch*)",
-  "Bash(git show*)",
-  "Bash(git rev-parse*)",
-  "Bash(git ls-files*)",
-  "Bash(ls*)",
-  "Bash(pwd)",
-  "Bash(cat *)",
-  "Bash(rg *)",
-  "Bash(grep *)",
-  "Bash(find *)",
-  "Bash(head *)",
-  "Bash(tail *)",
-  "Bash(wc *)",
-  "Bash(diff *)",
-  "Bash(tree*)",
-  "Bash(stat *)",
-  "Bash(file *)",
-  "Bash(jq *)",
-];
-
-const CLAUDE_WORKER_ALLOWED_TOOLS = [
-  "Read",
-  "Glob",
-  "Grep",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  "Bash(git status *)",
-  "Bash(git diff *)",
-  "Bash(git log *)",
-  "Bash(git branch *)",
-  "Bash(git show *)",
-  "Bash(git add *)",
-  "Bash(git commit *)",
-  "Bash(npm *)",
-  "Bash(npx *)",
-  "Bash(pnpm *)",
-  "Bash(yarn *)",
-  "Bash(bun *)",
-  "Bash(node *)",
-  "Bash(go *)",
-  "Bash(python3 *)",
-  "Bash(pytest *)",
-  "Bash(make *)",
-  "Bash(cargo *)",
-  "Bash(ls *)",
-  "Bash(cat *)",
-  "Bash(rg *)",
-  "Bash(grep *)",
-  "Bash(find *)",
-  "Bash(mkdir *)",
-  "Bash(cp *)",
-  "Bash(mv *)",
-];
+import { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
+export { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
   apiKeyHelper: "",
@@ -96,6 +28,7 @@ export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
 });
 
 export function resolveClaudeBin() {
+  if (process.env.CLEF_CLAUDE_BIN) return process.env.CLEF_CLAUDE_BIN;
   const candidates = [
     join(homedir(), ".local", "bin", "claude"),
     "/usr/local/bin/claude",
@@ -126,10 +59,10 @@ export function buildCommand({
   const bin = resolveClaudeBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   const isMaster = role === "master" && permission !== "read-only";
-  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : EMPTY_MCP_FILE;
+  const isWorkerMcp = role === "worker" && permission !== "read-only";
+  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : isWorkerMcp ? ensureWorkerMcpFile("claude") : EMPTY_MCP_FILE;
   const args = [
     "-p",
-    prompt,
     "--output-format",
     "stream-json",
     "--verbose",
@@ -150,9 +83,9 @@ export function buildCommand({
   if (permission === "read-only") {
     args.push("--allowed-tools", CLAUDE_READONLY_ALLOWED_TOOLS.join(","));
   } else if (permission === "accept-edits") {
-    const allowed = [...CLAUDE_WORKER_ALLOWED_TOOLS, ...(isMaster ? ["mcp__clef__*"] : [])];
+    const allowed = [...CLAUDE_WORKER_ALLOWED_TOOLS, ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])];
     args.push("--allowed-tools", allowed.join(","));
-  } else if (permission === "auto" && isMaster) args.push("--allowed-tools", "mcp__clef__*");
+  } else if (permission === "auto" && (isMaster || isWorkerMcp)) args.push("--allowed-tools", "mcp__clef__*");
   if (["accept-edits", "auto"].includes(permission)) args.push("--disallowed-tools", CLAUDE_WORKER_DISALLOWED_TOOLS.join(","));
   if (customProvider) {
     // Keep credentials in childEnv. A fixed helper reads the key from that environment;
@@ -174,10 +107,10 @@ export function buildCommand({
     bin,
     args,
     cwd: cwd || process.cwd(),
-    stdinText: null, // prompt passed via -p; close stdin immediately
+    stdinText: String(prompt || ""),
     model: model || null,
     effort: effort || null,
-    sandbox: cliMode,
+    sandbox: permission === "read-only" ? "read-only" : cliMode,
   };
 }
 
@@ -185,6 +118,7 @@ export function buildCommand({
 export function parseStreamLine(raw, ctx) {
   const out = [];
   if (!raw || typeof raw !== "object") return out;
+  if (raw.type === "rate_limit_event") observeQuota(parseClaudeQuota(raw));
 
   if (raw.session_id && !ctx.nativeSessionId) {
     ctx.nativeSessionId = raw.session_id;
@@ -342,3 +276,368 @@ export function takeoverCommand(nativeSessionId, cwd) {
   const cmd = `claude --resume ${quoteShell(nativeSessionId)}`;
   return cwd ? `cd ${quoteShell(cwd)} && ${cmd}` : cmd;
 }
+
+const AUTH_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, run }) {
+  if ((job.role === "worker" || job.headless) && resolvePermissionMode(job) !== "read-only") childEnv.MCP_TOOL_TIMEOUT = "43200000";
+  let proxyEnv = {};
+  const oauth = !custom && profile.authMode === "oauth";
+  {
+    if (custom || oauth) for (const key of AUTH_ENV) delete childEnv[key];
+    if (custom) {
+      childEnv.ANTHROPIC_BASE_URL = custom.baseUrl;
+      childEnv.ANTHROPIC_AUTH_TOKEN = custom.apiKey;
+      childEnv.ANTHROPIC_API_KEY = "";
+    } else if (oauth) childEnv.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+    const guard = await proxyCheck(profile.proxyGuard);
+    proxyEnv = guard.env;
+    Object.assign(childEnv, proxyEnv);
+  }
+  return { commandOptions: { proxyEnv, authMode: oauth ? "oauth" : "native_env" }, validate: async (cmdSpec) => {
+  if (oauth) {
+    let status;
+    try {
+      const { stdout } = await run(cmdSpec.bin, ["--settings", cmdSpec.args[cmdSpec.args.indexOf("--settings") + 1] || CLAUDE_OAUTH_SETTINGS, "auth", "status"],
+        { cwd: cmdSpec.cwd, env: childEnv, timeout: 6000, maxBuffer: 128 * 1024, encoding: "utf8" });
+      status = JSON.parse(stdout);
+    } catch {}
+    const validOAuthMethod = !status?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod);
+    if (status?.loggedIn !== true || status?.apiKeySource || !validOAuthMethod) {
+      throw new Error("本机尚未登录官方 Claude OAuth，请先在终端运行 claude auth login 后重试");
+    }
+  }
+  } };
+}
+
+const validTokenCount = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const tokenCount = (value) => validTokenCount(value) ? value : 0;
+export function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (!["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].some((key) => validTokenCount(raw[key]))) return null;
+  const cacheRead = tokenCount(raw.cache_read_input_tokens), cacheWrite = tokenCount(raw.cache_creation_input_tokens);
+  const input = tokenCount(raw.input_tokens) + cacheRead + cacheWrite, output = tokenCount(raw.output_tokens);
+  return { input, cacheRead, cacheWrite, output, reasoning: tokenCount(raw.output_tokens_details?.thinking_tokens), total: input + output };
+}
+
+function extractHost(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    return new URL(rawUrl.trim()).host || "";
+  } catch {
+    return "";
+  }
+}
+
+function readClaudeRelayHint(home) {
+  try {
+    const file = join(home, ".claude", "settings.json");
+    if (!existsSync(file)) return { relayHost: "", hasRelayCreds: false };
+    const cfg = JSON.parse(readFileSync(file, "utf8"));
+    const env = cfg?.env && typeof cfg.env === "object" ? cfg.env : {};
+    const baseUrl = typeof env.ANTHROPIC_BASE_URL === "string" ? env.ANTHROPIC_BASE_URL.trim() : "";
+    const host = extractHost(baseUrl);
+    const isThirdPartyHost = Boolean(host && host !== "api.anthropic.com");
+    const hasRelayCreds = Boolean(
+      (typeof env.ANTHROPIC_AUTH_TOKEN === "string" && env.ANTHROPIC_AUTH_TOKEN.trim()) ||
+      (typeof env.ANTHROPIC_API_KEY === "string" && env.ANTHROPIC_API_KEY.trim())
+    );
+    return { relayHost: isThirdPartyHost ? host : "", hasRelayCreds };
+  } catch {
+    return { relayHost: "", hasRelayCreds: false };
+  }
+}
+
+function sanitizeHttpProxyUrl(raw, desktop = false) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const u = new URL(raw.trim());
+    if ((u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password && u.hostname) {
+      return (desktop ? raw.trim() : u.href).replace(/\/+$/, "");
+    }
+  } catch {}
+  return "";
+}
+
+export function buildClaudeOAuthLoginCommand(proxyGuard = null, { desktop = false } = {}) {
+  const parts = ["env"];
+  // Preserve the desktop's original five unsets and literal proxy URL spelling.
+  for (const key of desktop ? CLAUDE_STRIP_ENV.slice(0, 5) : CLAUDE_STRIP_ENV) parts.push("-u", key);
+  const proxyUrl = proxyGuard?.enabled ? sanitizeHttpProxyUrl(proxyGuard.proxyUrl, desktop) : "";
+  if (proxyUrl) {
+    for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+      parts.push(`${k}=${quoteShell(proxyUrl)}`);
+    }
+    parts.push(`NO_PROXY=${quoteShell("127.0.0.1,localhost,::1")}`);
+    parts.push(`no_proxy=${quoteShell("127.0.0.1,localhost,::1")}`);
+  }
+  parts.push("claude", "--settings", quoteShell(CLAUDE_OAUTH_SETTINGS), "auth", "login");
+  return parts.join(" ");
+}
+
+const CLAUDE_STRIP_ENV = [
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+export async function authProbe({ home, run, settingsReader, env }) {
+  const bin = resolveClaudeBin();
+  const settings = settingsReader();
+  const claudeCfg = settings.providers?.claude || {};
+  const { relayHost, hasRelayCreds } = readClaudeRelayHint(home);
+  const loginCommand = buildClaudeOAuthLoginCommand(claudeCfg.proxyGuard);
+
+  const cleanEnv = { ...env };
+  for (const key of CLAUDE_STRIP_ENV) delete cleanEnv[key];
+  cleanEnv.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+
+  let oauthStatus = null;
+  let missing = false;
+  try {
+    const { stdout = "" } = await run(bin, ["--settings", CLAUDE_OAUTH_SETTINGS, "auth", "status"], {
+      env: cleanEnv,
+      timeout: 5000,
+      maxBuffer: 128 * 1024,
+      encoding: "utf8",
+    });
+    oauthStatus = JSON.parse(stdout);
+  } catch (err) {
+    if (err?.code === "ENOENT") missing = true;
+    else if (err?.stdout) {
+      try { oauthStatus = JSON.parse(err.stdout); } catch {}
+    }
+  }
+
+  if (missing) {
+    return {
+      provider: "claude",
+      installed: false,
+      loggedIn: false,
+      oauthLoggedIn: false,
+      relayHost,
+      status: "missing",
+      method: "none",
+      summary: "未安装 Claude Code CLI",
+      detail: "请先安装 claude CLI 后再刷新检测。",
+      loginCommand,
+      loginLabel: "发起官方 OAuth 授权",
+      canAuthorize: false,
+    };
+  }
+
+  const validOAuthMethod = !oauthStatus?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(oauthStatus.authMethod);
+  const oauthLoggedIn = oauthStatus?.loggedIn === true && !oauthStatus?.apiKeySource && validOAuthMethod;
+  const authMode = claudeCfg.authMode === "oauth" ? "oauth" : "native_env";
+
+  if (oauthLoggedIn) {
+    const usingRelay = authMode !== "oauth" && (relayHost || hasRelayCreds);
+    return {
+      provider: "claude",
+      installed: true,
+      loggedIn: true,
+      oauthLoggedIn: true,
+      relayHost,
+      status: usingRelay ? "warn" : "ok",
+      method: "oauth",
+      summary: usingRelay ? "官方 OAuth 已就绪（当前仍为环境配置模式）" : "已授权（官方 OAuth 订阅）",
+      detail: usingRelay
+        ? `已检测到本机官方 OAuth 登录态，但当前模式沿用 ~/.claude/settings.json（${relayHost || "中转凭据"}）。建议在下方切换为「官方 OAuth 订阅」。`
+        : "使用官方订阅 OAuth 凭据，启动时自动屏蔽中转环境变量。",
+      loginCommand,
+      loginLabel: "重新授权",
+      canAuthorize: true,
+    };
+  }
+
+  if (relayHost || hasRelayCreds) {
+    return {
+      provider: "claude",
+      installed: true,
+      loggedIn: false,
+      oauthLoggedIn: false,
+      relayHost,
+      status: "warn",
+      method: "relay_env",
+      summary: "检测到中转环境变量覆盖，官方 OAuth 尚未授权",
+      detail: `当前 ~/.claude/settings.json 指向 ${relayHost || "第三方 API 凭据"}。点击右侧按钮将自动隔离中转并拉起官方浏览器授权，不修改你的原配置文件。`,
+      loginCommand,
+      loginLabel: "发起官方 OAuth 授权",
+      canAuthorize: true,
+    };
+  }
+
+  return {
+    provider: "claude",
+    installed: true,
+    loggedIn: false,
+    oauthLoggedIn: false,
+    relayHost: "",
+    status: "unauthenticated",
+    method: "none",
+    summary: "尚未授权 Claude Code CLI",
+    detail: "无需安装 Claude 桌面版，点击右侧按钮将拉起浏览器完成官方 OAuth 登录。",
+    loginCommand,
+    loginLabel: "发起官方 OAuth 授权",
+    canAuthorize: true,
+  };
+}
+
+
+async function readClaudeModelCatalogCache(home, item, validModel) {
+  const dir = join(home, ".claude/cache/model-catalog");
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const candidates = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    const filePath = join(dir, entry.name);
+    try {
+      const [raw, info] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
+      const data = JSON.parse(raw);
+      const rawModels = data?.catalog?.config?.models;
+      if (!Array.isArray(rawModels) || rawModels.length === 0) continue;
+      candidates.push({
+        fetchedAt: Number(data?.fetchedAt) || info.mtimeMs || 0,
+        models: rawModels,
+      });
+    } catch {}
+  }
+  if (!candidates.length) return [];
+  candidates.sort((a, b) => b.fetchedAt - a.fetchedAt);
+  const rawModels = candidates[0].models;
+  const ordered = [
+    ...rawModels.filter((m) => m?.section === "main"),
+    ...rawModels.filter((m) => m?.section !== "main"),
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const m of ordered) {
+    const id = typeof m?.id === "string" ? m.id.trim() : "";
+    if (!id || !validModel(id) || seen.has(id)) continue;
+    seen.add(id);
+    const rawEfforts = Array.isArray(m?.runtime?.effort_levels)
+      ? m.runtime.effort_levels
+      : Array.isArray(m?.thinking?.effort_options)
+        ? m.thinking.effort_options.map((x) => x?.id)
+        : [];
+    const efforts = [...new Set(rawEfforts.filter((x) => typeof x === "string" && x.trim()))];
+    const label = typeof m?.name === "string" && m.name.trim() ? m.name.trim() : id;
+    out.push(item(id, label, efforts));
+  }
+  return out;
+}
+export async function listModels({ home, item, validModel }) {
+  const byId = new Map();
+  byId.set("", item("", "跟随 CLI 默认", descriptor.catalog.efforts));
+  const officialModels = await readClaudeModelCatalogCache(home, item, validModel);
+  for (const m of officialModels) {
+    if (!byId.has(m.id)) byId.set(m.id, m);
+  }
+  for (const alias of ["opus", "sonnet", "haiku"]) {
+    if (!byId.has(alias)) byId.set(alias, item(alias, alias, descriptor.catalog.efforts));
+  }
+  const files = [];
+  const root = join(home, ".claude/projects");
+  for (const dir of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!dir.isDirectory()) continue;
+    const folder = join(root, dir.name);
+    for (const file of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
+      const path = join(folder, file.name);
+      const info = await stat(path).catch(() => null);
+      if (info) files.push({ path, ...info });
+    }
+  }
+  for (const file of files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 30)) {
+    let handle;
+    try {
+      handle = await open(file.path, "r");
+      const length = Math.min(file.size, 128 * 1024), buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, file.size - length);
+      for (const line of buffer.toString("utf8").split("\n")) {
+        try {
+          const rec = JSON.parse(line), id = rec.message?.model || rec.requestedModel || rec.model;
+          if (validModel(id) && id && id !== "<synthetic>" && !byId.has(id)) {
+            byId.set(id, item(id, id, descriptor.catalog.efforts));
+          }
+        } catch {}
+      }
+    } catch {} finally { await handle?.close(); }
+  }
+  return [...byId.values()];
+}
+
+const integration = {
+  files: (home) => ({ claude: join(home, ".claude.json"), settings: join(home, ".claude", "settings.json"), skill: join(home, ".claude", "skills", "agent", "SKILL.md") }),
+  state({ files, read, pluginDir }) {
+    const claude = read("claude"), settings = read("settings");
+    const dirs = typeof settings.env?.CLAUDE_CODE_PLUGIN_DIRS === "string" ? settings.env.CLAUDE_CODE_PLUGIN_DIRS.split(":") : [];
+    const mcp = Boolean(claude.mcpServers?.clef), clefWatch = dirs.includes(pluginDir);
+    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch };
+  },
+  async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson, updatePluginDirs, pluginDir }) {
+    if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
+    const check = (settings) => {
+      if (settings.env !== undefined && (!settings.env || typeof settings.env !== "object" || Array.isArray(settings.env))) throw new Error("Claude env 配置无效");
+      if (settings.env?.CLAUDE_CODE_PLUGIN_DIRS !== undefined && typeof settings.env.CLAUDE_CODE_PLUGIN_DIRS !== "string") throw new Error("Claude 插件目录配置必须是字符串");
+    };
+    check(readObject(files.settings));
+    const alreadyMcp = before.targets.claude.mcp;
+    if ((enabled || alreadyMcp) && !(enabled && alreadyMcp)) {
+      const args = enabled ? ["mcp", "add", "-s", "user", "clef", "-e", "AGENT_BRIDGE_CALLER=claude", "--", nodePath, serverPath] : ["mcp", "remove", "-s", "user", "clef"];
+      await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
+    }
+    const settings = readObject(files.settings);
+    if (settings.env !== undefined && (!settings.env || typeof settings.env !== "object" || Array.isArray(settings.env))) throw new Error("Claude env 配置无效");
+    settings.env ||= {};
+    const next = updatePluginDirs(settings.env.CLAUDE_CODE_PLUGIN_DIRS, pluginDir, enabled);
+    if (next) settings.env.CLAUDE_CODE_PLUGIN_DIRS = next;
+    else delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
+    atomicJson(files.settings, settings);
+  },
+};
+
+export const descriptor = {
+  id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#d97757", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
+  catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
+  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
+    extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
+  customProtocols: ["anthropic"],
+  capabilities: { fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
+    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  normalizeProfile: (src, defaults) => {
+    const guard = src.proxyGuard || {};
+    return { authMode: src.authMode === "oauth" ? "oauth" : "native_env", proxyGuard: {
+      enabled: guard.enabled === true,
+      proxyUrl: typeof guard.proxyUrl === "string" ? guard.proxyUrl : defaults.proxyGuard.proxyUrl,
+      allowedRegions: Array.isArray(guard.allowedRegions) ? guard.allowedRegions : [],
+      blockedRegions: Array.isArray(guard.blockedRegions) ? guard.blockedRegions : [],
+    } };
+  },
+  validateProfile: (cfg) => {
+    const next = {};
+    if (cfg.authMode !== undefined) {
+      if (!["native_env", "oauth"].includes(cfg.authMode)) throw new Error("无效的 Claude authMode");
+      next.authMode = cfg.authMode;
+    }
+    if (cfg.proxyGuard !== undefined) next.proxyGuard = validateProxyGuard(cfg.proxyGuard);
+    return next;
+  },
+  prepareEnv,
+  normalizeUsage,
+  mergeUsage: (previous, raw) => ({ usage: addUsage(previous?.usage, normalizeUsage(raw)) }),
+  quota: ({ logsDir, recentFiles, scanFile }) => {
+    for (const file of recentFiles(logsDir, /\.log(?:\.old)?$/, false).slice(0, 12)) scanFile(file, parseClaudeQuota);
+  },
+  integration, listModels,
+  authProbe, loginCommand: buildClaudeOAuthLoginCommand, loginTitle: "Claude Code 官方 OAuth 授权", takeoverCommand,
+  successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "background-bash",
+};

@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+/** All selftests and smoke scripts, each with an isolated HOME and Clef state. */
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { installFakeClis } from "./fixtures/environment.mjs";
+
+const directory = fileURLToPath(new URL(".", import.meta.url));
+const root = mkdtempSync(join(tmpdir(), `clef-${process.argv[2] || "regressions"}-`));
+const files = readdirSync(directory).filter((name) => /(?:selftest.*|smoke.*)\.mjs$/.test(name)).sort().filter((name) => !process.argv[3] || name === process.argv[3]);
+const results = await Promise.all(files.map(async (name) => {
+  const home = join(root, name.replace(/\.mjs$/, ""));
+  mkdirSync(home, { recursive: true });
+  installFakeClis(home);
+  const env = { ...process.env, HOME: home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home"),
+    XDG_DATA_HOME: join(home, "xdg-data"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_CACHE_HOME: join(home, "xdg-cache"),
+    PI_CODING_AGENT_DIR: join(home, ".pi/agent"), DSH_HOME: join(home, ".dsh"), CLEF_SMOKE_ISOLATED_HOME: "1", CLEF_UPDATER_DISABLED: "1" };
+  const child = spawn(process.execPath, [join(directory, name)], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  child.stderr.on("data", (chunk) => { output += chunk; });
+  const code = await new Promise((resolve) => { child.on("error", (error) => { output += error.stack; resolve(1); }); child.on("exit", (value) => resolve(value ?? 1)); });
+  writeFileSync(join(root, `${name}.log`), output);
+  const blocked = name === "desktop-ui-smoke.mjs" && /Chrome did not start DevTools|Chrome is required|DevToolsActivePort/.test(output);
+  console.log(`${blocked ? "BLOCKED" : code === 0 ? "PASS" : "FAIL"} ${name}${code ? `\n${output.slice(-6000)}` : ""}`);
+  return { name, code, blocked, groups: (output.match(/^PASS /gm) || []).length };
+}));
+const passed = results.filter((r) => r.code === 0).length;
+const summary = { stage: process.argv[2] || "", passed, failed: results.filter((r) => r.code !== 0 && !r.blocked).length, blocked: results.filter((r) => r.blocked).length,
+  groups: results.reduce((n, r) => n + r.groups, 0), root, results,
+  smokeMode: "fake CLI; no live model credentials" };
+writeFileSync(join(root, "results.json"), JSON.stringify(summary, null, 2) + "\n");
+console.log(JSON.stringify(summary));
+process.exitCode = summary.failed ? 1 : 0;

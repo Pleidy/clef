@@ -7,10 +7,14 @@ import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import os from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+import { installFakeClis } from "./fixtures/environment.mjs";
 
 const root = mkdtempSync(join(os.tmpdir(), "clef-v3-test-"));
+installFakeClis(root);
 os.homedir = () => root;
 syncBuiltinESMExports();
 delete process.env.CODEX_HOME;
@@ -26,6 +30,7 @@ await new Promise((resolve) => reservation.close(resolve));
 process.env.AGENT_BRIDGE_PORT = String(port);
 process.env.CLEF_UPDATER_DISABLED = "1";
 
+const { getDescriptor, PROVIDER_IDS } = await import("../adapters/index.mjs");
 const store = await import("../core/store.mjs");
 const { readSettings, writeSettings, sanitizeSettingsForPublic, SETTINGS_FILE, readSessionsIndex } = store;
 const { resolveSessionOptions, startWorkerSession } = await import("../core/runner.mjs");
@@ -36,11 +41,27 @@ const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
 const { createModelCatalog, MODEL_CACHE_TTL_MS, readLimitedJson, modelsEndpoint } = await import("../core/models.mjs");
 const { createProxyGuard, checkProxyTcp, validateProxyGuard } = await import("../core/proxy-guard.mjs");
 
+// Structured question risk depends on the decision, independent of report prose.
+const questionTag = (body, risk = "normal") => `<agent_bridge_question risk="${risk}">${typeof body === "string" ? body : JSON.stringify(body)}</agent_bridge_question>`;
+assert.equal(store.classifyFinalMessageQuestion(`报告：已审计密钥与删除相关逻辑。\n${questionTag({ question: "使用哪种布局？", options: ["横向", "网格"], impact: "调整显示" })}`).riskLevel, "normal");
+assert.equal(store.classifyFinalMessageQuestion(questionTag({ question: "继续哪一步？", options: ["继续", "rm -rf important"], impact: "执行所选操作" })).riskLevel, "high");
+assert.equal(store.classifyFinalMessageQuestion(questionTag({ question: "继续？", risk: "normal" }, "high")).riskLevel, "high");
+const recoveredQuestion = store.classifyFinalMessageQuestion(questionTag('{"question":"采用 "横向滚屏" 布局吗？","options":["采用","保留"],"impact":"仅影响显示","risk":"normal"}'));
+assert.equal(recoveredQuestion.question, '采用 "横向滚屏" 布局吗？');
+assert.deepEqual(recoveredQuestion.options, ["采用", "保留"]); assert.equal(recoveredQuestion.impact, "仅影响显示"); assert.equal(recoveredQuestion.riskLevel, "normal");
+assert.equal(store.classifyFinalMessageQuestion(questionTag({ question: "继续？", risk: "high" })).riskLevel, "high");
+assert.equal(store.classifyFinalMessageQuestion('<agent_bridge_question>{"question":"继续？"}</agent_bridge_question>').riskLevel, "high");
+assert(!store.classifyFinalMessageQuestion(questionTag('{"question":"布局未完整')).question.includes('"question":'));
+for (const text of ["已完成审查。\n- 待评审决定：是否继续？", "需要评审确定布局。\n1. 请确认是否采用？", "Done. Please confirm the review notes?", ""]) {
+  assert.equal(store.classifyFinalMessageQuestion(text, [{ command: "denied operation" }]).waitingInput, false);
+}
+console.log("PASS structured questions: report keywords ignored; dangerous options caught; high risk never downgraded; malformed quoted JSON recovered; only bridge tags wait, ordinary reports and denial records complete");
+
 // Legacy migration, independent Plan/Build values, optional advanced inheritance, and explicit empty strings.
 json(SETTINGS_FILE, { providers: { codex: { model: "legacy", effort: "high", readOnly: true }, claude: { model: "sonnet", effort: "low" } } });
 let settings = readSettings();
-assert.deepEqual(settings.providers.codex.plan, { model: "legacy", effort: "high" });
-assert.deepEqual(settings.providers.codex.plan, settings.providers.codex.build);
+assert.deepEqual(settings.providers.codex.deep, { model: "legacy", effort: "high" });
+assert.deepEqual(settings.providers.codex.deep, settings.providers.codex.standard);
 assert.equal(settings.providers.codex.permissionMode, "read-only");
 assert.equal(settings.providers.claude.authMode, "native_env");
 settings = writeSettings({ providers: { codex: { permissionMode: "auto", plan: { model: "plan-model", effort: "high" }, build: { model: "build-model", effort: "low" } } } });
@@ -110,7 +131,7 @@ for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
     assert(cc.args.includes("--disallowed-tools"));
     assert.equal(cc.args[cc.args.indexOf("--allowed-tools") + 1], "mcp__clef__*");
     const worker = claude.buildCommand({ ...input, role: "worker" });
-    assert(!worker.args.includes("--allowed-tools"));
+    assert.equal(worker.args[worker.args.indexOf("--allowed-tools") + 1], "mcp__clef__*");
     assert(!worker.args.includes("Bash"));
   } else if (permissionMode === "accept-edits") {
     const allow = cc.args[cc.args.indexOf("--allowed-tools") + 1].split(",");
@@ -322,7 +343,7 @@ const workerSource = readFileSync(new URL("../core/worker-exec.mjs", import.meta
 const { resolvePermissionMode } = await import("../core/permissions.mjs");
 async function exerciseWorker(preflightError = "") {
   const child = new EventEmitter(), stdout = new EventEmitter(), stderr = new EventEmitter();
-  child.stdout = {}; child.stderr = {}; child.stdin = { end() {} };
+  child.stdout = {}; child.stderr = {}; child.stdin = { end() {}, on() {} };
   const log = [], events = [], states = []; let metadata = {}, spawns = 0;
   const escapedSecret = 'sk-escaped"\\secret';
   const noop = () => {};
@@ -333,6 +354,9 @@ async function exerciseWorker(preflightError = "") {
     console: { log: (s) => log.push(s), error: (s) => log.push(s) },
     readFileSync: () => JSON.stringify({ provider: "codex", sessionId: "fixture-worker", turnId: "t", cwd: root, prompt: "fixture", permissionMode: "auto", customProviderId: custom.id }), unlinkSync: noop,
     resolvePermissionMode, normalizeProvider: (p) => p, getAdapter: () => codex,
+    readLiveState: () => null, appendLog: (_, text) => log.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
+    snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+    classifyStopCause: () => null, cliAuth: { clearCache: noop },
     ensureDirs: noop, truncateText: store.truncateText, classifyFinalMessageQuestion: store.classifyFinalMessageQuestion,
     appendEvent: (_, event) => events.push(event), writeLiveState: (_, state) => states.push(state),
     upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; }, getSessionMeta: () => metadata,
@@ -343,7 +367,7 @@ async function exerciseWorker(preflightError = "") {
   };
   try { await vm.runInNewContext(`(async () => {${workerSource}})()`, context); } catch (error) { if (error !== exit) throw error; }
   if (!preflightError) {
-    stdout.emit("line", JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: `CLI echo ${secret} and ${escapedSecret}` } }));
+    stdout.emit("line", JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: `CLI echo ${secret} and ${escapedSecret}\n已完成实现。\n- 需要评审确定：是否继续？` } }));
     stderr.emit("line", `CLI stderr ${secret}`);
     stdout.emit("line", JSON.stringify({ type: "turn.completed", usage: {} }));
     try { child.emit("close", 0, null); } catch (error) { if (error !== exit) throw error; }
@@ -391,6 +415,7 @@ try {
   childProcess.spawn = (bin, args) => {
     assert.equal(bin, process.execPath);
     assert(args[0].endsWith("worker-exec.mjs"));
+    assert.equal(dirname(args[1]), store.JOBS_DIR);
     const raw = readFileSync(args[1], "utf8");
     assert(!raw.includes(secret) && !raw.includes('"apiKey"'));
     assert.equal(statSync(args[1]).mode & 0o777, 0o600);
@@ -407,7 +432,7 @@ try {
     store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "starting", pid: process.pid });
     const dup = await startWorkerSession({ sessionId: started.sessionId, prompt: "dup-during-preflight", title: "dup" });
     assert.equal(dup.ok, false);
-    assert(dup.error.includes("启动预检中"));
+    assert(dup.error.includes("运行中或排队"));
     assert.equal(buildSessionsList({}).sessions.find((s) => s.sessionId === started.sessionId)?.status, "starting");
     store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "completed", pid: 999999 });
     store.upsertSessionMeta(started.sessionId, { status: "completed" });
@@ -423,7 +448,7 @@ try {
     const httpReply = await post("/api/reply", { id: started.sessionId, prompt: "http fixture", fork: true });
     assert.equal(httpReply.status, 200); assert.equal(jobs.at(-1).customProviderId, custom.id);
     assert.equal((await post("/api/start", { provider: "codex", customProviderId: custom.id, cwd: root, prompt: "http start", title: "http fixture", taskMode: "plan", permissionMode: "read-only", asMaster: true })).status, 200);
-    assert.equal(jobs.at(-1).taskMode, "plan"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "worker");
+    assert.equal(jobs.at(-1).modelTier, "deep"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "worker");
   } finally { childProcess.spawn = originalSpawn; syncBuiltinESMExports(); }
 
   const { nativeSessions } = await import("../core/native-sessions.mjs");
@@ -461,7 +486,7 @@ console.log("PASS V3 HTTP/runner/chains: auth protected refresh/proxy-test; GET+
 // Exercise MCP routing and link formatting without starting any worker.
 const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const routed = [], output = [];
-const mcpContext = vm.createContext({ process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
+const mcpContext = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
   updater: {
     getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
@@ -469,21 +494,37 @@ const mcpContext = vm.createContext({ process: { env: {}, stdin: {}, stdout: { w
     applyUpdate: async (opts) => { routed.push({ updateApply: opts }); return { ok: true, message: "正在更新" }; },
   },
   waitForTargets: async (opts) => { routed.push({ waitOpts: opts }); return { ok: true, text: "=== AGENT_WAIT_DONE sessions=1 done=1" }; },
-  startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
+  startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", turnId: "fixture-turn", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
 });
-vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool;", mcpContext);
+vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.schemas = visibleTools();", mcpContext);
+assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_check_update"]);
+for (const tool of mcpContext.schemas) {
+  const enumeration = tool.inputSchema.properties.provider?.enum;
+  if (enumeration) assert.deepEqual([...enumeration], ["codex", "claude", "antigravity"]);
+}
 await mcpContext.invoke(1, "agent_start", { provider: "codex", prompt: "fixture", custom_provider_id: custom.id });
-assert.equal(routed.at(-1).taskMode, "build"); assert.equal(routed.at(-1).model, undefined); assert.equal(routed.at(-1).effort, undefined);
+assert.equal(routed.at(-1).supersedeWaiting, true);
+assert.equal(routed.at(-1).modelTier, undefined); assert.equal(routed.at(-1).model, undefined); assert.equal(routed.at(-1).effort, undefined);
 assert.equal(routed.at(-1).customProviderId, custom.id);
 await mcpContext.invoke(2, "agent_review", { provider: "codex", prompt: "fixture", model: "", effort: "" });
-assert.equal(routed.at(-1).taskMode, "plan"); assert.equal(routed.at(-1).permissionMode, "read-only");
+assert.equal(routed.at(-1).supersedeWaiting, true);
+assert.equal(routed.at(-1).modelTier, "deep"); assert.equal(routed.at(-1).permissionMode, undefined);
 assert.equal(routed.at(-1).model, ""); assert.equal(routed.at(-1).effort, "");
 await mcpContext.invoke(3, "agent_run", { provider: "codex", prompt: "fixture" });
-assert.equal(routed.at(-1).taskMode, "build");
+assert.equal(routed.at(-1).supersedeWaiting, true);
+assert.equal(routed.at(-1).modelTier, undefined);
 for (const line of output) {
   const text = JSON.parse(line).result.content[0].text;
   assert(text.includes("[桌面端打开](clef://session/") && text.includes("[浏览器查看](http://127.0.0.1:43917/"));
 }
+assert.equal(routed.at(-1).modelTier, undefined);
+await mcpContext.invoke(30, "agent_reply", { session_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", prompt: "resume" });
+assert.equal(routed.at(-1).supersedeWaiting, undefined);
+assert.equal(routed.at(-1).modelTier, undefined);
+assert.equal(routed.at(-1).taskIntent, undefined);
+await mcpContext.invoke(31, "agent_start", { prompt: "scoped", model_tier: "deep", isolation: "worktree", conflict_policy: "queue", task_intent: "analysis", label: "R1", run_id: "r1", run_title: "Run", workflow_stage: "design" });
+assert.equal(routed.at(-1).modelTier, "deep"); assert.equal(routed.at(-1).runId, "r1"); assert.equal(routed.at(-1).roleLabel, "R1");
+assert.equal(routed.at(-1).taskIntent, "analysis"); assert.equal(routed.at(-1).conflictPolicy, "queue");
 await mcpContext.invoke(4, "agent_wait", { session_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", timeout_sec: 3600 });
 assert.deepEqual([...routed.at(-1).waitOpts.ids], ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]);
 assert.equal(routed.at(-1).waitOpts.timeoutSec, 3600);
@@ -578,6 +619,7 @@ assert(!readFileSync(new URL("../monitor/app.js", import.meta.url), "utf8").incl
 // Auto-updater checks: semver, tag validation, URL/host allowlist, SHA-256, update.lock, ETag 304, HTTP repo lock
 const {
   compareSemver,
+  readCurrentVersion,
   isValidReleaseTag,
   validateAssetUrl,
   isAllowedDownloadHost,
@@ -588,6 +630,13 @@ const {
   isUpdateLocked,
   createUpdater,
 } = await import("../core/updater.mjs");
+const productVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+assert.equal(readCurrentVersion(), productVersion);
+const productPlist = readFileSync(new URL("../desktop/Info.plist", import.meta.url), "utf8");
+assert.equal(productPlist.match(/<key>CFBundleShortVersionString<\/key><string>([^<]+)<\/string>/)[1], productVersion);
+const [major, minor, patch] = productVersion.split(".");
+assert.equal(productPlist.match(/<key>CFBundleVersion<\/key><string>([^<]+)<\/string>/)[1], `${Number(major)}${minor.padStart(2, "0")}${patch.padStart(2, "0")}`);
+// Historical versions below are deliberate semver/update simulations, not the product version.
 assert.equal(compareSemver("1.0.1", "1.0.0"), 1);
 assert.equal(compareSemver("1.0.0", "1.0.0"), 0);
 assert.equal(compareSemver("0.9.9", "1.0.0"), -1);
@@ -680,7 +729,7 @@ assert.equal(agyDone[1].text, "Hi there");
 const workerSrc = readFileSync(new URL("../core/worker-exec.mjs", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^#!.*\n/, "");
 const { EventEmitter: EE } = await import("node:events");
 const wChild = new EE(), wLines = new EE();
-wChild.stderr = new EE(); wChild.stdout = new EE(); wChild.stdin = { end() {} };
+wChild.stderr = new EE(); wChild.stdout = new EE(); wChild.stdin = { end() {}, on() {} };
 const appendedEvs = [], liveWrites = [], stdoutLogs = [];
 const pendingTimers = [];
 await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
@@ -689,7 +738,10 @@ await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   resolvePermissionMode: () => "read-only",
   prepareWorkerCommand: async () => ({ cmdSpec: { bin: "claude", args: [], cwd: root, stdinText: null, sandbox: "plan" }, childEnv: {}, secrets: ["sk-split-secret-9999"] }),
   readFileSync: () => JSON.stringify({ provider: "claude", sessionId: "s-stream", turnId: "t-1", cwd: root, prompt: "test" }), unlinkSync() {},
-  normalizeProvider: () => "claude", getAdapter: () => ({ parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
+  normalizeProvider: () => "claude", getAdapter: () => ({ descriptor: claude.descriptor, parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
+  readLiveState: () => null, appendLog: (_, text) => stdoutLogs.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
+  snapshotDescendants: () => [], signalSnapshot() {}, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+  classifyStopCause: () => null, cliAuth: { clearCache() {} },
   ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => liveWrites.push(JSON.parse(JSON.stringify(st))),
   launchNextBatchTasks() {}, getSessionMeta: () => ({}), upsertSessionMeta() {},
   truncateText: (v, n) => String(v || "").slice(0, n), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
@@ -711,3 +763,28 @@ assert(pendingTimers.every((t) => t.cleared || t.fn() === undefined));
 assert.equal(liveWrites.at(-1).stream, null);
 assert.notEqual(liveWrites.at(-1).status, "running");
 console.log("PASS STREAMING: Claude --include-partial-messages + thinking_tokens + refined labels + Antigravity text_delta + worker-exec dual-layer throttle & split-secret redaction");
+
+// Run optimization-selftest.mjs separately so the concentrated regression never duplicates it.
+
+const pinnedCalls = [];
+let releaseWaitSlot;
+const waitSlot = new Promise((resolve) => { releaseWaitSlot = resolve; });
+const pinned = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
+  createInterface: () => ({ on() {} }), getSessionMeta: () => ({ sessionId: "owned-master", rootSessionId: "owned-master", sessionRole: "master", activeTurnId: "owned-turn" }), findSessionByNativeId: () => null,
+  checkDispatchActor: () => ({ ok: true }), checkDispatchTarget: () => null, setDispatchWaiting: async (_actor, waiting) => { if (!waiting) await waitSlot; },
+  waitForTargets: async (opts) => { pinnedCalls.push(opts); return { ok: true, text: "done" }; },
+  startBatch: async (opts) => { pinnedCalls.push(opts); return { ok: true, exhausted: true, message: "allowed platform master" }; }, updater: {},
+});
+vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.toolSchemas = visibleTools();", pinned);
+const waitingCall = pinned.invoke(100, "agent_wait", { session_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:turn_1" });
+await new Promise((resolve) => setImmediate(resolve));
+assert(!pinnedCalls.some((call) => call.result), "wait response must follow concurrency bookkeeping, since a headless CLI can exit immediately on receipt");
+releaseWaitSlot(); await waitingCall;
+assert.deepEqual([...pinnedCalls[0].ids], ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:turn_1"]);
+await pinned.invoke(101, "agent_batch", { master_session_id: "forged", tasks: [{ session_id: "foreign", prompt: "allowed" }] });
+assert.equal(pinnedCalls.at(-1).result.isError, false);
+assert.equal(pinnedCalls.at(-2).masterSessionId, "owned-master");
+assert.equal(pinnedCalls.at(-2).dispatchFrom.turnId, "owned-turn");
+assert(pinned.toolSchemas.find((tool) => tool.name === "agent_start").inputSchema.properties.model_tier);
+assert(!pinned.toolSchemas.find((tool) => tool.name === "agent_start").inputSchema.properties.task_mode);
+console.log("PASS V3 MCP: model_tier schema/undefined resume; server-owned identity; platform master can operate any session; headless blocking waits");

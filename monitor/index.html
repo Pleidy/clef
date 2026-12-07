@@ -70,12 +70,7 @@
         </div>
 
         <div class="filter-bar-row">
-          <div class="chip-row" role="group" aria-label="主会话 CLI 分类">
-            <button class="filter-chip active" data-provider="all">全部</button>
-            <button class="filter-chip" data-provider="codex">Codex</button>
-            <button class="filter-chip" data-provider="antigravity">Agy</button>
-            <button class="filter-chip" data-provider="claude">Claude</button>
-          </div>
+          <div id="provider-filters" class="chip-row" role="group" aria-label="主会话 CLI 分类"></div>
           <div class="seg-tabs status-tabs compact-status" role="tablist" aria-label="状态筛选">
             <button class="seg-tab status-tab active" data-status="all" role="tab" title="全部会话">全 <span class="tab-count" id="cnt-all">0</span></button>
             <button class="seg-tab status-tab" data-status="active" role="tab" title="进行中">● <span class="tab-count" id="cnt-active">0</span></button>
@@ -97,7 +92,7 @@
         <button id="btn-sidebar-update" type="button" class="sidebar-update-btn" data-action="open-updates" title="查看当前版本与检查更新">
           <span class="sidebar-ver-left">
             <span class="sidebar-ver-dot hidden" id="sidebar-update-dot" aria-hidden="true"></span>
-            <span id="sidebar-version-label">Clef v1.0.0</span>
+            <span id="sidebar-version-label">Clef v1.1.0</span>
           </span>
           <span id="sidebar-update-tag" class="sidebar-update-tag">检查更新</span>
         </button>
@@ -106,6 +101,22 @@
 
     <!-- ==================== DETAIL PANE ==================== -->
     <section id="pane-detail" class="pane-detail">
+      <header id="workspace-toolbar" class="workspace-toolbar hidden">
+        <div class="workspace-heading"><button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" aria-label="展开侧边栏">☷</button><strong id="workspace-title"></strong></div>
+        <nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab" data-workspace-view="split" id="split-view-label">分屏</button><button type="button" class="seg-tab" data-workspace-view="single">单会话</button></nav>
+        <div id="split-controls" class="split-controls hidden"><div class="split-layout-options" aria-label="分屏布局"><button class="copy-btn active" data-hub-action="layout" data-layout="horizontal">横向滚屏</button><button class="copy-btn" data-hub-action="layout" data-layout="grid">2×2 网格</button><button class="copy-btn" data-hub-action="layout" data-layout="single">单窗</button></div><button class="copy-btn primary" data-hub-action="auto-split">⊞ 一键拆分</button><button class="copy-btn" data-hub-action="add-pane">+ 添加</button></div>
+      </header>
+      <section id="hub-board" class="hub-board hidden" aria-label="协作中控版面"></section>
+      <section id="split-workspace" class="split-workspace hidden" aria-label="多窗格实时分屏">
+        <div id="split-empty" class="split-empty hidden">
+          <div class="split-empty-icon" aria-hidden="true">⊞</div>
+          <h2 id="split-empty-title"></h2>
+          <p>选择想关注的会话，实时查看它们的执行过程。</p>
+          <div class="hub-actions"><button type="button" class="send-btn" data-hub-action="auto-split">一键分屏</button><button type="button" class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div>
+        </div>
+        <div id="split-grid" class="split-grid" data-layout="horizontal" data-count="0"></div>
+      </section>
+      <dialog id="split-picker" class="split-picker"><form method="dialog"><h3>选择实时窗格</h3><select id="split-picker-session" aria-label="选择会话"></select><div class="hub-actions"><button class="copy-btn" value="cancel">取消</button><button type="button" class="copy-btn primary" data-hub-action="confirm-pane">添加 / 替换</button></div></form></dialog>
       <!-- Empty Placeholder (wide desktop when no session selected yet) -->
       <div id="detail-placeholder" class="detail-placeholder hidden">
         <div class="placeholder-top-bar">
@@ -153,8 +164,18 @@
           </div>
 
           <button id="btn-interrupt" class="stop-btn hidden" title="终止运行中的子会话">终止</button>
+          <button id="btn-session-search" type="button" class="icon-btn" title="搜索会话 (⌘F)" aria-label="搜索会话">⌕</button>
           <span class="status-pill" id="detail-status-pill"></span>
+          <span id="detail-silence" class="silence-badge hidden"></span>
         </header>
+
+        <div id="session-search-bar" class="session-search-bar hidden" role="search" aria-label="会话内搜索">
+          <input id="session-search-input" type="search" placeholder="搜索本会话…" autocomplete="off" aria-label="搜索本会话" />
+          <span id="session-search-count" aria-live="polite">0/0</span>
+          <button id="btn-search-prev" type="button" class="copy-btn" title="上一个 (⇧Enter)">↑</button>
+          <button id="btn-search-next" type="button" class="copy-btn" title="下一个 (Enter)">↓</button>
+          <button id="btn-search-close" type="button" class="copy-btn" title="关闭 (Esc)">×</button>
+        </div>
 
         <div id="detail-meta" class="detail-meta"></div>
         <nav id="detail-chain-bar" class="detail-chain-bar hidden" aria-label="主会话调用链"></nav>
@@ -194,8 +215,11 @@
         <div class="detail-bottom-dock">
           <div id="detail-usage-bar" class="detail-usage-bar hidden" aria-label="Token 与缓存统计"></div>
           <div id="detail-alert" class="detail-alert hidden"></div>
+          <div id="detail-dispatch-budget" class="detail-alert is-normal hidden"></div>
+          <div id="detail-denied-actions" class="detail-alert is-normal hidden"></div>
 
           <div id="detail-composer" class="detail-composer hidden">
+            <div id="queue-list" class="queue-list hidden" aria-live="polite"></div>
             <form id="composer-form" class="composer-card">
               <input id="composer-input" type="text" placeholder="向此会话发送追问或确认回复，直接续接原上下文…" autocomplete="off" />
               <div class="composer-foot">
@@ -242,18 +266,16 @@
             <div class="new-switcher-row">
               <div id="new-provider-tabs" class="prov-tabs" role="tablist" aria-label="选择服务商"></div>
               <div id="new-mode-tabs" class="mode-seg" role="tablist" aria-label="模型档位预设">
-                <button type="button" class="mode-tab active" data-new-mode="build" title="仅套用「劳工模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-standard"></span>劳工模式</button>
-                <button type="button" class="mode-tab" data-new-mode="plan" title="仅套用「烧脑模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-deep"></span>烧脑模式</button>
+                <button type="button" class="mode-tab active" data-new-mode="standard" title="仅套用「劳工模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-standard"></span>劳工模式</button>
+                <button type="button" class="mode-tab" data-new-mode="deep" title="仅套用「烧脑模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-deep"></span>烧脑模式</button>
               </div>
               <!-- Native selects kept synced for accessibility, custom providers & tests -->
               <select id="new-task-mode" class="sr-select" title="模型档位预设" aria-label="模型档位预设">
-                <option value="build">劳工模式</option><option value="plan">烧脑模式</option>
+                <option value="standard">劳工模式</option><option value="deep">烧脑模式</option>
               </select>
-              <select id="new-provider" class="sr-select" title="模型服务商" aria-label="模型服务商">
-                <option value="codex">Codex</option>
-                <option value="claude">Claude Code</option>
-                <option value="antigravity">Antigravity</option>
-              </select>
+              <select id="new-provider" class="sr-select" title="模型服务商" aria-label="模型服务商"></select>
+              <label id="new-driver-field" class="new-driver-field hidden">执行端 <select id="new-driver" class="pill-select" aria-label="执行端"></select></label>
+              <span id="new-driver-summary" class="form-hint hidden"></span>
             </div>
 
             <!-- Flagship Floating Composer Card -->
@@ -342,27 +364,45 @@
             <div class="snav-divider"></div>
             <div class="snav-group">
               <div class="snav-title">平台与治理</div>
+              <button type="button" class="snav-item" data-settings-tab="general"><span class="snav-left">常规</span></button>
               <button type="button" class="snav-item" data-settings-tab="integrations">
                 <span class="snav-left">多端 MCP 接入</span>
                 <span class="snav-meta" id="snav-mcp-badge"></span>
               </button>
               <button type="button" class="snav-item" data-settings-tab="system">
-                <span class="snav-left">常规与版本更新</span>
-                <span class="snav-meta" id="snav-update-badge">v1.0.0</span>
+                <span class="snav-left">版本更新</span>
+                <span class="snav-meta" id="snav-update-badge">v1.1.0</span>
               </button>
             </div>
           </nav>
+
+          <dialog id="custom-provider-picker" class="split-picker provider-template-picker" aria-labelledby="custom-provider-picker-title">
+            <form method="dialog">
+              <h3 id="custom-provider-picker-title">新增 API Key 服务商</h3>
+              <div id="custom-provider-templates" class="custom-template-options" aria-label="选择服务商模板"></div>
+              <div class="hub-actions"><button class="copy-btn" value="cancel">取消</button></div>
+            </form>
+          </dialog>
 
           <!-- Right Focused Content Column -->
           <div class="settings-main">
             <div class="settings-scroll">
               <div class="settings-container">
-                <!-- Hidden synced default provider select for accessibility & form saving -->
-                <select id="settings-default-provider" class="sr-select" aria-label="默认主服务商">
-                  <option value="codex">Codex</option>
-                  <option value="claude">Claude Code</option>
-                  <option value="antigravity">Antigravity</option>
-                </select>
+                <section id="settings-pane-general" class="settings-pane hidden">
+                  <div class="sp-hero"><div><h2>常规</h2><p>新建会话与工作区协作的默认行为。</p></div></div>
+                  <div class="general-settings-card">
+                    <h3>新建会话与执行</h3>
+                    <label class="general-setting-row"><span><strong>实验性执行端</strong><small>显示 OpenCode、pi 和 dsh 的新建、设置与集成入口。</small></span><input id="settings-experimental-providers" type="checkbox" /></label>
+                    <label class="general-setting-row"><span><strong>默认执行端</strong><small>新建会话时默认选择的本机执行端。</small></span><select id="settings-default-provider" aria-label="默认执行端"></select></label>
+                    <label class="general-setting-row"><span><strong>同工作区并发冲突默认策略</strong><small>多个写入任务使用同一工作区时的处理方式。</small></span><select id="settings-conflict-policy"><option value="queue">默认排队</option><option value="worktree">独立 worktree</option></select></label>
+                  </div>
+                  <div id="settings-general-extensions" class="general-settings-card">
+                    <h3>嵌套派发</h3>
+                    <label class="general-setting-row"><span><strong>允许子会话继续派发</strong><small>子会话可以把不同的子任务交给其他执行端。</small></span><input id="settings-dispatch-allow" type="checkbox" /></label>
+                    <label class="general-setting-row"><span><strong>每次协作最多会话数</strong><small>每个顶层会话的后代额度，顶层本身不计入；用完后可追加 8 个。</small></span><input id="settings-dispatch-budget" type="number" min="1" step="1" /></label>
+                    <label class="general-setting-row"><span><strong>最大派发深度</strong><small>从主会话第 0 层算起，直接派发的顶层会话为第 1 层。</small></span><input id="settings-dispatch-depth" type="number" min="0" step="1" /></label>
+                  </div>
+                </section>
 
                 <section id="settings-pane-providers" class="settings-pane">
                   <div id="settings-providers-body" class="provider-zones"></div>
@@ -373,7 +413,7 @@
                   <div class="sp-hero">
                     <div>
                       <h2>多端 MCP 接入</h2>
-                      <p>管理本机 Antigravity、Codex、Claude Code 与 Clef MCP 的接入状态。</p>
+                      <p>管理本机各执行端与 Clef MCP 的接入状态。</p>
                     </div>
                   </div>
                   <div id="settings-integrations-body"></div>
@@ -382,7 +422,7 @@
                 <section id="settings-pane-system" class="settings-pane hidden">
                   <div class="sp-hero">
                     <div>
-                      <h2>常规与版本更新</h2>
+                      <h2>版本更新</h2>
                       <p>版本检查与自动更新、监听服务状态、目录路径、开机自启与桥接历史清理。</p>
                     </div>
                     <button id="btn-clear-history-settings" type="button" class="copy-btn danger-btn">清理已结束桥接历史</button>

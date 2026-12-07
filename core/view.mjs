@@ -8,7 +8,7 @@
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseCodexRolloutIncremental } from "../adapters/codex.mjs";
+import { getDescriptor } from "../adapters/index.mjs";
 import {
   eventsPath,
   findSessionByNativeId,
@@ -52,9 +52,9 @@ function loadSessionSteps(inputId) {
   const provider = meta?.provider || live?.provider || "codex";
 
   let turns = [];
-  if (provider === "codex") {
+  if (getDescriptor(provider)?.liveTimeline) {
     const nativeId = meta?.nativeSessionId || inputId;
-    turns = parseCodexRolloutIncremental(nativeId).turns;
+    turns = getDescriptor(provider).liveTimeline(nativeId).turns;
   }
   if (!turns.length && existsSync(eventsPath(sid))) {
     turns = parseBridgeEventsIncremental(eventsPath(sid)).turns;
