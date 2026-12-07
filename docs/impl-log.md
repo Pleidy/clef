@@ -720,3 +720,12 @@ tests/workspace-selftest.mjs
 - 版本/指纹不一致时沿用已验证 monitor PID 与 LISTEN 查询重启，只终止监听服务，不触碰 detached worker。desktop --restart 与自动检测共用实现。
 - 执行端目录失败清除请求缓存，非 JSON 响应显示版本不一致提示与重试入口。
 - 新增临时副本集成测试（指纹/版本变化、复用、独立进程存活）与前端失败重试测试；统一在全部改动后运行回归。
+
+### 2. 启动性能自检
+
+- 设置 `CLEF_STARTUP_TIMING=1` 后，desktop 与 monitor/launch.mjs 共用 `STATE_DIR/logs/startup-timing.log`（默认 `~/.clef/state/logs/startup-timing.log`，遵循 `CLEF_HOME`）。每行 JSON 包含时间、PID、阶段与毫秒耗时；未开启时不创建日志，日志写入失败也不影响启动。
+- desktop 记录每个候选的 `node -p process.versions.node` 耗时、候选路径/版本/是否满足要求、selectNode 总耗时、launch 调用及页面导航完成耗时。确认原实现已在首个 Node ≥22.5 候选匹配时立即 return，保留该行为。
+- launch 记录 ensureMonitor、健康检查就绪、总耗时（包括模块加载）；monitor 记录本进程各 GET 路径首次响应耗时与状态码，覆盖首屏 HTML/CSS/JS、执行端目录、会话列表等请求，不持续记录轮询。
+- 若 monitor 已在未开启计时的环境中运行，需用同一环境重启监听服务以记录请求耗时（例如 `CLEF_STARTUP_TIMING=1 node monitor/launch.mjs --restart`）；desktop 自身的计时取决于启动 desktop 时的环境。
+- 相关测试：`node tests/run-regressions.mjs startup-timing startup-timing-selftest.mjs`，使用临时 HOME/状态目录和动态端口；测试开关、日志内容、冷/热 launch 兼容性，并在 macOS 编译检查完整 desktop 与运行真实 selectNode 的提取测试（失败/旧版候选、首个满足即停）。
+- 本项验收：上述测试通过（1 个脚本、2 组，0 失败/阻塞），完整 Swift 源码使用 `-swift-version 5 -warnings-as-errors -typecheck` 通过；测试临时 HOME/状态目录已清理。实际 WKWebView 页面导航计时待桌面端手动观察日志。

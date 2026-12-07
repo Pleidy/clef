@@ -11,6 +11,7 @@
  */
 
 import { ensureMonitorRunning, MONITOR_URL } from "../core/runner.mjs";
+import { logStartupTiming } from "../core/startup-timing.mjs";
 
 const args = process.argv.slice(2);
 const wantRestart = args.includes("--restart");
@@ -26,15 +27,20 @@ for (let i = 0; i < args.length; i += 1) {
   }
   if (!a.startsWith("-") && !masterSessionId) masterSessionId = a;
 }
-await ensureMonitorRunning({ restart: wantRestart });
+const ensureStarted = performance.now();
+const ensured = await ensureMonitorRunning({ restart: wantRestart });
+logStartupTiming("launch.ensureMonitor", performance.now() - ensureStarted, { restart: wantRestart, ok: ensured });
 
+const healthStarted = performance.now();
+let ready = false;
 for (let i = 0; i < 30; i++) {
   try {
     const r = await fetch(`${MONITOR_URL}/api/health`);
-    if (r.ok) break;
+    if (r.ok) { ready = true; break; }
   } catch {}
   await new Promise((r) => setTimeout(r, 200));
 }
+logStartupTiming("launch.healthReady", performance.now() - healthStarted, { ok: ready });
 
 const qp = new URLSearchParams();
 if (masterSessionId) qp.set("masterSessionId", masterSessionId);
@@ -42,3 +48,5 @@ if (sessionId) qp.set("sessionId", sessionId);
 const qs = qp.toString();
 const url = qs ? `${MONITOR_URL}/?${qs}` : MONITOR_URL;
 console.log(url);
+// performance.now() includes process/module startup, before this file's imports finish.
+logStartupTiming("launch.total", performance.now(), { ok: ready });

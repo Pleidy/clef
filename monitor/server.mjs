@@ -45,6 +45,7 @@ import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
 import { monitorIdentity } from "../core/monitor-runtime.mjs";
+import { logStartupTiming } from "../core/startup-timing.mjs";
 import { updater } from "../core/updater.mjs";
 import { normalizeUsage } from "../core/usage.mjs";
 import {
@@ -73,6 +74,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
 const HOST = "127.0.0.1";
 const MONITOR_IDENTITY = monitorIdentity();
+const startupRequests = process.env.CLEF_STARTUP_TIMING === "1" ? new Set() : null;
 const THINKING_GAP_MS = 10_000;
 const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -1105,6 +1107,12 @@ export const server = createServer(async (req, res) => {
 
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
   const p = url.pathname;
+
+  if (startupRequests && req.method === "GET" && !startupRequests.has(p)) {
+    startupRequests.add(p);
+    const started = performance.now();
+    res.once("finish", () => logStartupTiming("monitor.firstRequest", performance.now() - started, { path: p, status: res.statusCode }));
+  }
 
   if (req.method === "GET" && (p === "/" || p === "/index.html")) {
     return sendStatic(res, "index.html", "text/html; charset=utf-8", (html) =>

@@ -3,6 +3,7 @@ import WebKit
 import UserNotifications
 import ServiceManagement
 import Carbon
+import Darwin
 
 private let serviceURL = URL(string: "http://127.0.0.1:43917")!
 private let projectRoot: URL = {
@@ -26,6 +27,23 @@ private let dataRoot: URL = {
 }()
 private let bundleID = "com.clef.desktop"
 private let activationName = Notification.Name("com.clef.desktop.activate")
+
+private func logStartupTiming(_ stage: String, since started: TimeInterval, _ details: [String: Any] = [:]) {
+    guard ProcessInfo.processInfo.environment["CLEF_STARTUP_TIMING"] == "1" else { return }
+    var record = details
+    record["at"] = ISO8601DateFormatter().string(from: Date())
+    record["pid"] = ProcessInfo.processInfo.processIdentifier
+    record["stage"] = stage
+    record["durationMs"] = ((ProcessInfo.processInfo.systemUptime - started) * 100_000).rounded() / 100
+    guard var data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return }
+    data.append(0x0a)
+    let directory = dataRoot.appendingPathComponent("state/logs")
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let fd = Darwin.open(directory.appendingPathComponent("startup-timing.log").path, O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { return }
+    defer { Darwin.close(fd) }
+    data.withUnsafeBytes { bytes in _ = Darwin.write(fd, bytes.baseAddress, bytes.count) }
+}
 
 private func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
@@ -91,6 +109,8 @@ private func run(_ executable: URL, _ arguments: [String], environment: [String:
 }
 
 private func selectNode() throws -> NodeRuntime {
+    let started = ProcessInfo.processInfo.systemUptime
+    defer { logStartupTiming("desktop.selectNode", since: started) }
     let fm = FileManager.default
     let home = fm.homeDirectoryForCurrentUser
     let versions = home.appendingPathComponent(".nvm/versions/node")
@@ -111,9 +131,12 @@ private func selectNode() throws -> NodeRuntime {
         var paths: [String] = []
         for path in required + (env["PATH"] ?? "").split(separator: ":").map(String.init) where !paths.contains(path) { paths.append(path) }
         env["PATH"] = paths.joined(separator: ":")
-        guard let version = try? run(candidate, ["-p", "process.versions.node"], environment: env, timeout: 2) else { continue }
-        let numbers = versionParts(version)
-        if numbers.count >= 2 && (numbers[0] > 22 || (numbers[0] == 22 && numbers[1] >= 5)) {
+        let probeStarted = ProcessInfo.processInfo.systemUptime
+        let version = try? run(candidate, ["-p", "process.versions.node"], environment: env, timeout: 2)
+        let numbers = version.map(versionParts) ?? []
+        let supported = numbers.count >= 2 && (numbers[0] > 22 || (numbers[0] == 22 && numbers[1] >= 5))
+        logStartupTiming("desktop.nodeProbe", since: probeStarted, ["candidate": candidate.path, "version": version ?? "", "supported": supported])
+        if supported {
             return NodeRuntime(url: candidate, environment: env)
         }
     }
@@ -384,6 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 let runtime = try selectNode()
                 let launcher = projectRoot.appendingPathComponent("monitor/launch.mjs")
                 guard FileManager.default.fileExists(atPath: launcher.path) else { throw DesktopError.message("找不到 \(launcher.path)") }
+                let launchStarted = ProcessInfo.processInfo.systemUptime
+                defer { logStartupTiming("desktop.launch", since: launchStarted, ["node": runtime.url.path, "restart": restart]) }
                 _ = try run(runtime.url, [launcher.path] + (restart ? ["--restart"] : []), environment: runtime.environment, timeout: 30)
                 DispatchQueue.main.async {
                     self.runtime = runtime
@@ -419,10 +444,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return nil
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { pageReady = false }
+    private var pageLoadStarted: TimeInterval?
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageReady = false
+        if ProcessInfo.processInfo.environment["CLEF_STARTUP_TIMING"] == "1" { pageLoadStarted = ProcessInfo.processInfo.systemUptime }
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard trustedURL(webView.url) else { return }
+        if let started = pageLoadStarted { logStartupTiming("desktop.firstScreen", since: started); pageLoadStarted = nil }
         pageReady = true
         if let id = pendingSelection { pendingSelection = nil; selectSession(id) }
         if pendingNewSession { pendingNewSession = false; newSession() }
