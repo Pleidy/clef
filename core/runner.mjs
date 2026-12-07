@@ -744,8 +744,12 @@ export async function startBatch({
     Object.assign(entry, { rootSessionId: reservation.rootSessionId, parentSessionId: reservation.parentSessionId, depth: reservation.depth, promptHash: reservation.promptHash });
 
     try {
-      if (!resumeSessionId && !nested && (iso === "worktree" || (iso === "auto" && !taskReadOnly && entry.taskIntent !== "analysis" && isGitRepo(taskCwd)))) {
+      // Only an explicit worktree request isolates up front. An "auto" task edits the checkout directly and
+      // gets a worktree at launch only if another session is writing to the same checkout then.
+      if (!resumeSessionId && !nested && iso === "worktree") {
         Object.assign(entry, makeWorktree(taskCwd, prov, label, entry.sessionId.slice(0, 8), { title: t.title || t.label }));
+      } else if (!resumeSessionId && !nested && iso === "auto" && entry.conflictPolicy === "auto" && !taskReadOnly && entry.taskIntent !== "analysis" && isGitRepo(taskCwd)) {
+        entry.conflictPolicy = "worktree";
       } else if (nested) {
         const inherited = (getSessionMeta(callerMeta.rootSessionId) || callerMeta).isolation;
         if (inherited?.worktree) Object.assign(entry, inherited);

@@ -39,7 +39,7 @@ function checkPinnedOwnership(targetSessionId) {
 }
 
 const ONE_SESSION_HELP =
-  "默认原则：每个需求只开 1 个子会话，不要擅自拆成多个并行子会话。若任务明显可拆分为独立部分，先向用户提议拆分方案（子任务清单、可写任务独立 git worktree 与分支、独立额度消耗），征得同意后再调 agent_batch。";
+  "默认原则：每个需求只开 1 个子会话，不要擅自拆成多个并行子会话。若任务明显可拆分为独立部分，先向用户提议拆分方案（子任务清单、冲突时自动使用独立 git worktree、独立额度消耗），征得同意后再调 agent_batch。";
 
 const WAIT_STRATEGY = process.env.AGENT_BRIDGE_ROLE ? "blocking" : getDescriptor(CALLER)?.callerWaitStrategy || "background-generic";
 const WAIT_HELP =
@@ -177,7 +177,7 @@ const TOOLS = [
   {
     name: "agent_batch",
     description:
-      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务在 Git 仓库内自动分配独立 git worktree 与分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP}`,
+      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务默认直接在原目录修改；仅当启动时同一检出已有其他会话在写入（冲突）才自动分配独立 git worktree 与 clef/ 分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -202,7 +202,7 @@ const TOOLS = [
               isolation: {
                 type: "string",
                 enum: ["auto", "worktree", "shared"],
-                description: "auto（默认）：Git 仓库内可写任务自动独立 worktree；worktree：强制；shared：共享 cwd。",
+                description: "auto（默认）：直接修改原目录，启动时与其他写入会话冲突才自动独立 worktree；worktree：强制独立；shared：共享 cwd 不检测冲突。",
               },
             },
             required: ["prompt"],

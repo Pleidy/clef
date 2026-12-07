@@ -152,17 +152,24 @@ try {
   release(parent.sessionId); await done(parent.sessionId);
   assert(runner.cleanupSessionWorktree({ sessionId: parent.sessionId, force: true }).cleaned);
   assert(store.getSessionMeta(child.sessionId).isolation.cleanedAtMs);
-  const batch = await runner.startBatch({ provider: "codex", cwd: repo, tasks: [{ label: "same", prompt: "batch isolated A" }, { label: "same", prompt: "batch isolated B" }], maxParallel: 2 });
-  assert(batch.ok, batch.error); assert.notEqual(batch.batch.tasks[0].worktree, batch.batch.tasks[1].worktree);
-  assert.notEqual(batch.batch.tasks[0].branch, batch.batch.tasks[1].branch);
-  await Promise.all(batch.batch.tasks.map((task) => done(task.sessionId)));
-  for (const task of batch.batch.tasks) {
-    assert.equal(store.getSessionMeta(task.sessionId).isolation.baseBranch, "main");
-    assert((await post("/api/batch/cleanup", { batchId: batch.batch.id, taskIndex: task.index })).data.needsConfirm);
-    assert((await post("/api/batch/cleanup", { batchId: batch.batch.id, taskIndex: task.index, force: true })).data.cleaned);
-    assert(store.getSessionMeta(task.sessionId).isolation.cleanedAtMs);
-  }
-  console.log("PASS worktrees orchestration: root/descendants and nested batches share checkout and writer lock; active shared checkout blocks cleanup; top-level batch tasks have independent worktrees; legacy batch cleanup API works");
+  // A lone "auto" batch task has no conflict and edits the checkout directly.
+  const solo = await runner.startBatch({ provider: "codex", cwd: repo, tasks: [{ label: "solo", prompt: "batch direct" }] });
+  assert(solo.ok, solo.error); assert(!solo.batch.tasks[0].worktree); await done(solo.batch.tasks[0].sessionId);
+  assert.equal(store.getSessionMeta(solo.batch.tasks[0].sessionId).isolation, null); assert.equal(store.getSessionMeta(solo.batch.tasks[0].sessionId).cwd, repo);
+  // Two concurrent writers conflict: one keeps the checkout, the other gets its own worktree at launch.
+  const batch = await runner.startBatch({ provider: "codex", cwd: repo, tasks: [{ label: "same", prompt: "FIXTURE_GATE batch A" }, { label: "same", prompt: "FIXTURE_GATE batch B" }], maxParallel: 2 });
+  assert(batch.ok, batch.error);
+  const ids = batch.batch.tasks.map((task) => task.sessionId);
+  await until(() => ids.every((id) => ["running", "starting"].includes(store.readLiveState(id)?.status)));
+  const isolated = ids.filter((id) => store.getSessionMeta(id).isolation?.worktree);
+  assert.equal(isolated.length, 1, "exactly the conflicting task is isolated");
+  ids.forEach(release); await Promise.all(ids.map(done));
+  const task = store.readJsonSafe(store.batchPath(batch.batch.id)).tasks.find((entry) => entry.sessionId === isolated[0]);
+  assert(task.worktree); assert.equal(store.getSessionMeta(task.sessionId).isolation.baseBranch, "main");
+  assert((await post("/api/batch/cleanup", { batchId: batch.batch.id, taskIndex: task.index })).data.needsConfirm);
+  assert((await post("/api/batch/cleanup", { batchId: batch.batch.id, taskIndex: task.index, force: true })).data.cleaned);
+  assert(store.getSessionMeta(task.sessionId).isolation.cleanedAtMs);
+  console.log("PASS worktrees orchestration: root/descendants and nested batches share checkout and writer lock; active shared checkout blocks cleanup; auto batch tasks edit directly and only a conflicting task gets a worktree; legacy batch cleanup API works");
 
   const client = mcpClient({ CLEF_SESSION_ID: "", CLEF_ROOT_ID: "", CLEF_TURN_ID: "", AGENT_BRIDGE_ROLE: "", AGENT_BRIDGE_MASTER_SESSION: "" }); clients.push(client);
   put(join(repo, "file.txt"), "mcp source edit\n");

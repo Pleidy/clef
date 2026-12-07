@@ -180,16 +180,19 @@ try {
   assert.notEqual(store.getSessionMeta(isolatedFirst).cwd, store.getSessionMeta(isolatedSecond).cwd);
   assert(store.getSessionMeta(isolatedSecond).isolation?.worktree);
   assert.notEqual(store.getSessionMeta(isolatedFirst).rootSessionId, store.getSessionMeta(isolatedSecond).rootSessionId);
-  // A platform master's writable top-level batch keeps the pre-P1e auto-worktree behavior.
+  // A platform master's writable top-level batch: writers conflicting with an active session get worktrees at launch.
   const masterBatch = await platformClient.call("agent_batch", { provider: "codex", cwd: repo, max_parallel: 2, tasks: [{ prompt: "FIXTURE_GATE master auto worktree A" }, { prompt: "FIXTURE_GATE master auto worktree B" }] });
   assert(!masterBatch.isError, toolText(masterBatch));
   const masterBatchId = toolText(masterBatch).match(/Agent batch ([^:]+):/)?.[1]; assert(masterBatchId);
   const masterTasks = store.readJsonSafe(store.batchPath(masterBatchId)).tasks;
-  assert.equal(masterTasks.length, 2); assert(masterTasks.every((task) => task.worktree && task.cwd !== repo));
-  assert.notEqual(masterTasks[0].cwd, masterTasks[1].cwd);
+  assert.equal(masterTasks.length, 2);
+  await until(() => masterTasks.every((task) => ["running", "starting"].includes(store.readLiveState(task.sessionId)?.status)), "master batch tasks launched");
+  const masterCwds = masterTasks.map((task) => store.getSessionMeta(task.sessionId).cwd);
+  // Earlier gated sessions still write to this checkout, so neither task may edit it directly.
+  assert.notEqual(masterCwds[0], masterCwds[1]); assert(masterTasks.every((task) => store.getSessionMeta(task.sessionId).isolation?.worktree));
   const worktreeIds = [isolatedFirst, isolatedSecond, ...masterTasks.map((task) => task.sessionId)]; started.push(...masterTasks.map((task) => task.sessionId));
   worktreeIds.forEach(release); await until(() => worktreeIds.every((id) => store.readLiveState(id)?.status === "completed"), "isolated worktree tasks completed");
-  console.log("PASS nested workspace baseline: sibling top-level trees queue or use distinct worktrees; descendants share only their own root's lock; master batch retains auto-worktrees");
+  console.log("PASS nested workspace baseline: sibling top-level trees queue or use distinct worktrees; descendants share only their own root's lock; master batch isolates conflicting tasks");
 
   // A depth-1 Worker has only 6 binary descendants through D=3. Use D=8 so
   // B=16, rather than depth, is binding; the top-level Worker is free.

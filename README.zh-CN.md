@@ -76,7 +76,7 @@ Codex、Claude Code、Antigravity 保持原有映射。dsh 的 Auto/允许编辑
 
 **主会话自身的顶层派发不消耗嵌套额度，也不受嵌套深度、原样转派或树并发规则限制**；原有 `agent_batch` 并发与工作区冲突策略仍然适用。停止主会话不会新增“连带中断全部 Worker”的行为。
 
-同一 Worker 与后代共享树的工作区写锁，避免父等子时死锁。不同顶层 Worker 即使属于同一主会话，也按 `workspaceConflictPolicy` 默认 FIFO 排队，或按配置使用独立 Git worktree；非 Git 目录排队。Master、只读、分析轮次沿用已有写锁占位行为。后代并发沿用现有 `maxParallel`，超出时排队。
+同一 Worker 与后代共享树的工作区写锁，避免父等子时死锁。不同顶层 Worker 即使属于同一主会话，也按 `workspaceConflictPolicy` 默认 FIFO 排队，或按配置使用独立 Git worktree；非 Git 目录排队。没有冲突时会话直接修改原目录，不创建工作树；`agent_batch` 的可写任务（`isolation: auto`）在启动时若与其他写入会话冲突，自动使用独立 worktree，否则同样直接修改。Master、只读、分析轮次沿用已有写锁占位行为。后代并发沿用现有 `maxParallel`，超出时排队。
 
 Git 工作树位于 `<仓库>/.clef/worktrees/<名称>`，分支为 `clef/<任务名 slug>-<短 ID>`。Clef 自动把 `.clef/` 写入 Git common dir 的 `info/exclude`，不修改 `.gitignore`。工作树基于源检出的最新提交创建，保留子目录 cwd 映射；源检出的未提交改动不带入，并显示明确提示。会话记录创建时的分支和提交。同一派发树的后代共享根 Worker 的工作树，顶层批量任务各自独立。
 
