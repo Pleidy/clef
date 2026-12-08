@@ -21,7 +21,7 @@ import {
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { resolvePermissionMode } from "../core/permissions.mjs";
-import { APP_ROOT, normalizeProviderBaseUrl } from "../core/store-base.mjs";
+import { APP_ROOT, normalizeProviderBaseUrl, configWritePath } from "../core/store-base.mjs";
 import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
@@ -30,7 +30,6 @@ import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
 const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
 export const BRIDGE_CODEX_HOME = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
-const CODEX_CONFIG = join(USER_CODEX_HOME, "config.toml");
 export function tomlString(value) {
   return JSON.stringify(String(value)).replace(/\u007f/g, "\\u007f").replace(//g, "\\u007f");
 }
@@ -74,24 +73,6 @@ export function ensureBridgeCodexHome() {
 
 export const resolveCodexBin = (context) => resolveCliBin("codex", "CLEF_CODEX_BIN", context);
 
-/**
- * Parse [mcp_servers.<name>] section names defined in ~/.codex/config.toml.
- * Note: Stage 0 verified that passing `-c mcp_servers.<name>.enabled=false` for
- * a name NOT in config.toml fails bootstrap, while `--disable plugins` cleanly
- * disables all plugin-provided MCPs (cowart_mcp, cua_repl, gitbar, codex_app).
- */
-export function listConfigTomlMcps() {
-  const names = new Set();
-  try {
-    const raw = readFileSync(CODEX_CONFIG, "utf8");
-    for (const line of raw.split("\n")) {
-      const m = line.match(/^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*$/);
-      if (m) names.add(m[1]);
-    }
-  } catch {}
-  return [...names];
-}
-
 export function isCodexInternalHook(cmdText) {
   return /\/\.codex\/hooks\//.test(String(cmdText || ""));
 }
@@ -117,24 +98,13 @@ export function buildCommand({
   const usedModel = model;
   const usedEffort = effort;
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
+  const codexHome = ensureBridgeCodexHome();
 
-  // Disable plugins + all user-configured MCPs (except explicitly allowed ones).
-  // Writable Workers also get clef; the MCP server enforces their dispatch lineage.
-  const allowSet = new Set(Array.isArray(allowMcp) ? allowMcp : []);
+  void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
   const isMaster = role === "master" && permission !== "read-only";
   const isWorkerMcp = role === "worker" && permission !== "read-only";
-  if (isMaster || isWorkerMcp) {
-    allowSet.add("clef");
-  } else {
-    allowSet.delete("clef");
-    allowSet.delete("agent-bridge");
-  }
-  const disableFlags = ["--disable", "plugins"];
-  for (const name of listConfigTomlMcps()) {
-    if (!allowSet.has(name)) {
-      disableFlags.push("-c", `mcp_servers.${name}.enabled=false`);
-    }
-  }
+  const disableFlags = ["-c", 'mcp_servers.agent-bridge.command="node"', "-c", "mcp_servers.agent-bridge.enabled=false"];
+  if (permission === "read-only") disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
   if (isMaster) {
     // Detached execution opts in; keep the legacy command-builder argv contract.
     if (selfContainedMcp) disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
@@ -147,7 +117,7 @@ export function buildCommand({
   if (isWorkerMcp) {
     disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
       "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
-      "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
+      "-c", 'mcp_servers.clef.env={AGENT_BRIDGE_CALLER="codex",AGENT_BRIDGE_ROLE="worker"}',
       "-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]',
       "-c", "mcp_servers.clef.tool_timeout_sec=43200");
   }
@@ -173,8 +143,6 @@ export function buildCommand({
   } else {
     args = ["exec", ...commonOpts, "-C", cwd || process.cwd(), "-"];
   }
-
-  const codexHome = ensureBridgeCodexHome();
 
   return {
     bin,
@@ -823,15 +791,16 @@ const integration = {
       await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
     }
     if (existsSync(files.codex)) {
+      const file = configWritePath(files.codex);
       if (enabled) {
         try {
-          const raw = readFileSync(files.codex, "utf8");
+          const raw = readFileSync(file, "utf8");
           if (/^\[mcp_servers\.clef\]\s*$/m.test(raw) && !/^\[mcp_servers\.clef\][\s\S]*?^tool_timeout_sec\s*=/m.test(raw)) {
-            writeFileSync(files.codex, raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n"), "utf8");
+            writeFileSync(file, raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n"), "utf8");
           }
         } catch {}
       }
-      chmodSync(files.codex, 0o600);
+      chmodSync(file, 0o600);
     }
   },
 };

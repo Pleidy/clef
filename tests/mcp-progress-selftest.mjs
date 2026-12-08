@@ -9,6 +9,8 @@ import vm from "node:vm";
 const home = mkdtempSync(join(tmpdir(), "clef-mcp-progress-"));
 Object.assign(process.env, { HOME: home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home") });
 const { getDescriptor, PROVIDER_IDS } = await import("../adapters/index.mjs");
+const { waitProgressMessage } = await import("../core/wait.mjs");
+const { workerSilenceNotice } = await import("../core/store-base.mjs");
 const source = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const output = [], intervals = new Map(), waits = [];
 let lineHandler, clockId = 0;
@@ -18,6 +20,7 @@ const context = vm.createContext({
   getDescriptor, PROVIDER_IDS, readSettings: () => ({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true }])) }),
   createInterface: () => ({ on: (_event, fn) => { lineHandler = fn; } }),
   getSessionMeta: () => null, findSessionByNativeId: () => null,
+  waitProgressMessage,
   waitForTargets: (options) => new Promise((resolve, reject) => waits.push({ options, resolve, reject })),
   setInterval: (fn, delay) => { const timer = { id: ++clockId, unref() {} }; intervals.set(timer, { fn, delay }); return timer; },
   clearInterval: (timer) => intervals.delete(timer),
@@ -50,6 +53,11 @@ request(3, 0); tick();
 assert.equal(notifications().at(-1).params.progressToken, 0);
 waits.shift().reject(new Error("fixture wait failed")); await flush();
 assert.equal(output.at(-1).id, 3); assert.equal(output.at(-1).error.code, -32603);
+assert.equal(intervals.size, 0);
+context.waitProgressMessage = () => `正在等待子会话完成 · ${workerSilenceNotice({ status: "running", updatedAtMs: Date.now() - 12 * 60_000 })}`;
+request(7, "stalled"); tick();
+assert(notifications().at(-1).params.message.includes("已 12 分钟无输出"));
+waits.shift().resolve({ ok: true, text: "still running" }); await flush();
 assert.equal(intervals.size, 0);
 
 request(4, ""); request(5, "other", { batch_id: "batch-fixture" });

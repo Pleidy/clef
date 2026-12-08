@@ -1,12 +1,13 @@
 /** Native CLI discovery and narrowly scoped integration changes. No npm dependencies. */
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { APP_ROOT, DATA_ROOT, isPidAlive } from "./store-base.mjs";
+import { APP_ROOT, DATA_ROOT, isPidAlive, configWritePath } from "./store-base.mjs";
 import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/index.mjs";
 import { readSettings } from "./store.mjs";
 import { executableExists, resolveCliBin, PROBE_TIMEOUT_MS, probeTimedOut, withEnvProxy } from "./shell.mjs";
@@ -27,8 +28,9 @@ function readObject(file) {
 }
 
 function atomicJson(file, value) {
+  file = configWritePath(file);
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const temp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     chmodSync(temp, 0o600);

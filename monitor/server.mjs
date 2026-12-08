@@ -63,7 +63,8 @@ import {
   findSessionByNativeId,
   getSessionMeta,
   hideLegacySession,
-  isPidAlive,
+  isWorkerAlive,
+  hasPendingWorktree,
   logPath,
   parseBridgeEventsIncremental,
   projectName,
@@ -353,7 +354,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     status = "starting";
   }
   if (["running", "starting", "interrupting"].includes(status)) {
-    const deadPid = live?.pid && !isPidAlive(live.pid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
+    const deadPid = live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
     const neverStarted = status === "starting" && !live && now - (meta.updatedAtMs || 0) > 15_000;
     if (deadPid || neverStarted) status = "failed";
   }
@@ -1618,6 +1619,7 @@ export const server = createServer(async (req, res) => {
     if (!id) return sendJson(res, { error: "missing id" }, 400);
     const meta = getSessionMeta(id) || findSessionByNativeId(id);
     if (meta) {
+      if (hasPendingWorktree(meta)) return sendJson(res, { ok: false, error: "请先合并或放弃工作树，再删除会话。" }, 409);
       const rec = buildSessionRecord(meta, { includeDetail: false });
       if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
         return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束或手动终止。" }, 409);

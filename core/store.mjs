@@ -17,7 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
 import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
 import {
-  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isPidAlive
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, BRIDGE_ROOT, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isWorkerAlive, configWritePath
 } from "./store-base.mjs";
 export * from "./store-base.mjs";
 
@@ -327,7 +327,7 @@ export function isTurnActive(live, meta) {
   if (live?.status === "queued") return { active: true, status: "queued", pid: null };
   const now = Date.now();
   if (["starting", "running", "interrupting"].includes(live?.status)) {
-    const active = live.runMode === "direct" ? true : live.pid ? isPidAlive(live.pid) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
+    const active = live.runMode === "direct" ? true : live.pid ? isWorkerAlive(live.pid, live.sessionId || meta?.sessionId) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
     return { active, status: live.status, pid: live.pid || null };
   }
   return { active: meta?.status === "starting" && now - (meta.updatedAtMs || meta.turnStartedAtMs || 0) < 30_000 && live?.turnId !== meta.activeTurnId, status: "starting" };
@@ -494,7 +494,8 @@ export function hideLegacySession(id) {
 export function deleteBridgeSession(sessionId) {
   ensureDirs();
   const live = readLiveState(sessionId);
-  if (isTurnActive(live, getSessionMeta(sessionId)).active) return false;
+  const meta = getSessionMeta(sessionId);
+  if (isTurnActive(live, meta).active || hasPendingWorktree(meta)) return false;
   for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
     const path = join(WORKSPACES_DIR, file);
     withDirLock(path, () => {
@@ -514,6 +515,20 @@ export function deleteBridgeSession(sessionId) {
       removed = true;
     }
   });
+  const nativeSessionId = meta?.nativeSessionId || live?.nativeSessionId;
+  try { if ((meta?.provider || live?.provider) === "codex" && nativeSessionId) {
+    const home = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
+    for (const dir of ["sessions", "archived_sessions"]) {
+      const root = join(home, dir);
+      if (!existsSync(root)) continue;
+      if (configWritePath(root) === configWritePath(join(process.env.CODEX_HOME || join(homedir(), ".codex"), dir))) continue;
+      for (const file of readdirSync(root, { recursive: true })) {
+        if (basename(file).startsWith("rollout-") && basename(file).endsWith(`-${nativeSessionId}.jsonl`)) {
+          try { rmSync(join(root, file)); } catch {}
+        }
+      }
+    }
+  } } catch {}
   for (const fp of [join(DIRECT_DIR, `${sessionId}.json`), livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
     try { rmSync(fp, { force: true }); } catch {}
   }
@@ -530,6 +545,9 @@ export function deleteBridgeSession(sessionId) {
   } catch {}
   return removed;
 }
+
+export const hasPendingWorktree = (meta) => Boolean(meta?.isolation?.worktree && !meta.isolation.cleanedAtMs &&
+  (existsSync(meta.isolation.worktree) || (meta.isolation.repoCwd && existsSync(meta.isolation.repoCwd))));
 
 // ---------------------------------------------------------------------------
 // Tightened Two-Tier Question & Risk Classification (Final Message Only)

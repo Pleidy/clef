@@ -9,7 +9,7 @@
 import { execGit } from "./git.mjs";
 import { interruptDirectSession } from "./direct-api.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, openSync, closeSync, writeFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,12 +21,12 @@ import { withEnvProxy } from "./shell.mjs";
 import { monitorIdentity, stopMonitorListener } from "./monitor-runtime.mjs";
 import { cliAuth } from "./cli-auth.mjs";
 import { unavailableReason, installationHelp } from "./cli-install.mjs";
-import { makeWorktree, mergeWorktree, discardWorktree } from "./worktrees.mjs";
+import { makeWorktree, mergeWorktree, discardWorktree, worktreePreflight } from "./worktrees.mjs";
 export { makeWorktree } from "./worktrees.mjs";
 import { canQueueSession, enqueueMessage, readQueuedMessages, removeQueuedMessage, updateQueue } from "./store.mjs";
 import { getDescriptor, driversForProtocol, normalizeProvider, visibleProviderIds } from "../adapters/index.mjs";
 import {
-  atomicWriteJson, batchPath, counterKey, ensureDirs, findSessionByNativeId, formatSessionTitle, getSessionMeta, isPidAlive, isTurnActive, markQuestionDelivered, isPlatformMaster, workspaceLedgerPath, livePath, logPath, readJsonSafe, readLiveState, readSessionsIndex, reserveTitleNumber, trackMasterAssociation, upsertSessionMeta, userDecisionNotice, withDirLock, JOBS_DIR, writeLiveState, appendEvent
+  atomicWriteJson, batchPath, counterKey, ensureDirs, findSessionByNativeId, formatSessionTitle, getSessionMeta, isPidAlive, isWorkerAlive, isTurnActive, markQuestionDelivered, isPlatformMaster, workspaceLedgerPath, livePath, logPath, readJsonSafe, readLiveState, readSessionsIndex, reserveTitleNumber, trackMasterAssociation, upsertSessionMeta, userDecisionNotice, withDirLock, JOBS_DIR, writeLiveState, appendEvent
 } from "./store.mjs";
 
 import { descendantIds, hashTaskPrompt, isDescendant, isDispatchMaster, readDispatchTree, validateDispatch, withDispatchTree } from "./dispatch-tree.mjs";
@@ -463,6 +463,10 @@ export async function setDispatchWaiting(actor, waiting) {
   }
 }
 
+export function deriveRunId(runId, existing, caller, masterSessionId, runTitle) {
+  return runId || existing?.runId || caller?.runId || (runTitle ? `t-${createHash("sha1").update(`${masterSessionId}\0${runTitle}`).digest("hex").slice(0, 10)}` : "");
+}
+
 export async function startWorkerSession({
   provider: rawProvider = "", sessionId: inputSessionId = "", prompt, cwd = "", title = "", project = "",
   readOnly, sandbox = "", permissionMode, modelTier, taskMode, customProviderId, model, effort, allowMcp = [], role,
@@ -514,13 +518,13 @@ export async function startWorkerSession({
   let isolationInfo = worktreeInfo || rootWorker?.isolation || existing?.isolation || null;
   // Descendants share the root Worker's worktree below; otherwise an explicit cwd still wins.
   let workDir = cwd || existing?.cwd || callerMeta?.cwd || rootWorker?.cwd || masterCwd || resolved.defaultCwd || process.cwd();
-  let workspaceNotice = "";
+  let workspaceNotice = isolationInfo?.workspaceNotice || "";
   try {
     if (isolationInfo?.worktree) {
       if (!existsSync(isolationInfo.worktree)) {
         const previous = isolationInfo;
         isolationInfo = { mode: "worktree", ...makeWorktree(previous.repoCwd, provider, roleLabel || provider, sessionId.slice(0, 8), { previous }) };
-        workspaceNotice = "已重新创建工作树";
+        workspaceNotice = ["已重新创建工作树", isolationInfo.workspaceNotice].filter(Boolean).join("\n");
         persistWorktreeIsolation(previous.worktree, isolationInfo);
       }
       workDir = isolationInfo.cwd;
@@ -532,6 +536,7 @@ export async function startWorkerSession({
   const effectivePolicy = isolation === "shared" ? "shared" : conflictPolicy === "auto" ? settings.workspaceConflictPolicy : conflictPolicy;
   const isolate = () => {
     isolationInfo = { mode: "worktree", ...makeWorktree(workDir, provider, roleLabel, sessionId.slice(0, 8), { title: title || existing?.title || "" }) };
+    workspaceNotice = isolationInfo.workspaceNotice;
     workDir = isolationInfo.cwd; worktreeRoot = resolveWorktreeRoot(workDir);
   };
   try { if (isNewSession && !rootWorker && needsWriteLock && isolation === "worktree" && !isolationInfo?.worktree) isolate(); }
@@ -550,7 +555,7 @@ export async function startWorkerSession({
     prompt, title: finalTitle, taskTitle: roleLabel || title || (!newRequirement && finalTitle) || "", readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
     customProviderId: effectiveCustomProviderId, sandbox: effectiveSandbox, model: effectiveModel, effort: effectiveEffort,
     allowMcp: allowMcp.length ? allowMcp : existing?.allowMcp || [], masterCaller: effectiveMasterCaller, masterSessionId: effectiveMasterSessionId,
-    masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || (!newRequirement && existing?.roleLabel) || "", runId: runId || existing?.runId || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runId) || "",
+    masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || (!newRequirement && existing?.roleLabel) || "", runId: deriveRunId(runId, existing, callerMeta, effectiveMasterSessionId, runTitle),
     runTitle: runTitle || (!newRequirement && (existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle))) || "", workflowStage: workflowStage || (!newRequirement && existing?.workflowStage) || "" };
   let pid, queued = false, queueReason = "workspace", blockedBy = [], busyError = "", createWorktree = false, worktreeUnavailable = false, userResult;
   await ensureMonitorRunning();
@@ -614,8 +619,15 @@ export async function startWorkerSession({
     }
     registerInTree();
     if (createWorktree) {
-      if (isGitRepo(workDir)) { isolate(); createWorktree = false; registerInTree(); }
-      else { createWorktree = false; worktreeUnavailable = true; queued = true; registerInTree(); }
+      if (isGitRepo(workDir)) {
+        try { isolate(); }
+        catch (error) {
+          if (error.code !== "WORKTREE_UNAVAILABLE") throw error;
+          worktreeUnavailable = true; queued = true;
+          workspaceNotice = `${error.message}；自动隔离已退回排队`;
+        }
+      } else { worktreeUnavailable = true; queued = true; workspaceNotice = "非 Git 仓库，自动隔离已退回排队"; }
+      createWorktree = false; registerInTree();
     }
   } catch (error) { failReservedJob(job, error); if (needsWriteLock) await drainWorkspaceQueue(worktreeRoot); return { ok: false, error: error.message }; }
   if (userResult) return userResult;
@@ -640,7 +652,7 @@ export async function startWorkerSession({
       durationMs: live.durationMs || Date.now() - startedAtMs, finalMessage: live.finalMessage || "", questionInfo: live.questionInfo || null,
       deniedActions: live.deniedActions || [], error: live.error || null };
     }
-    if (live.pid && !isPidAlive(live.pid) && Date.now() - startedAtMs > 5000) return { ...result, ok: false, status: "failed", error: `Worker 进程（pid=${live.pid}）异常退出，请查看日志：${logPath(sessionId)}` };
+    if (live.pid && !isWorkerAlive(live.pid, sessionId) && Date.now() - startedAtMs > 5000) return { ...result, ok: false, status: "failed", error: `Worker 进程（pid=${live.pid}）异常退出，请查看日志：${logPath(sessionId)}` };
   }
   return { ...result, ok: false, status: "running", error: `等待超过 ${syncTimeoutSec}s，任务仍在后台运行。` };
   } finally { if (dispatchFrom) await setDispatchWaiting(dispatchFrom, false); }
@@ -652,6 +664,7 @@ export async function promoteQueuedToWorktree(sessionId) {
   const meta = getSessionMeta(sessionId);
   if (!meta?.worktreeRoot || meta.mode !== "new" || readLiveState(sessionId)?.status !== "queued") return { ok: false, error: "仅可将排队中的新建会话切换为 worktree" };
   if (!isGitRepo(meta.cwd)) return { ok: false, error: "该工作区不是 Git 仓库" };
+  try { worktreePreflight(meta.cwd); } catch (error) { return { ok: false, error: error.message }; }
   let item;
   withDirLock(workspaceLedgerPath(meta.worktreeRoot), () => {
     const ledger = reconcileLedger(readLedger(meta.worktreeRoot));
@@ -669,7 +682,7 @@ export async function promoteQueuedToWorktree(sessionId) {
   if (!item) return { ok: false, error: "排队任务已被认领或取消" };
   try {
     const iso = { mode: "worktree", ...makeWorktree(meta.cwd, meta.provider, meta.roleLabel || "parallel", sessionId.slice(0, 8), { title: meta.title }) };
-    const job = { ...item.jobOptions, cwd: iso.cwd, isolation: iso, workspaceWarning: iso.workspaceWarning, worktreeRoot: resolveWorktreeRoot(iso.cwd) };
+    const job = { ...item.jobOptions, cwd: iso.cwd, isolation: iso, workspaceWarning: iso.workspaceWarning, workspaceNotice: iso.workspaceNotice, worktreeRoot: resolveWorktreeRoot(iso.cwd) };
     job.effectivePrompt = buildEffectivePrompt(job.prompt, { isNew: true, readOnly: job.readOnly, ...job, guardrailsText: resolveSessionOptions(job).guardrailsText });
     let pid;
     withDirLock(workspaceLedgerPath(job.worktreeRoot), () => {
@@ -677,8 +690,8 @@ export async function promoteQueuedToWorktree(sessionId) {
       withDirLock(livePath(sessionId), () => {
         const live = readLiveState(sessionId);
         if (live?.turnId !== job.turnId || live.status !== "starting") throw new Error("预留轮次已取消或已改变");
-        upsertSessionMeta(sessionId, { isolation: iso, workspaceWarning: iso.workspaceWarning, cwd: job.cwd, worktreeRoot: job.worktreeRoot, queueInfo: null });
-        writeLiveState(sessionId, { ...live, isolation: iso, cwd: job.cwd, worktreeRoot: job.worktreeRoot }, { locked: true });
+        upsertSessionMeta(sessionId, { isolation: iso, workspaceWarning: iso.workspaceWarning, workspaceNotice: iso.workspaceNotice, cwd: job.cwd, worktreeRoot: job.worktreeRoot, queueInfo: null });
+        writeLiveState(sessionId, { ...live, isolation: iso, workspaceNotice: iso.workspaceNotice, cwd: job.cwd, worktreeRoot: job.worktreeRoot }, { locked: true });
         pid = launchReservedJob(job, { locked: true });
         ledger.active.push({ sessionId, turnId: job.turnId, pid, updatedAtMs: Date.now() });
       });
@@ -794,7 +807,7 @@ export async function startBatch({
       permissionMode: options.permissionMode,
       modelTier: options.modelTier,
       taskIntent: t.taskIntent || taskIntent, conflictPolicy: t.conflictPolicy || conflictPolicy,
-      roleLabel: t.label || label, runId: t.runId || runId, runTitle: t.runTitle || runTitle, workflowStage: t.workflowStage || workflowStage,
+      roleLabel: t.label || label, runId: deriveRunId(t.runId || runId, existing, callerMeta, existing?.masterSessionId || masterSessionId, t.runTitle || runTitle), runTitle: t.runTitle || runTitle, workflowStage: t.workflowStage || workflowStage,
       resumeSessionId,
       customProviderId: options.customProviderId,
       isolation: iso,
@@ -842,9 +855,10 @@ export async function startBatch({
         upsertSessionMeta(entry.sessionId, { rootSessionId: entry.rootSessionId, parentSessionId: entry.parentSessionId, depth: entry.depth, promptHash: entry.promptHash, dispatchAllowed: false, provider: prov, title, cwd: entry.cwd, mode: "new", sessionRole: "worker", masterCaller, masterSessionId, masterTitle,
           modelTier: options.modelTier, taskIntent: entry.taskIntent, permissionMode: options.permissionMode, readOnly: taskReadOnly,
           roleLabel: entry.roleLabel, runId: entry.runId, runTitle: entry.runTitle, workflowStage: entry.workflowStage, batchId,
-          isolation: batchTaskIsolation(entry), workspaceWarning: entry.workspaceWarning || "",
+          isolation: batchTaskIsolation(entry), workspaceWarning: entry.workspaceWarning || "", workspaceNotice: entry.workspaceNotice || "",
           status: "queued", activeTurnId: entry.turnId, queueInfo: { reason: "batch", enqueuedAtMs: Date.now(), blockedBy: [] } });
         writeLiveState(entry.sessionId, { sessionId: entry.sessionId, turnId: entry.turnId, status: "queued", provider: prov, title, batchId, pid: null,
+          runId: entry.runId, runTitle: entry.runTitle, workspaceNotice: entry.workspaceNotice || "",
           currentStep: { kind: "queued", label: "排队等待批次并发名额" } }, { allowNewTurn: true });
         if (masterSessionId) trackMasterAssociation(masterSessionId, { sessionId: entry.sessionId, cwd: entry.cwd, masterTitle });
       }
@@ -956,6 +970,8 @@ export async function launchNextBatchTasks(batchId) {
         if (!task) return;
         task.sessionId = res.sessionId; task.turnId = res.turnId;
         Object.assign(task, res.isolation || { cwd: res.cwd });
+        task.workspaceNotice = res.workspaceNotice || "";
+        task.workspaceWarning = res.workspaceWarning || "";
         const live = readLiveState(res.sessionId);
         task.state = live?.turnId === res.turnId ? live.status === "completed" ? "done" : live.status : "starting";
         atomicWriteJson(bp, current);
@@ -1078,7 +1094,10 @@ export function activeDescendants(sessionId) {
   const sessions = readSessionsIndex().sessions;
   const meta = sessions[sessionId];
   if (!meta || isDispatchMaster(meta)) return [];
-  return descendantIds(sessionId, sessions).filter((id) => sessions[id].rootSessionId === meta.rootSessionId && ["queued", "starting", "running", "interrupting", "waiting_input"].includes(readLiveState(id)?.status || sessions[id].status));
+  return descendantIds(sessionId, sessions).filter((id) => {
+    const live = readLiveState(id);
+    return sessions[id].rootSessionId === meta.rootSessionId && ((live?.status || sessions[id].status) === "waiting_input" || isTurnActive(live, sessions[id]).active);
+  });
 }
 export function interruptSession(sessionId, options = {}) {
   const meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
@@ -1160,13 +1179,13 @@ export async function queueSessionMessage({ sessionId, prompt, immediate = false
   return { ok: true, item, queuedMessages: readQueuedMessages(sessionId) };
 }
 
-const batchTaskIsolation = (task) => task.worktree ? Object.fromEntries(["cwd", "relativeCwd", "worktree", "branch", "base", "baseBranch", "baseCommit", "repoCwd", "workspaceWarning", "mergedAtMs", "cleanedAtMs", "discardedAtMs", "recreatedAtMs"].map((key) => [key, task[key]]).concat([["mode", "worktree"]])) : null;
+const batchTaskIsolation = (task) => task.worktree ? Object.fromEntries(["cwd", "relativeCwd", "worktree", "branch", "base", "baseBranch", "baseCommit", "repoCwd", "workspaceWarning", "workspaceNotice", "mergedAtMs", "cleanedAtMs", "discardedAtMs", "recreatedAtMs"].map((key) => [key, task[key]]).concat([["mode", "worktree"]])) : null;
 
 /** Shared descendants and batch cards must observe the same worktree lifecycle. */
 function persistWorktreeIsolation(worktree, isolation) {
   const batches = new Set();
   for (const meta of Object.values(readSessionsIndex().sessions || {}).filter((s) => s.isolation?.worktree === worktree)) {
-    upsertSessionMeta(meta.sessionId, { isolation, cwd: isolation.cwd, workspaceWarning: isolation.workspaceWarning || "" });
+    upsertSessionMeta(meta.sessionId, { isolation, cwd: isolation.cwd, workspaceWarning: isolation.workspaceWarning || "", workspaceNotice: isolation.workspaceNotice || "" });
     const live = readLiveState(meta.sessionId);
     if (live) writeLiveState(meta.sessionId, { ...live, isolation, cwd: isolation.cwd });
     if (meta.batchId) batches.add(meta.batchId);
@@ -1228,7 +1247,7 @@ export function listSessions({ provider = "", masterCaller = "", masterSessionId
   let list = Object.values(idx.sessions || {}).map((s) => {
     const live = readLiveState(s.sessionId);
     let st = live?.status || s.status || "completed";
-    if ((st === "running" || st === "starting") && live?.pid && !isPidAlive(live.pid)) {
+    if (["running", "starting", "interrupting"].includes(st) && live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, s.sessionId)) {
       st = "failed";
     }
     return {

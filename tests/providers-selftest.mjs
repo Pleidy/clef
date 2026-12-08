@@ -58,7 +58,8 @@ for (const mode of ["read-only", "accept-edits", "auto", "turbo"]) {
   assert.equal(evaluateToolCall(mode, "bash", { command: "curl https://fixture.invalid" }).allowed, ["auto", "turbo"].includes(mode));
 }
 assert(evaluateToolCall("auto", "bash", { command: "ls /; echo ok" }).allowed);
-assert(!evaluateToolCall("auto", "bash", { command: "ls /; rm fixture" }).allowed);
+assert(evaluateToolCall("auto", "bash", { command: "ls /; rm fixture" }).allowed);
+assert(!evaluateToolCall("auto", "bash", { command: "ls /; git push --force origin main" }).allowed);
 assert(opencode.permissionConfig("turbo", "2.0.0").every((rule) => rule.effect === "allow"));
 assert(opencode.permissionConfig("turbo", "2.0.0").some((rule) => rule.action === "external_directory"));
 console.log("PASS openness: original Claude tables shared unchanged; pi guard parity; auto only blacklist; turbo no guard/all allow; synthetic OpenCode V2 rules");

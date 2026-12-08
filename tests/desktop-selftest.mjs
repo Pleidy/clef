@@ -337,13 +337,13 @@ const codexReadOnlyMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", r
 assert(codexReadOnlyMaster.sandbox === "read-only");
 assert(!codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
 const claudeWorker = buildClaudeCmd({ prompt: "hi", cwd, role: "worker", readOnly: false });
-assert(claudeWorker.args.some((a) => a.endsWith("worker-claude-mcp.json")));
+assert(claudeWorker.args.some((a) => /worker-claude-[a-f0-9]{12}-mcp\.json$/.test(a)));
 assert(claudeWorker.args.some((a) => a.includes("mcp__clef__*")));
 const claudeMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(claudeMaster.args.some((a) => a.endsWith("master-mcp.json")));
 assert(claudeMaster.args.some((a) => a.includes("mcp__clef__*")));
 const claudeRoMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
-assert(claudeRoMaster.args.some((a) => a.endsWith("empty-mcp.json")));
+assert(!JSON.parse(readFileSync(claudeRoMaster.args[claudeRoMaster.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.clef);
 
 assert.deepEqual(
   validateStartRequest({ provider: "codex", cwd, prompt: " task ", readOnly: true }, defSettings),

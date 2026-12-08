@@ -30,7 +30,7 @@ await new Promise((resolve) => reservation.close(resolve));
 process.env.AGENT_BRIDGE_PORT = String(port);
 process.env.CLEF_UPDATER_DISABLED = "1";
 
-const { getDescriptor, PROVIDER_IDS } = await import("../adapters/index.mjs");
+const { getDescriptor, PROVIDER_IDS, normalizeProvider } = await import("../adapters/index.mjs");
 const store = await import("../core/store.mjs");
 const { readSettings, writeSettings, sanitizeSettingsForPublic, SETTINGS_FILE, readSessionsIndex } = store;
 const { resolveSessionOptions, startWorkerSession } = await import("../core/runner.mjs");
@@ -426,10 +426,10 @@ try {
   try {
     const started = await startWorkerSession({ provider: "codex", customProviderId: custom.id, cwd: root, prompt: "fixture", title: "fixture", role: "master" });
     assert(started.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).model, "custom-build");
-    // Simulate an active worker still in preflight (`starting` with live PID): duplicate resume must be rejected.
+    // Simulate an active worker still in preflight (`starting` before a Worker PID is registered): duplicate resume must be rejected.
     const liveDuringPreflight = store.readLiveState(started.sessionId);
     assert.equal(liveDuringPreflight.status, "starting");
-    store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "starting", pid: process.pid });
+    store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "starting", pid: null });
     const dup = await startWorkerSession({ sessionId: started.sessionId, prompt: "dup-during-preflight", title: "dup" });
     assert.equal(dup.ok, false);
     assert(dup.error.includes("运行中或排队"));
@@ -486,7 +486,7 @@ console.log("PASS V3 HTTP/runner/chains: auth protected refresh/proxy-test; GET+
 // Exercise MCP routing and link formatting without starting any worker.
 const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const routed = [], output = [];
-const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
+const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
   updater: {
     getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
@@ -545,7 +545,7 @@ const hrBatchId = "batch-early-hr";
 const hrSid = "33333333-3333-4333-8333-333333333333";
 const runSid = "44444444-4444-4444-8444-444444444444";
 store.writeLiveState(hrSid, { sessionId: hrSid, provider: "codex", status: "waiting_input", questionInfo: { riskLevel: "high", question: "Delete?", recommendedAction: "ask_user_first" }, turnStartedAtMs: Date.now() });
-store.writeLiveState(runSid, { sessionId: runSid, provider: "codex", status: "running", pid: process.pid, updatedAtMs: Date.now(), turnStartedAtMs: Date.now() });
+store.writeLiveState(runSid, { sessionId: runSid, provider: "codex", status: "running", pid: null, updatedAtMs: Date.now(), turnStartedAtMs: Date.now() });
 json(store.batchPath(hrBatchId), {
   id: hrBatchId,
   createdAtMs: Date.now(),
@@ -770,7 +770,7 @@ console.log("PASS STREAMING: Claude --include-partial-messages + thinking_tokens
 const pinnedCalls = [];
 let releaseWaitSlot;
 const waitSlot = new Promise((resolve) => { releaseWaitSlot = resolve; });
-const pinned = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
+const pinned = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => ({ sessionId: "owned-master", rootSessionId: "owned-master", sessionRole: "master", activeTurnId: "owned-turn" }), findSessionByNativeId: () => null,
   checkDispatchActor: () => ({ ok: true }), checkDispatchTarget: () => null, setDispatchWaiting: async (_actor, waiting) => { if (!waiting) await waitSlot; },
   waitForTargets: async (opts) => { pinnedCalls.push(opts); return { ok: true, text: "done" }; },

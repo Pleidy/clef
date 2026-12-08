@@ -25,13 +25,14 @@ import {
   eventsPath,
   findSessionByNativeId,
   getSessionMeta,
-  isPidAlive,
+  isWorkerAlive,
   logPath,
   markQuestionDelivered,
   parseBridgeEventsIncremental,
   readJsonSafe,
   readLiveState,
   userDecisionNotice,
+  workerSilenceNotice,
 } from "./store.mjs";
 
 export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
@@ -103,7 +104,7 @@ async function inspectSession(token, minStartMs, started) {
   }
   const st = live?.status || meta?.status || "running";
   if (["running", "starting", "interrupting"].includes(st)) {
-    if (live?.pid && !isPidAlive(live.pid) && Date.now() - (live.updatedAtMs || started) > 4000) {
+    if (live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid) && Date.now() - (live.updatedAtMs || started) > 4000) {
       return {
         id: sid,
         state: "failed",
@@ -151,6 +152,8 @@ function summarizeEntry(entry) {
   );
   const notice = userDecisionNotice(meta);
   if (notice) lines.push(`⚠ ${notice}`);
+  const silence = workerSilenceNotice(live);
+  if (silence) lines.push(silence);
 
   let lastTurn = entry.completedTurn || null;
   if (id && !lastTurn && !["waiting", "queued", "blocked_waiting_input"].includes(state)) {
@@ -226,6 +229,17 @@ function hasHighRiskWaiting(entries) {
   return entries.some(
     (e) => e.state === "waiting_input" && e.live?.questionInfo?.riskLevel === "high"
   );
+}
+
+export function waitProgressMessage(ids, batchId = "") {
+  const tasks = batchId ? readJsonSafe(batchPath(batchId), null)?.tasks || [] : [];
+  const sessions = new Set([...ids.map((id) => id.split(":")[0]), ...tasks.map((task) => task.sessionId).filter(Boolean)]);
+  const notices = [...sessions].flatMap((id) => {
+    const sid = getSessionMeta(id)?.sessionId || findSessionByNativeId(id)?.sessionId || id;
+    const notice = workerSilenceNotice(readLiveState(sid));
+    return notice ? [`${id.slice(0, 8)}：${notice}`] : [];
+  });
+  return ["正在等待子会话完成", ...notices].join(" · ");
 }
 
 /**

@@ -112,7 +112,7 @@ try {
   assert.equal(lastTag.question, "last"); assert.equal(lastTag.riskLevel, "high");
   pass("B2 arbitrary attributes, unknown/missing risk, exact normal, last tag and fenced real questions");
 
-  const rootId = seed("running", { pid: process.pid }), child = seed("completed", { parentSessionId: rootId, rootSessionId: rootId, depth: 2 });
+  const rootId = seed("running", { pid: null }), child = seed("completed", { parentSessionId: rootId, rootSessionId: rootId, depth: 2 });
   const foreign = seed("completed");
   const actor = mcpClient({ AGENT_BRIDGE_ROLE: "worker", CLEF_SESSION_ID: rootId, CLEF_ROOT_ID: rootId, CLEF_TURN_ID: store.readLiveState(rootId).turnId }); clients.push(actor);
   assert((await actor.call("agent_check_update", { apply: true })).isError);
@@ -124,7 +124,7 @@ try {
   assert(!(await actor.call("agent_wait", { batch_id: "audit-owned", timeout_sec: 1 })).isError);
   pass("B2 nested update/name/batch ownership gates, owned descendants and batches remain available");
 
-  const liveChild = seed("running", { parentSessionId: rootId, rootSessionId: rootId, depth: 2, pid: process.pid });
+  const liveChild = seed("running", { parentSessionId: rootId, rootSessionId: rootId, depth: 2, pid: null });
   store.writeLiveState(rootId, { ...store.readLiveState(rootId), status: "completed" }); store.upsertSessionMeta(rootId, { status: "completed" });
   assert.equal((await post(`/api/delete?id=${rootId}`, {})).status, 409);
   await post("/api/clear-history", {}); assert(store.getSessionMeta(rootId)); assert(store.getSessionMeta(liveChild));
@@ -322,11 +322,11 @@ try {
   const stale = await launchFixture(false); assert.deepEqual(stale.exits, [1]); assert(stale.time >= 6000 && stale.time < 6300);
   pass("B2 custom-port PID selection never reads default listener; health fingerprint mismatch fails launch after 6s");
 
-  for (const command of ['echo "$(rm important)"', "echo `rm important`", 'echo "$(printf x; echo $(git reset --hard HEAD))"', '(rm important)']) assert.equal(evaluateToolCall("auto", "bash", { command }).allowed, false, command);
-  for (const command of ["echo '$(rm important)'", "echo safe > output", "curl https://fixture.invalid"]) assert(evaluateToolCall("auto", "bash", { command }).allowed, command);
+  for (const command of ['echo "$(git push --force origin main)"', "echo `git push -f origin main`", 'echo "$(printf x; echo $(git reset --hard HEAD))"', '(git clean -fd)']) assert.equal(evaluateToolCall("auto", "bash", { command }).allowed, false, command);
+  for (const command of ["echo '$(git clean -fd)'", "echo safe > output", "curl https://fixture.invalid"]) assert(evaluateToolCall("auto", "bash", { command }).allowed, command);
   for (const command of ["cat input > output", "git status 2>errors", "find . -type f -delete", 'cat "$(git status > output)"']) assert.equal(evaluateToolCall("read-only", "bash", { command }).allowed, false, command);
   assert(evaluateToolCall("read-only", "bash", { command: "rg 'a>b' input" }).allowed);
-  assert(evaluateToolCall("turbo", "bash", { command: 'echo "$(rm important)"' }).allowed);
+  assert(evaluateToolCall("turbo", "bash", { command: 'echo "$(git push --force origin main)"' }).allowed);
   const now = Date.parse("2026-12-08T00:00:00Z");
   assert.equal(parseResetTime("try again in 500ms", now), null);
   assert.equal(parseResetTime("try again in 127h14m10s", now), new Date(now + (127 * 3600 + 14 * 60 + 10) * 1000).toISOString());

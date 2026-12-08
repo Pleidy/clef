@@ -126,12 +126,18 @@ reused.collaborationTurns.push({ turnId: "new-demand", provider: "codex", runId:
 reused.runId = "demand-2"; reused.status = "completed"; reused.activeTurnId = "new-demand";
 ui.renderHubBoard(master); runs = ui.collaborationRuns(rows);
 assert.equal(runs.length, 2); assert.equal(runs[0].steps.length, 8); assert.equal(runs[1].steps.length, 1);
-assert.equal(board.querySelectorAll('.vr-node').length, 1);
-await ui.handleHubAction({ dataset: { hubAction: "choose-run", runKey: runs[0].key } });
-assert.equal(board.querySelectorAll('.vr-node').length, 8); assert(board.querySelector('[data-hub-action="current-run"]'));
-await ui.handleHubAction({ dataset: { hubAction: "current-run" } });
-assert.equal(board.querySelectorAll('.vr-node').length, 1); assert(!board.querySelector('.hub-attention'));
+assert.equal(board.querySelectorAll('.vr-node').length, 8, "the earlier round is still active");
+await ui.handleHubAction({ dataset: { hubAction: "choose-run", runKey: runs[1].key } });
+assert.equal(board.querySelectorAll('.vr-node').length, 1); assert(board.querySelector('[data-hub-action="current-run"]'));
+assert(!board.querySelector('.hub-attention'));
 assert(!board.querySelector('.vr-workspace.has-question'));
+await ui.handleHubAction({ dataset: { hubAction: "current-run" } });
+assert.equal(board.querySelectorAll('.vr-node').length, 8);
+// The old round returns before checking completion evidence for the next one.
+for (const actor of rows) {
+  actor.status = "completed";
+  for (const turn of actor.collaborationTurns || []) if (["running", "waiting_input"].includes(turn.status)) Object.assign(turn, { status: "completed", completedAtMs: start + 150000 });
+}
 reused.collaborationTurns.at(-1).workflowStage = "verify";
 master.provider = "codex"; master.status = "completed";
 master.collaborationTurns = [{ turnId: "master-end", runId: "demand-2", startedAtMs: start + 199000, completedAtMs: start + 202000, status: "completed" }];

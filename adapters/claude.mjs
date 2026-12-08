@@ -10,10 +10,12 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
  *    `--disallowed-tools` destructive blocklist for writable (captures denials in `result.permission_denials`)
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import { EMPTY_MCP_FILE, ensureDirs, ensureMasterMcpFile, ensureWorkerMcpFile, truncateText } from "../core/store-base.mjs";
+import { basename, dirname, join, resolve } from "node:path";
+import { STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
+import { execGit } from "../core/git.mjs";
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { addUsage } from "../core/usage-math.mjs";
@@ -30,6 +32,34 @@ export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
 
 export const resolveClaudeBin = (context) => resolveCliBin("claude", "CLEF_CLAUDE_BIN", context);
 
+export function mergedWorkerMcpFile(cwd, writable, repoCwd = "") {
+  const object = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const read = (file) => object(readJsonSafe(file, {}));
+  let project = cwd;
+  try { project = execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim(); } catch {}
+  if (!repoCwd) {
+    try { repoCwd = dirname(realpathSync(resolve(cwd, execGit(["-C", cwd, "rev-parse", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim()))); } catch { repoCwd = project; }
+  }
+  const roots = [...new Set([repoCwd, project])];
+  const user = read(join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json"));
+  const approvals = roots.map((root) => object(object(user.projects)[root]));
+  const scopes = [...approvals, ...roots.flatMap((root) => [read(join(root, ".claude/settings.json")), read(join(root, ".claude/settings.local.json"))])];
+  const enabled = new Set(approvals.flatMap((scope) => scope.enabledMcpjsonServers || []));
+  const disabled = new Set(scopes.flatMap((scope) => scope.disabledMcpjsonServers || []));
+  const enableAll = approvals.reduce((value, scope) => scope.enableAllProjectMcpServers ?? value, false) === true;
+  const projectServers = Object.assign({}, ...roots.map((root) => object(read(join(root, ".mcp.json")).mcpServers)));
+  const approved = Object.fromEntries(Object.entries(projectServers).filter(([name]) => (enableAll || enabled.has(name)) && !disabled.has(name)));
+  const mcpServers = Object.assign({}, object(user.mcpServers), ...approvals.map((scope) => object(scope.mcpServers)), approved);
+  for (const name of new Set(scopes.flatMap((scope) => scope.disabledMcpServers || []))) delete mcpServers[name];
+  delete mcpServers.clef;
+  delete mcpServers["agent-bridge"];
+  if (writable) mcpServers.clef = workerMcpConfig("claude");
+  const key = createHash("sha1").update(`${cwd}:${writable}`).digest("hex").slice(0, 12);
+  const file = join(STATE_DIR, `worker-claude-${key}-mcp.json`);
+  atomicWriteJson(file, { mcpServers }, { mode: 0o600 });
+  return file;
+}
+
 export function buildCommand({
   mode = "new",
   nativeSessionId = "",
@@ -44,13 +74,14 @@ export function buildCommand({
   model = "",
   effort = "",
   role = "worker",
+  isolation = null,
 }) {
   ensureDirs();
   const bin = resolveClaudeBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   const isMaster = role === "master" && permission !== "read-only";
   const isWorkerMcp = role === "worker" && permission !== "read-only";
-  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : isWorkerMcp ? ensureWorkerMcpFile("claude") : EMPTY_MCP_FILE;
+  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : mergedWorkerMcpFile(cwd || process.cwd(), isWorkerMcp, isolation?.repoCwd);
   const args = [
     "-p",
     "--output-format",
