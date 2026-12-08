@@ -37,7 +37,7 @@ import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.m
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
 import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
-import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
+import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
@@ -452,6 +452,9 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     status,
     currentStep,
     questionInfo,
+    activeTurnId: live?.turnId || meta.activeTurnId || null,
+    completedAtMs: live?.completedAtMs || meta.completedAtMs || lastTurn?.completedAtMs || null,
+    userDecision: meta.userDecision || null,
     lastPreview,
     deniedCount: deniedActions.length || meta.deniedActionsCount || 0,
     turnStartedAtMs: live?.turnStartedAtMs || lastTurn?.startedAtMs || meta.turnStartedAtMs || null,
@@ -636,6 +639,8 @@ function buildBatchInfo(batchId) {
 }
 
 export async function buildSingleDetail(inputId) {
+  const candidate = getSessionMeta(inputId) || findSessionByNativeId(inputId);
+  if (candidate?.masterSessionId) await supersedeWaitingSessions(candidate.masterSessionId);
   let meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   if (!meta) {
     meta = loadLegacyCodexMetas().find((m) => m.sessionId === inputId) || null;
@@ -1210,6 +1215,7 @@ export const server = createServer(async (req, res) => {
     const etag = url.searchParams.get("etag") || "";
     const source = url.searchParams.get("source") || "all";
     if (!["all", "bridge", "native"].includes(source)) return sendJson(res, { error: "无效的 source" }, 400);
+    await supersedeWaitingSessions(masterSessionId);
     const snap = buildSessionsList({ masterSessionId, scope, provider, caller, statusFilter, source });
     if (etag && etag === snap.etag) {
       return sendJson(res, { unchanged: true, etag: snap.etag });
@@ -1460,7 +1466,8 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     readJsonBody(req)
       .then(async (body) => {
-        objectFields(body, ["id", "prompt", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
+        objectFields(body, ["id", "prompt", "choice", "questionTurnId", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
+        if ((body.choice !== undefined && typeof body.choice !== "string") || (body.questionTurnId !== undefined && typeof body.questionTurnId !== "string")) throw new Error("问题选择参数无效");
         if (body.fork !== undefined && typeof body.fork !== "boolean") throw new Error("fork 必须是布尔值");
         const id = String(body.id || url.searchParams.get("id") || "").trim();
         const prompt = String(body.prompt || "").trim();
@@ -1470,12 +1477,16 @@ export const server = createServer(async (req, res) => {
           return sendJson(res, { ok: false, error: "旧桥历史会话暂不支持直接续接，请点「复制接管命令」在终端恢复。" }, 400);
         }
         const rec = buildSessionRecord(meta, { includeDetail: false });
+        if (body.questionTurnId && (rec.status !== "waiting_input" || rec.activeTurnId !== body.questionTurnId)) {
+          return sendJson(res, { ok: false, error: "该问题已续接或结案，请刷新会话。" }, 409);
+        }
         if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
           return sendJson(res, { ok: false, error: "该会话正在运行中，请等本轮完成后再续接。" }, 409);
         }
         const r = await startWorkerSession({
           sessionId: meta.sessionId,
           prompt,
+          userChoice: rec.status === "waiting_input" && !body.fork ? { questionTurnId: body.questionTurnId || rec.activeTurnId, choice: body.choice || prompt } : null,
           customProviderId: body.customProviderId !== undefined ? body.customProviderId : meta.customProviderId,
           modelTier: body.modelTier, taskMode: body.taskMode,
           isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,

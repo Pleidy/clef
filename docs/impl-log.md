@@ -855,3 +855,15 @@ tests/workspace-selftest.mjs
 - 产品：`adapters/{codex,claude,antigravity,opencode,pi,dsh}.mjs`；`cli.mjs`；`core/{store,runner,worker-exec}.mjs`；`mcp/server.mjs`；`monitor/{app.js,index.html,server.mjs,styles.css}`。
 - 测试：`tests/{audit-fixes,cli-install,desktop,desktop-ui,mcp-progress,provider-enable,provider-migration,registry,v3,ui-v3}-selftest.mjs`、`tests/desktop-ui-smoke.mjs`；`tests/fixtures/{environment,ui-redesign-demo}.mjs`。
 - 文档：`README.md`、`README.zh-CN.md`、`docs/impl-log.md`。
+
+
+## 2026-12-08 · 待确认结案、用户选择优先与阶段完成态
+
+- 新增 MCP `agent_resolve_waiting {session_id, decision?, note?}`：主会话自行处理问题后结案子会话，仅能结案自己主会话下的子会话。
+- `supersedeWaitingSessions` 改为按「同主会话下、问题之后新建的兄弟会话」判定已被主会话接手，不再依赖 `deliveredAtMs`；监听服务读取主会话时修复历史卡住的普通风险问题。
+- 用户在子会话手动作答时记录 `userDecision`；主会话随后的决定与之相同则不重复执行，不同则以用户选择为准。选项新增「其它」自填需求。
+- 中控「需要你处理」同时列出普通风险（标注「待主会话确认」）与高风险（「待用户确认」）问题，用户可在主会话决定前直接作答。
+- 轮次已结束时，无子会话的阶段显示「主会话完成 / 主会话验收」，不再显示未完成。
+- `listenerPids` 容忍监听退出时 pid 文件被删除的竞态。
+- 验证：宿主全量回归 19/21 首轮通过；`desktop-ui-smoke`（期望更新为 4 项待处理）与 `monitor-startup` 定向补跑通过；实际监听中 17a65e0a 不再卡在待确认，已结束轮次全部阶段显示完成。
+- 设计：`docs/design/ui-v4/`（侧栏 36px 紧凑行、中控指挥台、问题卡「其它」、新增服务商空白表单与 CLI 驱动/直接 API 两种运行方式），待用户确认后实施。

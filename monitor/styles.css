@@ -1626,6 +1626,13 @@ dialog.provider-template-picker { width:300px; max-width:calc(100vw - 40px); ins
 .live-pane-stream :is(.flow-prose,.msg-user) code { font-size:10.5px; }
 .live-pane-stream :is(.flow-prose,.msg-user) :is(.md-h1,.md-h2,.md-h3,.md-h4) { font-size:12px; }
 .resolve-waiting-btn { margin-top:4px; }
+.question-choices { min-width:0; }
+.question-other-form { margin-top:8px; }
+.question-other-form label { display:grid; gap:5px; }
+.question-other-form textarea { width:100%; box-sizing:border-box; padding:8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; resize:vertical; }
+.question-other-form button { margin-top:6px; }
+.question-choice-feedback { margin:5px 0 0; font-size:12px; color:var(--fg-muted); }
+.hub-attention-item > .question-choices { grid-column:1; }
 .pane-queued-message { display:flex; flex-direction:column; align-items:center; text-align:center; justify-content:center; min-height:200px; color:var(--board-queue-fg, #8c7554); gap:10px; padding:18px; }
 .pane-queued-message h3 { color:var(--board-queue-title, #4c5260); font-size:15px; margin:0; }
 .pane-queued-message p { color:var(--board-queue-muted, #8993a1); font-size:12px; }

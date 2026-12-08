@@ -497,7 +497,7 @@ const mcpContext = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings,
   startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", turnId: "fixture-turn", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
 });
 vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.schemas = visibleTools();", mcpContext);
-assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
+assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_resolve_waiting", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
 for (const tool of mcpContext.schemas) {
   const enumeration = tool.inputSchema.properties.provider?.enum;
   if (enumeration) assert.deepEqual([...enumeration], ["codex", "claude", "antigravity"]);

@@ -259,7 +259,7 @@ function boot(search = "", width = 1300, { persist = false } = {}) {
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
   const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, loadProviderTasks };})();");
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -896,9 +896,9 @@ ui.state.snapshot.sessions.push(old, normal);
 ui.state.viewMode = "hub"; ui.render();
 const board = $("hub-board").innerHTML;
 assert($("list-items").innerHTML.includes(`style="--provider-color:var(--provider-codex, ${getDescriptor("codex").color})" title="Codex">`), "root provider wins over its desktop caller");
-assert.equal($("hub-board").querySelectorAll(".hub-attention-item").length, 3, "master, current and historical questions are aggregated");
+assert.equal($("hub-board").querySelectorAll(".hub-attention-item").length, 4, "master, current, historical and normal-risk questions are actionable");
 assert(board.includes("确认主会话方案？") && !board.includes('&quot;question&quot;:'));
-assert(!board.slice(board.indexOf('<section class="hub-attention"'), board.indexOf('<section class="hub-current-run"')).includes("普通问题交给主会话"));
+assert(board.slice(board.indexOf('<section class="hub-attention"'), board.indexOf('<section class="hub-current-run"')).includes("普通问题交给主会话"));
 assert(board.includes("待主会话确认") && !board.includes("派发 0/") && !board.includes("hub-descendants"));
 assert.equal($("hub-board").querySelectorAll(".hub-stage-progress").length, 2);
 assert.equal($("hub-board").querySelectorAll(".hub-flow-lines").length, 0);

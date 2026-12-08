@@ -17,6 +17,7 @@ import {
   setDispatchWaiting,
   mergeSessionWorktree,
   cleanupSessionWorktree,
+  resolveWaitingSession,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS } from "../adapters/index.mjs";
 import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
@@ -32,6 +33,7 @@ const ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
 const ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
   turnId: process.env.CLEF_TURN_ID || ACTOR_META?.activeTurnId } : null;
 const READ_ONLY = Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
+let externalMasterSessionId = "";
 const resolveMasterSessionId = (raw) => ACTOR_META?.masterSessionId || ACTOR?.sessionId || PINNED_MASTER_SESSION || raw || "";
 
 function checkPinnedOwnership(targetSessionId) {
@@ -53,7 +55,7 @@ const MASTER_IDENTITY_HELP =
   "请显式传入当前主会话信息：master_session_id、master_title、master_cwd（Claude 桌面端通过 mcp__ccd_session_mgmt__get_session {session_id:\"self\"} 获取；取不到则可省略，自动兜底）。";
 
 const CONFIRM_HELP =
-  "两级询问处理：若返回 status=waiting_input，riskLevel=normal 时由主会话直接代答并用 agent_reply 续接，但最终汇报时必须逐条列出「已代答确认：…」；riskLevel=high（或未知风险/被拒绝操作）时必须停下向用户汇报，经用户确认后再 agent_reply。";
+  "两级询问处理：若返回 status=waiting_input，用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。riskLevel=normal 时由主会话直接代答，最终汇报时逐条列出「已代答确认：…」；riskLevel=high（或未知风险/被拒绝操作）时必须先向用户确认。用户已在 Clef 中选择时以用户选择为准，不重复续接该问题。";
 
 const CALLER_SUB_HELP =
   WAIT_STRATEGY === "background-bash"
@@ -155,6 +157,19 @@ const TOOLS = [
         ...execProps,
       },
       required: ["session_id", "prompt"],
+    },
+  },
+  {
+    name: "agent_resolve_waiting",
+    description: "主会话已自行处理待确认问题或决定不续接时结案，记录决定并解除 waiting_input（reason=master）。只能结案自己主会话下的子会话；用户已在 Clef 中选择并续接时返回提示，以用户选择为准。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "要结案的子会话 ID。" },
+        decision: { type: "string", description: "主会话作出的决定。" },
+        note: { type: "string", description: "已自行处理的说明或不再续接的原因。" },
+      },
+      required: ["session_id"],
     },
   },
   {
@@ -316,7 +331,9 @@ const textResult = (id, text, isError = false) =>
   send({ jsonrpc: "2.0", id, result: { isError, content: [{ type: "text", text }] } });
 
 function formatSyncResult(r) {
+  if (r.noOp) return `${r.notice}\n${r.message}`;
   const lines = [
+    ...(r.notice ? [`⚠ ${r.notice}`] : []),
     `session_id: ${r.sessionId}${r.nativeSessionId ? ` (native: ${r.nativeSessionId})` : ""}`,
     `provider: ${r.provider} | title: ${r.title} | status: ${r.status}${r.durationMs ? ` | duration: ${Math.round(r.durationMs / 1000)}s` : ""}`,
     `[桌面端打开](clef://session/${r.sessionId}) · [浏览器查看](${r.monitorUrl})`,
@@ -334,6 +351,7 @@ function formatSyncResult(r) {
     if (r.questionInfo.impact) lines.push(`影响: ${r.questionInfo.impact}`);
     if (r.questionInfo.question) lines.push(`询问: ${r.questionInfo.question}`);
     if (r.questionInfo.options?.length) lines.push(`选项: ${r.questionInfo.options.join(" / ")}`);
+    lines.push(CONFIRM_HELP);
   }
   if (r.error) lines.push(`错误: ${r.error}`);
   if (r.finalMessage) lines.push(`\n${r.finalMessage}`);
@@ -341,6 +359,7 @@ function formatSyncResult(r) {
 }
 
 function formatBgResult(r) {
+  if (r.noOp) return `${r.notice}\n${r.message}`;
   const backgroundCmd = `${r.waitCommand} --timeout 7000`;
   const waitHint =
     WAIT_STRATEGY === "blocking"
@@ -358,6 +377,7 @@ function formatBgResult(r) {
             r.waitCommand,
           ];
   return [
+    ...(r.notice ? [`⚠ ${r.notice}`] : []),
     r.queued ? `子会话已排队，等待工作区释放（阻塞者：${(r.blockedBy || []).join(", ") || "前序任务"}）。` : `已后台启动子会话（脱离 MCP 运行，重启不中断）。`,
     ...(r.isolation?.worktree ? [`worktree: ${r.isolation.worktree} · branch: ${r.isolation.branch} · baseBranch: ${r.isolation.baseBranch || "未记录"}`] : []),
     ...(r.workspaceWarning ? [r.workspaceWarning] : []),
@@ -376,16 +396,23 @@ function formatBgResult(r) {
 function executionOptions(a) {
   return { modelTier: a.model_tier ?? a.task_mode, isolation: a.isolation, conflictPolicy: a.conflict_policy,
     taskIntent: a.task_intent, roleLabel: a.label, runId: a.run_id, runTitle: a.run_title, workflowStage: a.workflow_stage,
-    dispatchFrom: ACTOR };
+    dispatchFrom: ACTOR, masterReply: true };
 }
 
 async function callTool(id, name, a = {}, meta = {}) {
   if (["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch"].includes(name)) {
     const identity = ACTOR ? checkDispatchActor(ACTOR) : null;
     if (identity && !identity.ok) return textResult(id, identity.error, true);
+    if (!ACTOR && !PINNED_MASTER_SESSION && !externalMasterSessionId && a.master_session_id) externalMasterSessionId = a.master_session_id;
   }
 
   switch (name) {
+    case "agent_resolve_waiting": {
+      if (!a.session_id) return textResult(id, "缺少 session_id。", true);
+      const r = await resolveWaitingSession(a.session_id, { reason: "master", masterSessionId: ACTOR?.sessionId || PINNED_MASTER_SESSION || externalMasterSessionId,
+        decision: a.decision || "", note: a.note || "" });
+      return textResult(id, r.noOp ? `${r.notice}\n${r.message}` : [r.notice, r.ok ? `已结案 ${r.sessionId}（reason=master）${a.decision ? `\n决定：${a.decision}` : ""}${a.note ? `\n说明：${a.note}` : ""}` : r.error].filter(Boolean).join("\n"), !r.ok);
+    }
     case "agent_merge_worktree":
     case "agent_discard_worktree": {
       const ownErr = checkPinnedOwnership(a.session_id);
@@ -485,6 +512,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         waitForCompletion: !bg,
         syncTimeoutSec: Number(a.timeout_sec) || 1800,
       });
+      if (r.noOp) return textResult(id, `${r.notice}\n${r.message}`);
       if (r.exhausted) return textResult(id, r.message);
       if (!r.ok && !r.sessionId) return textResult(id, r.error, true);
       return textResult(id, bg ? formatBgResult(r) : formatSyncResult(r), !r.ok);

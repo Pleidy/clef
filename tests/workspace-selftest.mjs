@@ -47,7 +47,7 @@ const seedWaiting = ({ masterSessionId = "", riskLevel = "normal", deliveredAtMs
   const questionInfo = { waitingInput: true, question: "Continue?", options: ["yes", "no"], riskLevel, ...(deliveredAtMs ? { deliveredAtMs } : {}) };
   const meta = { provider: "codex", cwd: root, status: "waiting_input", masterSessionId, activeTurnId: turnId, ...patch };
   store.upsertSessionMeta(sessionId, meta);
-  store.writeLiveState(sessionId, { ...meta, sessionId, turnId, questionInfo });
+  store.writeLiveState(sessionId, { ...meta, sessionId, turnId, questionInfo, completedAtMs: Date.now() - 1 });
   store.appendEvent(sessionId, { type: "turn_start", turnId, prompt: "fixture" });
   store.appendEvent(sessionId, { type: "turn_complete", turnId, status: "waiting_input", questionInfo });
   if (associate) store.trackMasterAssociation(masterSessionId, { sessionId });
@@ -156,7 +156,6 @@ try {
   assert.equal(delivery.entries[0].live.questionInfo.deliveredAtMs, deliveredAtMs);
   await waitForTargets({ ids: [delivered], timeoutSec: 1 }); assert.equal(store.readLiveState(delivered).questionInfo.deliveredAtMs, deliveredAtMs);
   assert.equal((await runner.resolveWaitingSession(highWaiting, { reason: "superseded" })).ok, false);
-  assert.equal((await runner.resolveWaitingSession(undelivered, { reason: "superseded" })).ok, false);
   const defaultChild = await start(supersedeDir, "default keeps waiting", { masterSessionId: supersedeMaster }); await completed(defaultChild.sessionId);
   assert.equal(store.readLiveState(delivered).status, "waiting_input");
   const resumedChild = await start(supersedeDir, "resume keeps waiting", { sessionId: defaultChild.sessionId, supersedeWaiting: true }); await completed(resumedChild.sessionId);
@@ -168,13 +167,14 @@ try {
   const nextChild = await start(supersedeDir, "explicit next task", { masterSessionId: supersedeMaster, batchId: "same-batch", supersedeWaiting: true }); await completed(nextChild.sessionId);
   assert.equal(store.readLiveState(delivered).status, "completed"); assert.equal(store.readLiveState(delivered).resolvedReason, "superseded");
   assert.equal(store.readLiveState(delivered).currentStep.label, "已完成（主会话已继续）");
-  for (const id of [undelivered, highWaiting, orphanWaiting, otherMasterWaiting, sameBatchWaiting, unassociated]) assert.equal(store.readLiveState(id).status, "waiting_input", `must preserve ${id}`);
+  for (const id of [undelivered, unassociated]) assert.equal(store.readLiveState(id).resolvedReason, "superseded", `later sibling also resolves legacy/unassociated ${id}`);
+  for (const id of [highWaiting, orphanWaiting, otherMasterWaiting, sameBatchWaiting]) assert.equal(store.readLiveState(id).status, "waiting_input", `must preserve ${id}`);
   const autoLockDir = dir("supersede-lock"), autoLockRoot = runner.resolveWorktreeRoot(autoLockDir);
   const autoLockId = seedWaiting({ masterSessionId: "auto-lock-master", worktreeRoot: autoLockRoot, deliveredAtMs: Date.now() });
   store.atomicWriteJson(store.workspaceLedgerPath(autoLockRoot), { worktreeRoot: autoLockRoot, active: [{ sessionId: autoLockId, turnId: store.readLiveState(autoLockId).turnId }], queue: [] });
   const autoUnlocked = await start(autoLockDir, "automatic resolution precedes registration", { masterSessionId: "auto-lock-master", supersedeWaiting: true });
   assert(!autoUnlocked.queued); await completed(autoUnlocked.sessionId); assert.equal(store.readLiveState(autoLockId).status, "completed");
-  console.log("PASS waiting supersession: wait delivery persisted once; explicit new child only; same-master associated delivered normal only; excludes default/resume/master/no-master/same-batch/high/undelivered/unassociated");
+  console.log("PASS waiting supersession: wait delivery persisted once; later same-master child resolves normal questions including undelivered/unassociated legacy rows; excludes default/resume/master/no-master/same-batch/high");
 
   const lazyDir = dir("lazy"), deadId = "aaaaaaaa-0000-4000-8000-000000000099";
   store.upsertSessionMeta(deadId, { status: "running", provider: "codex", activeTurnId: "dead", cwd: lazyDir });

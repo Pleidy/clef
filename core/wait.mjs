@@ -31,6 +31,7 @@ import {
   parseBridgeEventsIncremental,
   readJsonSafe,
   readLiveState,
+  userDecisionNotice,
 } from "./store.mjs";
 
 export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
@@ -70,9 +71,12 @@ export function parseTargetToken(raw) {
 }
 
 async function inspectSession(token, minStartMs, started) {
-  const { sessionId: inputId, expectedTurnId } = parseTargetToken(token);
+  const { sessionId: inputId, expectedTurnId: requestedTurnId } = parseTargetToken(token);
   const meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   const sid = meta?.sessionId || inputId;
+  // A waiter pinned to the question follows the user's reply instead of returning the old question.
+  const expectedTurnId = requestedTurnId && requestedTurnId === meta?.userDecision?.questionTurnId
+    ? meta.userDecisionResumeTurnId || requestedTurnId : requestedTurnId;
   let live = readLiveState(sid);
 
   if (!meta && !live) {
@@ -145,6 +149,8 @@ function summarizeEntry(entry) {
   lines.push(
     `session_id: ${id}${meta?.nativeSessionId ? ` (native: ${meta.nativeSessionId})` : ""} · provider: ${provider} · ${stateText}${live?.durationMs ? ` · 用时 ${dur(live.durationMs)}` : ""}`
   );
+  const notice = userDecisionNotice(meta);
+  if (notice) lines.push(`⚠ ${notice}`);
 
   let lastTurn = entry.completedTurn || null;
   if (id && !lastTurn && !["waiting", "queued", "blocked_waiting_input"].includes(state)) {
@@ -181,6 +187,7 @@ function summarizeEntry(entry) {
     if (q.impact) lines.push(`影响：${q.impact}`);
     if (q.question) lines.push(`询问：${clip(q.question, 800)}`);
     if (q.options?.length) lines.push(`选项：${q.options.map((o, i) => `${i + 1}. ${o}`).join(" / ")}`);
+    lines.push("用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。高风险问题须先经用户确认。");
     if (live.status === "waiting_input" && !q.deliveredAtMs) {
       const delivered = markQuestionDelivered(id, live.turnId);
       if (delivered) q.deliveredAtMs = delivered.deliveredAtMs;

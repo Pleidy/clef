@@ -120,11 +120,12 @@ try {
   await evaluate("document.getElementById('btn-sidebar-filters').click()");
   assert(await evaluate("document.getElementById('sidebar-filter-menu').classList.contains('hidden')"));
   assert(await evaluate("document.getElementById('hub-board').textContent.includes('切 worktree 并行')"));
-  assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 3);
+  assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 4);
+  assert(await evaluate("document.getElementById('hub-attention-normal-question').textContent.includes('待主会话确认') && document.getElementById('hub-attention-history-question').textContent.includes('待用户确认')"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   assert(await evaluate("getComputedStyle(document.querySelector('.hub-current-run .hub-task-grid')).gridTemplateColumns.split(' ').length===2"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
-  assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') && !document.querySelector('.hub-attention').textContent.includes('普通问题由主会话处理')`));
+  assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') `));
   assert(await evaluate("document.querySelector('.hub-history').querySelectorAll('[data-hub-action=auto-split]').length===0 && document.getElementById('hub-board').textContent.includes('待主会话确认')"));
   assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===64 && n.children.length===2)"));
   assert.equal(await evaluate("document.getElementById('split-view-label').textContent"), "分屏");

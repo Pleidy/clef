@@ -23,7 +23,7 @@ export { makeWorktree } from "./worktrees.mjs";
 import { canQueueSession, enqueueMessage, readQueuedMessages, removeQueuedMessage, updateQueue } from "./store.mjs";
 import { getDescriptor, driversForProtocol, normalizeProvider, visibleProviderIds } from "../adapters/index.mjs";
 import {
-  atomicWriteJson, batchPath, counterKey, ensureDirs, findSessionByNativeId, formatSessionTitle, getSessionMeta, isPidAlive, isTurnActive, markQuestionDelivered, isPlatformMaster, workspaceLedgerPath, livePath, logPath, readJsonSafe, readLiveState, readMasterAssociation, readSessionsIndex, reserveTitleNumber, trackMasterAssociation, upsertSessionMeta, withDirLock, JOBS_DIR, writeLiveState, appendEvent
+  atomicWriteJson, batchPath, counterKey, ensureDirs, findSessionByNativeId, formatSessionTitle, getSessionMeta, isPidAlive, isTurnActive, markQuestionDelivered, isPlatformMaster, workspaceLedgerPath, livePath, logPath, readJsonSafe, readLiveState, readSessionsIndex, reserveTitleNumber, trackMasterAssociation, upsertSessionMeta, userDecisionNotice, withDirLock, JOBS_DIR, writeLiveState, appendEvent
 } from "./store.mjs";
 
 import { descendantIds, hashTaskPrompt, isDescendant, isDispatchMaster, readDispatchTree, validateDispatch, withDispatchTree } from "./dispatch-tree.mjs";
@@ -264,25 +264,63 @@ export async function inspectWorkspaceBlockers(worktreeRoot) {
   });
 }
 
-export async function resolveWaitingSession(sessionId, { reason = "manual" } = {}) {
+function laterQuestionSibling(meta, live, siblings) {
+  const completedAtMs = live?.completedAtMs || meta.completedAtMs || live?.questionInfo?.deliveredAtMs;
+  return completedAtMs && siblings.some((sibling) => sibling.sessionId !== meta.sessionId && !isPlatformMaster(sibling) &&
+    sibling.masterSessionId === meta.masterSessionId && (sibling.parentSessionId || sibling.masterSessionId) === (meta.parentSessionId || meta.masterSessionId) &&
+    !(meta.batchId && sibling.batchId === meta.batchId) && sibling.createdAtMs > completedAtMs);
+}
+
+export function userDecisionResult(meta, live, decision = "") {
+  if (!meta?.userDecision || live?.turnId !== meta.userDecisionResumeTurnId || live?.status === "waiting_input") return null;
+  const same = [meta.userDecision.choice, meta.userDecision.text].includes(String(decision).trim());
+  return { ok: true, sessionId: meta.sessionId, turnId: live.turnId, noOp: true, userDecision: meta.userDecision,
+    decisionMatches: same, notice: userDecisionNotice(meta),
+    message: same ? "主会话决定与用户选择相同，无需再次续接或结案。" : "以用户选择为准，未按主会话决定再次续接或结案；请主会话按用户选择继续。" };
+}
+
+/** Repair old normal-risk questions when a later sibling proves the master continued. */
+export async function supersedeWaitingSessions(masterSessionId = "", newSibling = null) {
+  const sessions = Object.values(readSessionsIndex().sessions || {});
+  const siblings = newSibling ? [newSibling] : sessions;
+  for (const meta of sessions) {
+    if (!meta.masterSessionId || (masterSessionId && meta.masterSessionId !== masterSessionId) || isPlatformMaster(meta)) continue;
+    const live = readLiveState(meta.sessionId);
+    if (live?.status === "waiting_input" && live.questionInfo?.riskLevel === "normal" && laterQuestionSibling(meta, live, siblings)) {
+      await resolveWaitingSession(meta.sessionId, { reason: "superseded", newSibling });
+    }
+  }
+}
+
+export async function resolveWaitingSession(sessionId, { reason = "manual", masterSessionId = "", decision = "", note = "", newSibling = null } = {}) {
   const meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
   if (!meta || meta.readonlyNative) return { ok: false, error: "会话不存在或为只读原生会话" };
+  if (reason === "master" && (!masterSessionId || isPlatformMaster(meta) || (meta.parentSessionId || meta.masterSessionId) !== masterSessionId)) {
+    return { ok: false, error: "只能结案自己主会话下的子会话。" };
+  }
   const sid = meta.sessionId;
-  let turnId, resolved = false;
+  let turnId, resolved = false, userResult;
   withDirLock(livePath(sid), () => {
     const live = readLiveState(sid);
+    if (reason === "master") {
+      userResult = userDecisionResult(getSessionMeta(sid), live, decision);
+      if (userResult) return;
+    }
     if (live?.status !== "waiting_input") return;
     // Recheck under the live lock so a concurrent high-risk question is never superseded.
-    if (reason === "superseded" && (live.questionInfo?.riskLevel !== "normal" || !live.questionInfo?.deliveredAtMs)) return;
+    if (reason === "superseded" && (live.questionInfo?.riskLevel !== "normal" ||
+      !laterQuestionSibling(meta, live, newSibling ? [newSibling] : Object.values(readSessionsIndex().sessions || {})))) return;
     turnId = live.turnId;
     const patch = { status: "completed", questionInfo: null, resolvedReason: reason, completedAtMs: Date.now(),
+      ...(reason === "master" ? { masterDecision: { questionTurnId: turnId, decision, note, atMs: Date.now() } } : {}),
       currentStep: { kind: "done", label: reason === "superseded" ? "已完成（主会话已继续）" : "已处理" } };
     writeLiveState(sid, { ...live, ...patch }, { locked: true });
     upsertSessionMeta(sid, patch, { expectedTurnId: turnId });
-    appendEvent(sid, { type: "turn_complete", turnId, status: "completed", questionInfo: null, resolved: true, resolvedReason: reason });
+    appendEvent(sid, { type: "turn_complete", turnId, status: "completed", questionInfo: null, resolved: true, resolvedReason: reason, masterDecision: patch.masterDecision });
     resolved = true;
   });
-  if (!resolved) return { ok: false, error: "会话当前不满足待确认结案条件" };
+  if (userResult) return userResult;
+  if (!resolved) return { ok: false, error: "会话当前不满足待确认结案条件", notice: userDecisionNotice(getSessionMeta(sid)) };
   if (meta.batchId) withDirLock(batchPath(meta.batchId), () => {
     const batch = readJsonSafe(batchPath(meta.batchId), null);
     const task = batch?.tasks?.find((item) => item.sessionId === sid && (!item.turnId || item.turnId === turnId));
@@ -290,7 +328,7 @@ export async function resolveWaitingSession(sessionId, { reason = "manual" } = {
   });
   // Workspace draining acquires ledger -> live locks, so it must run after releasing liveLock.
   if (meta.worktreeRoot) await drainWorkspaceQueue(meta.worktreeRoot);
-  return { ok: true, sessionId: sid, turnId, resolved: true, reason };
+  return { ok: true, sessionId: sid, turnId, resolved: true, reason, notice: userDecisionNotice(getSessionMeta(sid)) };
 }
 
 function dispatchConfig() { return readSettings().dispatch; }
@@ -427,6 +465,7 @@ export async function startWorkerSession({
   masterSessionId = "", masterTitle = "", masterCwd = "", batchId = "", taskIndex = -1, reservedNumber = 0,
   isolation = "auto", conflictPolicy = "auto", taskIntent = "write", roleLabel = "", runId = "", runTitle = "", workflowStage = "",
   dispatchFrom = null, reserved = null, worktreeInfo = null, waitForCompletion = false, syncTimeoutSec = 1800, supersedeWaiting = false,
+  userChoice = null, masterReply = false,
 }) {
   if (isUpdateLocked()) return { ok: false, error: "Clef 正在执行版本更新，请等待更新重启完成后再发起会话。" };
   ensureDirs();
@@ -435,6 +474,10 @@ export async function startWorkerSession({
   const existing = inputSessionId ? getSessionMeta(inputSessionId) || findSessionByNativeId(inputSessionId) : null;
   if (dispatchFrom && existing) { const error = checkDispatchTarget(dispatchFrom, existing.sessionId); if (error) return { ok: false, error }; }
   const isResume = Boolean(inputSessionId && !fork), isFork = Boolean(inputSessionId && fork), isNewSession = !isResume;
+  if (existing && isResume && masterReply) {
+    const userResult = userDecisionResult(existing, readLiveState(existing.sessionId), prompt);
+    if (userResult) return userResult;
+  }
   const settings = readSettings();
   let resolved;
   try { resolved = resolveSessionOptions({ provider: rawProvider, customProviderId, modelTier, taskMode, permissionMode, readOnly, sandbox, model, effort, role }, { settings, existing, allowDisabled: isResume, live: existing ? readLiveState(existing.sessionId) : null }); }
@@ -502,9 +545,15 @@ export async function startWorkerSession({
     allowMcp: allowMcp.length ? allowMcp : existing?.allowMcp || [], masterCaller: effectiveMasterCaller, masterSessionId: effectiveMasterSessionId,
     masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || existing?.roleLabel || "", runId: runId || existing?.runId || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runId) || "",
     runTitle: runTitle || existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle) || "", workflowStage: workflowStage || existing?.workflowStage || "" };
-  let pid, queued = false, queueReason = "workspace", blockedBy = [], busyError = "", createWorktree = false, worktreeUnavailable = false;
+  let pid, queued = false, queueReason = "workspace", blockedBy = [], busyError = "", createWorktree = false, worktreeUnavailable = false, userResult;
   await ensureMonitorRunning();
   const register = (ledger) => withDirLock(livePath(sessionId), () => {
+    const current = readLiveState(sessionId);
+    if (masterReply && isResume) {
+      userResult = userDecisionResult(getSessionMeta(sessionId), current, prompt);
+      if (userResult) return;
+    }
+    if (userChoice && (current?.status !== "waiting_input" || current.turnId !== userChoice.questionTurnId)) { busyError = "该问题已续接或结案，请刷新会话。"; return; }
     if (isResume && existing && isTurnActive(readLiveState(sessionId), getSessionMeta(sessionId)).active) { busyError = "当前轮次正在运行或排队，请先等待或中断。"; return; }
     Object.assign(job, { cwd: workDir, worktreeRoot, isolation: isolationInfo, workspaceWarning: isolationInfo?.workspaceWarning || "", workspaceNotice });
     job.effectivePrompt = buildEffectivePrompt(prompt, { isNew: isNewSession, readOnly: effectiveReadOnly, role: effectiveRole, sessionId,
@@ -513,7 +562,8 @@ export async function startWorkerSession({
     const queueInfo = queued ? { blockedBy, enqueuedAtMs: startedAtMs, reason: queueReason } : null;
     upsertSessionMeta(sessionId, { ...job, prompt: undefined, effectivePrompt: undefined, nativeSessionId: isResume ? targetNativeId || null : null,
       sessionRole: effectiveRole, dispatchAllowed: false, status, activeTurnId: turnId, turnStartedAtMs: startedAtMs, requestedModel: effectiveModel, requestedEffort: effectiveEffort,
-      forkedFromId: isFork ? targetNativeId || existing?.sessionId || null : existing?.forkedFromId || null, queueInfo, stopCause: null, error: null, questionInfo: null, resolvedReason: null });
+      forkedFromId: isFork ? targetNativeId || existing?.sessionId || null : existing?.forkedFromId || null, queueInfo, stopCause: null, error: null, questionInfo: null, resolvedReason: null,
+      ...(userChoice ? { userDecision: { questionTurnId: userChoice.questionTurnId, choice: userChoice.choice, text: String(prompt).trim(), atMs: Date.now() }, userDecisionResumeTurnId: turnId } : {}) });
     const live = { ...job, prompt: undefined, effectivePrompt: undefined, sessionRole: effectiveRole, status, queueInfo, pid: null, pgid: null,
       turnStartedAtMs: startedAtMs, currentStep: { kind: queued ? "queued" : "thinking", label: queued ? queueReason === "dispatch" ? "排队等待树内并发名额" : "排队等待工作区释放" : "启动预检中", startedAtMs }, deniedActions: [], error: null };
     writeLiveState(sessionId, live, { allowNewTurn: true, locked: true });
@@ -525,6 +575,10 @@ export async function startWorkerSession({
   });
   const registerWithWorkspace = () => withDirLock(workspaceLedgerPath(worktreeRoot), () => {
     const ledger = reconcileLedger(readLedger(worktreeRoot));
+    if (masterReply && isResume) {
+      userResult = userDecisionResult(getSessionMeta(sessionId), readLiveState(sessionId), prompt);
+      if (userResult) return;
+    }
     if (isResume && existing && isTurnActive(readLiveState(sessionId), getSessionMeta(sessionId)).active) { busyError = "当前轮次正在运行或排队，请先等待或中断。"; return; }
     // A waiting_input writer may resume itself, while other writers must still queue.
     ledger.active = ledger.active.filter((item) => item.sessionId !== sessionId);
@@ -543,20 +597,13 @@ export async function startWorkerSession({
       if (member.canceled) { busyError = "派发子树已中断"; return; }
       if (lineage.depth >= 2 && treeSlots(tree, sessionId) >= tree.maxParallel) { queued = true; queueReason = "dispatch"; }
       if (needsWriteLock) registerWithWorkspace(); else register(null);
-      if (!createWorktree && !busyError) { member.job = job; member.turnId = turnId; }
+      if (!createWorktree && !busyError && !userResult) { member.job = job; member.turnId = turnId; }
     });
   };
   try {
     if (supersedeWaiting && isNewSession && effectiveRole !== "master" && effectiveMasterSessionId) {
-      for (const id of readMasterAssociation(effectiveMasterSessionId)?.sessionIds || []) {
-        const sibling = getSessionMeta(id);
-        if (id === sessionId || !sibling || isPlatformMaster(sibling) || sibling.masterSessionId !== effectiveMasterSessionId ||
-            (batchId && sibling.batchId === batchId)) continue;
-        const live = readLiveState(id);
-        if (live?.status === "waiting_input" && live.questionInfo?.riskLevel === "normal" && live.questionInfo?.deliveredAtMs) {
-          await resolveWaitingSession(id, { reason: "superseded" });
-        }
-      }
+      await supersedeWaitingSessions(effectiveMasterSessionId, { sessionId, masterSessionId: effectiveMasterSessionId,
+        parentSessionId: lineage.parentSessionId, createdAtMs: startedAtMs, batchId });
     }
     registerInTree();
     if (createWorktree) {
@@ -564,11 +611,12 @@ export async function startWorkerSession({
       else { createWorktree = false; worktreeUnavailable = true; queued = true; registerInTree(); }
     }
   } catch (error) { failReservedJob(job, error); if (needsWriteLock) await drainWorkspaceQueue(worktreeRoot); return { ok: false, error: error.message }; }
+  if (userResult) return userResult;
   if (busyError) return { ok: false, error: busyError };
   if (effectiveMasterSessionId) trackMasterAssociation(effectiveMasterSessionId, { sessionId, cwd: workDir, masterTitle: effectiveMasterTitle });
   const waitCommand = buildWaitCommand({ sessionId, turnId, sinceMs: startedAtMs });
   const monitorUrl = `${MONITOR_URL}/?${effectiveMasterSessionId ? `masterSessionId=${encodeURIComponent(effectiveMasterSessionId)}&` : ""}sessionId=${encodeURIComponent(sessionId)}`;
-  const result = { ok: true, sessionId, turnId, provider, title: finalTitle, pid, cwd: workDir, startedAtMs, waitCommand, monitorUrl, queued, blockedBy, isolation: isolationInfo, workspaceWarning: job.workspaceWarning, workspaceNotice, authNotice };
+  const result = { ok: true, sessionId, turnId, provider, title: finalTitle, pid, cwd: workDir, startedAtMs, waitCommand, monitorUrl, queued, blockedBy, isolation: isolationInfo, workspaceWarning: job.workspaceWarning, workspaceNotice, authNotice, notice: userDecisionNotice(getSessionMeta(sessionId)) };
   if (queued) { void drainDispatchTree(lineage.rootSessionId).catch(() => {}); if (!waitForCompletion) return result; }
   if (!waitForCompletion) return result;
   if (dispatchFrom) await setDispatchWaiting(dispatchFrom, true);

@@ -34,8 +34,10 @@ function listenerPids(port) {
   const pids = new Set();
   const file = join(STATE_DIR, port === 43917 ? "monitor.pid" : `monitor-${port}.pid`);
   if (existsSync(file)) {
-    const pid = Number(readFileSync(file, "utf8").trim());
-    if (isMonitorProcess(pid)) pids.add(pid);
+    try {
+      const pid = Number(readFileSync(file, "utf8").trim());
+      if (isMonitorProcess(pid)) pids.add(pid);
+    } catch {} // pid file removed by an exiting monitor between check and read
   }
   try {
     const output = execFileSync("/usr/sbin/lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"], {

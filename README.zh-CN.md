@@ -132,6 +132,7 @@ open -a /Applications/Clef.app
 | `agent_view` | 按需查看执行步骤与结果。 |
 | `agent_list_sessions` | 列出托管会话及状态。 |
 | `agent_name_session` | 重命名会话。 |
+| `agent_resolve_waiting` | 主会话已自行处理子会话的待确认问题时结案（可带 `decision`/`note`）；用户已在 Clef 中作出选择时以用户选择为准。 |
 | `agent_interrupt` | 按各端信号中断 Worker 及其子树。 |
 | `agent_check_update` | 检查版本；`apply: true` 显式请求安装与重启。 |
 

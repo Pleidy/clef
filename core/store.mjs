@@ -329,6 +329,11 @@ export function markQuestionDelivered(sessionId, turnId) {
   });
 }
 
+export function userDecisionNotice(meta) {
+  const decision = meta?.userDecision;
+  return decision ? `用户已在 Clef 中对该问题作出选择：${decision.choice === "其它" ? `其它：${decision.text}` : decision.text || decision.choice}（已按用户选择续接）` : "";
+}
+
 export function writeLiveState(sessionId, data, { expectedTurnId = data.turnId, allowNewTurn = false, locked = false } = {}) {
   ensureDirs();
   const write = () => {

@@ -132,6 +132,7 @@ Run `bash desktop/build.sh` without `--install` to compile only. The build reads
 | `agent_view` | Inspect execution steps/results on demand. |
 | `agent_list_sessions` | List managed sessions and status. |
 | `agent_name_session` | Rename a session. |
+| `agent_resolve_waiting` | Close a Worker's pending question the master already handled (optional `decision`/`note`). If the user already chose in Clef, the user's choice wins. |
 | `agent_interrupt` | Interrupt a Worker and its subtree using each driver's signal. |
 | `agent_check_update` | Check releases; `apply: true` explicitly requests installation/restart. |
 
