@@ -1,0 +1,296 @@
+{
+  "command": "node docs/design/settings-cli-v1/mockups/render.mjs <chrome-headless-shell>",
+  "scale": 2,
+  "pages": [
+    {
+      "file": "01-cli-overview.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "02-enable-checking.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1240
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 2,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "02b-enable-ready.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1240
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "02c-enable-unauthenticated.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1280
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "03-enable-missing-install.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1660
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "04-installing-log.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1660
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "04b-install-failed.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1680
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "04c-install-complete.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1280
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 4,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "05-update-available.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1620
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "05b-updating-log.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1660
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "05c-version-too-low.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1620
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 2,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "06-expanded-detail.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1360
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "07-first-run-empty.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1160
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 0,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "07b-new-session-empty.png",
+      "status": "passed",
+      "viewport": [
+        860,
+        660
+      ],
+      "colorScheme": "light",
+      "background": "rgb(248, 249, 250)",
+      "rows": 0,
+      "enabled": 0,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "08-cli-overview-dark.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "dark",
+      "background": "rgb(19, 20, 23)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    },
+    {
+      "file": "09-dependency-unmet.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1660
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "rows": 6,
+      "enabled": 3,
+      "outside": [],
+      "textOverflow": [],
+      "horizontalOverflow": false,
+      "mainScrollOverflow": 0,
+      "drawerScrollOverflow": 0,
+      "concerns": []
+    }
+  ],
+  "status": "passed",
+  "temporaryProfileRemoved": true
+}

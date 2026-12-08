@@ -1,0 +1,221 @@
+{
+  "status": "passed",
+  "checks": [
+    {
+      "name": "syntax build.mjs",
+      "passed": true
+    },
+    {
+      "name": "syntax render.mjs",
+      "passed": true
+    },
+    {
+      "name": "syntax audit.js",
+      "passed": true
+    },
+    {
+      "name": "10 states",
+      "passed": true
+    },
+    {
+      "name": "product variables imported",
+      "passed": true
+    },
+    {
+      "name": "theme uses media query",
+      "passed": true
+    },
+    {
+      "name": "identity grid and 12px gap",
+      "passed": true
+    },
+    {
+      "name": "01-hub.png local resources",
+      "passed": true
+    },
+    {
+      "name": "01-hub.png target size",
+      "passed": true
+    },
+    {
+      "name": "01-hub.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "01-hub.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "01b-hub-dark.png local resources",
+      "passed": true
+    },
+    {
+      "name": "01b-hub-dark.png target size",
+      "passed": true
+    },
+    {
+      "name": "01b-hub-dark.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "01b-hub-dark.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "02-new-session.png local resources",
+      "passed": true
+    },
+    {
+      "name": "02-new-session.png target size",
+      "passed": true
+    },
+    {
+      "name": "02-new-session.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "02-new-session.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "02-new-session.png controls order",
+      "passed": true
+    },
+    {
+      "name": "02b-new-session-pickers.png local resources",
+      "passed": true
+    },
+    {
+      "name": "02b-new-session-pickers.png target size",
+      "passed": true
+    },
+    {
+      "name": "02b-new-session-pickers.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "02b-new-session-pickers.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "all four open menus",
+      "passed": true
+    },
+    {
+      "name": "02c-new-session-folder-menu.png local resources",
+      "passed": true
+    },
+    {
+      "name": "02c-new-session-folder-menu.png target size",
+      "passed": true
+    },
+    {
+      "name": "02c-new-session-folder-menu.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "02c-new-session-folder-menu.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "02d-new-session-no-provider.png local resources",
+      "passed": true
+    },
+    {
+      "name": "02d-new-session-no-provider.png target size",
+      "passed": true
+    },
+    {
+      "name": "02d-new-session-no-provider.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "02d-new-session-no-provider.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "empty state has disabled send",
+      "passed": true
+    },
+    {
+      "name": "02e-new-session-dark.png local resources",
+      "passed": true
+    },
+    {
+      "name": "02e-new-session-dark.png target size",
+      "passed": true
+    },
+    {
+      "name": "02e-new-session-dark.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "02e-new-session-dark.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "02e-new-session-dark.png controls order",
+      "passed": true
+    },
+    {
+      "name": "03-settings-cli.png local resources",
+      "passed": true
+    },
+    {
+      "name": "03-settings-cli.png target size",
+      "passed": true
+    },
+    {
+      "name": "03-settings-cli.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "03-settings-cli.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "03-settings-cli.png all six rows",
+      "passed": true
+    },
+    {
+      "name": "03b-settings-cli-dark.png local resources",
+      "passed": true
+    },
+    {
+      "name": "03b-settings-cli-dark.png target size",
+      "passed": true
+    },
+    {
+      "name": "03b-settings-cli-dark.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "03b-settings-cli-dark.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "03b-settings-cli-dark.png all six rows",
+      "passed": true
+    },
+    {
+      "name": "04-sidebar-filters.png local resources",
+      "passed": true
+    },
+    {
+      "name": "04-sidebar-filters.png target size",
+      "passed": true
+    },
+    {
+      "name": "04-sidebar-filters.png no old default or mode UI",
+      "passed": true
+    },
+    {
+      "name": "04-sidebar-filters.png Clef favicon",
+      "passed": true
+    },
+    {
+      "name": "filter defaults and count",
+      "passed": true
+    }
+  ]
+}

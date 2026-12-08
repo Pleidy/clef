@@ -1,0 +1,262 @@
+{
+  "command": "node docs/design/ui-v3/mockups/render.mjs <chrome-headless-shell>",
+  "scale": 2,
+  "pages": [
+    {
+      "file": "01-hub.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 0,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    },
+    {
+      "file": "01b-hub-dark.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "dark",
+      "background": "rgb(19, 20, 23)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 0,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    },
+    {
+      "file": "02-new-session.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 0,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [
+        "权限",
+        "执行端",
+        "模型",
+        "思考强度"
+      ],
+      "concerns": []
+    },
+    {
+      "file": "02b-new-session-pickers.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1120
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 4,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    },
+    {
+      "file": "02c-new-session-folder-menu.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 1,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [
+        "权限",
+        "执行端",
+        "模型",
+        "思考强度"
+      ],
+      "concerns": []
+    },
+    {
+      "file": "02d-new-session-no-provider.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 0,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [
+        "权限",
+        "执行端",
+        "模型",
+        "思考强度"
+      ],
+      "concerns": []
+    },
+    {
+      "file": "02e-new-session-dark.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "dark",
+      "background": "rgb(19, 20, 23)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 0,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [
+        "权限",
+        "执行端",
+        "模型",
+        "思考强度"
+      ],
+      "concerns": []
+    },
+    {
+      "file": "03-settings-cli.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 6,
+      "menus": 0,
+      "cliEnabled": 3,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    },
+    {
+      "file": "03b-settings-cli-dark.png",
+      "status": "passed",
+      "viewport": [
+        1440,
+        1000
+      ],
+      "colorScheme": "dark",
+      "background": "rgb(19, 20, 23)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 6,
+      "menus": 0,
+      "cliEnabled": 3,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    },
+    {
+      "file": "04-sidebar-filters.png",
+      "status": "passed",
+      "viewport": [
+        1200,
+        900
+      ],
+      "colorScheme": "light",
+      "background": "rgb(255, 255, 255)",
+      "outside": [],
+      "textOverflow": [],
+      "logoOverlap": [],
+      "rowHeights": [
+        64
+      ],
+      "horizontalOverflow": false,
+      "documentOverflow": false,
+      "cliRows": 0,
+      "menus": 1,
+      "cliEnabled": 0,
+      "externalResources": [],
+      "composerControls": [],
+      "concerns": []
+    }
+  ],
+  "status": "passed",
+  "temporaryProfileRemoved": true
+}

@@ -1,0 +1,212 @@
+[
+  {
+    "file": "01-hub.png",
+    "html": "mockups/01-hub.html",
+    "title": "中控 · 当前轮与待处理",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 486981
+  },
+  {
+    "file": "01b-hub-dark.png",
+    "html": "mockups/01b-hub-dark.html",
+    "title": "中控 · 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 495080
+  },
+  {
+    "file": "02-new-session.png",
+    "html": "mockups/02-new-session.html",
+    "title": "新建主会话 · 默认空状态",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 297517
+  },
+  {
+    "file": "02b-new-session-pickers.png",
+    "html": "mockups/02b-new-session-pickers.html",
+    "title": "新建主会话 · 四种选择器",
+    "viewport": [
+      1440,
+      1120
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2240
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2240
+    ],
+    "bytes": 343352
+  },
+  {
+    "file": "02c-new-session-folder-menu.png",
+    "html": "mockups/02c-new-session-folder-menu.html",
+    "title": "新建主会话 · 目录菜单",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 331772
+  },
+  {
+    "file": "02d-new-session-no-provider.png",
+    "html": "mockups/02d-new-session-no-provider.html",
+    "title": "新建主会话 · 无已启用端",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 322943
+  },
+  {
+    "file": "02e-new-session-dark.png",
+    "html": "mockups/02e-new-session-dark.html",
+    "title": "新建主会话 · 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 300089
+  },
+  {
+    "file": "03-settings-cli.png",
+    "html": "mockups/03-settings-cli.html",
+    "title": "执行端设置 · 统一标识",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 327337
+  },
+  {
+    "file": "03b-settings-cli-dark.png",
+    "html": "mockups/03b-settings-cli-dark.html",
+    "title": "执行端设置 · 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2880,
+      2000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      2880,
+      2000
+    ],
+    "bytes": 331708
+  },
+  {
+    "file": "04-sidebar-filters.png",
+    "html": "mockups/04-sidebar-filters.html",
+    "title": "侧栏 · 三种筛选状态",
+    "viewport": [
+      1200,
+      900
+    ],
+    "scale": 2,
+    "expectedPixels": [
+      2400,
+      1800
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      2400,
+      1800
+    ],
+    "bytes": 326445
+  }
+]
