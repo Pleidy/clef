@@ -92,7 +92,7 @@ try {
   const payload = providersPayload();
   assert(!Object.hasOwn(payload, "defaultProvider"));
   assert.equal(payload.providers.length, 6); assert.equal(payload.allProviders.length, 6);
-  assert(payload.allProviders.every((entry) => entry.install)); assert(payload.installActivation.includes("nvm"));
+  assert(payload.allProviders.every((entry) => entry.install)); assert(payload.installActivation.includes("刷新登录 shell 环境，无需重启"));
   const initial = await (await fetch(`${url}/api/cli-auth?provider=codex&force=1`)).json(); assert.equal(initial.auth.codex.status, "unauthenticated");
   const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].map((key) => [key, ""]));
   const client = mcpClient({ ...authEnv, CLEF_SESSION_ID: "", CLEF_ROOT_ID: "", CLEF_TURN_ID: "", AGENT_BRIDGE_ROLE: "", DEEPSEEK_API_KEY: "" }); clients.push(client);

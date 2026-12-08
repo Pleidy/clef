@@ -18,7 +18,7 @@ import { basename, join } from "node:path";
 import { truncateText } from "../core/store-base.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
 
@@ -75,18 +75,7 @@ const AGY_WRITABLE_ALLOW = [
   "command(curl *)",
 ];
 
-export function resolveAgyBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_AGY_BIN) return env.CLEF_AGY_BIN;
-  const candidates = [
-    join(home, ".local", "bin", "agy"),
-    "/usr/local/bin/agy",
-    "/opt/homebrew/bin/agy",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  return "agy";
-}
+export const resolveAgyBin = (context) => resolveCliBin("agy", "CLEF_AGY_BIN", context);
 
 function compareSemver(a, b) {
   const pa = String(a || "").replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -105,7 +94,7 @@ export function detectAgyCapabilities(bin, version, run = (command, args, option
   const key = `${bin}:${version}`;
   if (agyCapabilities.has(key)) return agyCapabilities.get(key);
   let help = "";
-  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
+  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
   const capabilities = {
     disableSlashCommands: /--disable-slash-commands\b/.test(help),
     inputFormatStreamJson: /--input-format\b[^\n]*stream-json/.test(help),
@@ -118,7 +107,7 @@ export function detectAgyCapabilities(bin, version, run = (command, args, option
 export function checkAgyVersion() {
   const bin = resolveAgyBin();
   try {
-    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 5000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
+    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 10_000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
     const m = out.match(/(\d+\.\d+\.\d+)/);
     const version = m ? m[1] : out;
     if (m && compareSemver(version, AGY_MIN_VERSION) < 0) {
@@ -572,7 +561,9 @@ const integration = {
   files: (home) => ({ antigravity: join(home, ".gemini", "config", "mcp_config.json") }),
   state({ read }) {
     const config = read("antigravity");
-    return { mcp: Boolean(config.mcpServers?.clef), enabled: Boolean(config.mcpServers?.clef) && !config.mcpServers.clef.disabled };
+    const server = config.mcpServers?.clef;
+    return { mcp: Boolean(server), enabled: Boolean(server) && !server.disabled,
+      needsRepair: Boolean(server) && !mcpPathsExist(server.command, server.args) };
   },
   async change({ files, enabled, nodePath, serverPath, readObject, atomicJson }) {
     const config = readObject(files.antigravity);

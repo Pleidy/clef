@@ -25,7 +25,7 @@ import { APP_ROOT, normalizeProviderBaseUrl } from "../core/store-base.mjs";
 import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
 const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
@@ -46,8 +46,8 @@ export function customProviderConfig(provider) {
   return entries.flatMap((entry) => ["-c", entry]);
 }
 
-export const DEFAULT_CODEX_MODEL = "gpt-6.1-sol";
-export const DEFAULT_CODEX_EFFORT = "max";
+export const DEFAULT_CODEX_MODEL = "";
+export const DEFAULT_CODEX_EFFORT = "";
 export const DEFAULT_CODEX_SANDBOX = "workspace-write";
 
 /**
@@ -72,18 +72,7 @@ export function ensureBridgeCodexHome() {
   return BRIDGE_CODEX_HOME;
 }
 
-export function resolveCodexBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_CODEX_BIN) return env.CLEF_CODEX_BIN;
-  const candidates = [
-    join(dirname(nodePath), "codex"),
-    "/usr/local/bin/codex",
-    "/opt/homebrew/bin/codex",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  return "codex";
-}
+export const resolveCodexBin = (context) => resolveCliBin("codex", "CLEF_CODEX_BIN", context);
 
 /**
  * Parse [mcp_servers.<name>] section names defined in ~/.codex/config.toml.
@@ -753,7 +742,7 @@ export async function authProbe({ run, env, home, ensureCodexHome = ensureBridge
   try {
     const { stdout = "", stderr = "" } = await run(bin, ["login", "status"], {
       env,
-      timeout: 4000,
+      timeout: 10_000,
       maxBuffer: 64 * 1024,
       encoding: "utf8",
     });
@@ -820,7 +809,12 @@ const integration = {
     let text = "";
     try { text = readFileSync(files.codex, "utf8"); } catch (e) { if (e.code !== "ENOENT") errors.codex = e.message; }
     const section = text.match(/^\s*\[mcp_servers\.(?:clef|"clef"|'clef')\]\s*(?:#.*)?\r?\n?([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m);
-    return { mcp: Boolean(section), enabled: Boolean(section) && !/^\s*enabled\s*=\s*false\b/m.test(section?.[1] || "") };
+    const value = (field, array = "") => {
+      const raw = section?.[1].match(new RegExp(`^\\s*${field}\\s*=\\s*${array}("(?:[^"\\\\]|\\\\.)*"|'[^']*')`, "m"))?.[1];
+      try { return raw?.startsWith("'") ? raw.slice(1, -1) : JSON.parse(raw); } catch { return ""; }
+    };
+    return { mcp: Boolean(section), enabled: Boolean(section) && !/^\s*enabled\s*=\s*false\b/m.test(section?.[1] || ""),
+      needsRepair: Boolean(section) && !mcpPathsExist(value("command"), [value("args", "\\[\\s*")]) };
   },
   async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment }) {
     if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
@@ -845,8 +839,8 @@ const integration = {
 export const descriptor = {
   install: CLI_INSTALL.codex, resolveBin: resolveCodexBin,
   id: "codex", order: 10, aliases: [], label: "Codex", color: "#2563eb", binEnv: "CLEF_CODEX_BIN", binName: "codex",
-  catalog: { models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
-    efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },
+  catalog: { models: ["", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
+    efforts: ["", "low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: DEFAULT_CODEX_MODEL, defaultEffort: DEFAULT_CODEX_EFFORT },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
   customProtocols: ["openai-responses"],
   capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",

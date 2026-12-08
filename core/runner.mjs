@@ -6,6 +6,7 @@
  *  - ensureMonitorRunning (on-demand single-instance HTTP monitor)
  */
 
+import { execGit } from "./git.mjs";
 import { interruptDirectSession } from "./direct-api.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -16,6 +17,7 @@ import { resolvePermissionMode } from "./permissions.mjs";
 import { readSettings } from "./store.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
+import { withEnvProxy } from "./shell.mjs";
 import { monitorIdentity, stopMonitorListener } from "./monitor-runtime.mjs";
 import { cliAuth } from "./cli-auth.mjs";
 import { unavailableReason, installationHelp } from "./cli-install.mjs";
@@ -94,7 +96,7 @@ export async function ensureMonitorRunning({ restart = false } = {}) {
     const child = spawn(process.execPath, [MONITOR_SCRIPT], {
       detached: true,
       stdio: ["ignore", outFd, outFd],
-      env: { ...process.env, AGENT_BRIDGE_PORT: String(MONITOR_PORT) },
+      env: withEnvProxy({ ...process.env, AGENT_BRIDGE_PORT: String(MONITOR_PORT) }),
     });
     child.unref();
     try { closeSync(outFd); } catch {}
@@ -113,7 +115,7 @@ export function buildWaitCommand({ sessionId, turnId, batchId, sinceMs }) {
 
 function isGitRepo(cwd) {
   try {
-    execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { stdio: "ignore", timeout: 5000 });
+    execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { stdio: "ignore", timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -128,7 +130,7 @@ export function spawnDetachedWorker(job) {
   const child = spawn(process.execPath, [WORKER_EXEC_SCRIPT, jobFile], {
     detached: true,
     stdio: ["ignore", fd, fd],
-    env: process.env,
+    env: withEnvProxy(),
   });
   child.unref();
   try { closeSync(fd); } catch {}
@@ -186,7 +188,7 @@ export const normalizeModelTier = (value) => value === "plan" ? "deep" : value =
 
 export function resolveWorktreeRoot(cwd) {
   try {
-    return realpathSync(execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, "rev-parse", "--show-toplevel"],
+    return realpathSync(execGit(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, "rev-parse", "--show-toplevel"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim());
   } catch { return realpathSync(cwd); }
 }
@@ -1035,7 +1037,7 @@ function interruptOneSession(sessionId, { immediate = false, expectedTurnId = ""
     }
     return { ok: finalized, sessionId: sid, status: "interrupted", pid: live.pid, killed: false };
   }
-  if (!isWorkerExecPid(live.pid)) {
+  if (!isWorkerExecPid(live.pid, undefined, sid)) {
     return { ok: false, error: "目标 PID 已失效或不属于 worker-exec，未发送信号", pid: live.pid };
   }
   let signaled = false;
@@ -1052,7 +1054,7 @@ function interruptOneSession(sessionId, { immediate = false, expectedTurnId = ""
       const current = readLiveState(sid);
       if (current?.turnId !== live.turnId || current.pid !== live.pid || current.status !== "interrupting") return;
       const alive = isPidAlive(live.pid);
-      if (alive && !isWorkerExecPid(live.pid)) return;
+      if (alive && !isWorkerExecPid(live.pid, undefined, sid)) return;
       if (alive) {
         // Only the verified detached worker owns this group; never trust a stored PGID.
         try { process.kill(-live.pid, "SIGKILL"); } catch { try { process.kill(live.pid, "SIGKILL"); } catch {} }

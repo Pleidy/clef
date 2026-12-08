@@ -13,7 +13,7 @@
  *   node wait.mjs --batch <BATCH_ID> [--timeout SEC]
  */
 
-import { execFileSync } from "node:child_process";
+import { execGit } from "./git.mjs";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -211,8 +211,8 @@ function summarizeEntry(entry) {
     let stat = "";
     let files = "";
     try {
-      stat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "diff", "--shortstat", worktreeInfo.base || "HEAD"], { encoding: "utf8" }).trim();
-      files = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "status", "--short", "--untracked-files=all"], { encoding: "utf8" }).trim();
+      stat = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "diff", "--shortstat", worktreeInfo.base || "HEAD"], { encoding: "utf8" }).trim();
+      files = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "status", "--short", "--untracked-files=all"], { encoding: "utf8" }).trim();
     } catch {}
     lines.push(
       `worktree：${worktreeInfo.worktree}（分支 ${worktreeInfo.branch}，基于 ${worktreeInfo.base?.slice(0, 8) || "HEAD"}）${stat ? ` — ${stat}` : files ? ` — ${files.split("\n").length} 项工作区变更` : " — 无改动"}`

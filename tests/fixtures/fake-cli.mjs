@@ -30,7 +30,7 @@ if (args[0] === "--fixture-grandchild") {
   const session = process.env.AGENT_BRIDGE_SESSION;
   const emit = (value) => console.log(JSON.stringify(value));
   const run = (prompt) => {
-    register(process.ppid, 0, process.ppid, `${process.execPath} ${join(dirname(self), "..", "..", "core", "worker-exec.mjs")} fixture-job`);
+    register(process.ppid, 0, process.ppid, `${process.execPath} ${join(dirname(self), "..", "..", "core", "worker-exec.mjs")} agent-bridge-job-${session}-fixture.json`);
     register(process.pid, process.ppid, process.ppid, `${process.execPath} ${self}`);
     appendFileSync(join(root, "invocations.jsonl"), JSON.stringify({ session, provider, pid: process.pid, workerPid: process.ppid, prompt, args, disableAutoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE }) + "\n");
     const fail = prompt.includes("FIXTURE_QUOTA") || prompt.includes("FIXTURE_SIGNED_OUT");

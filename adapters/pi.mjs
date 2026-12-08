@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { APP_ROOT, STATE_DIR, atomicWriteJson } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
-import { quoteShell, resolveCliBin } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const resolvePiBin = (context) => resolveCliBin("pi", "CLEF_PI_BIN", context);
@@ -77,7 +77,7 @@ export async function listModels({ run, item, validModel }) {
 }
 export async function authProbe({ run, env, home }) {
   const loginCommand = descriptor.loginCommand();
-  try { const result = await run(resolvePiBin({ env, home }), ["--list-models"], { env, encoding: "utf8", timeout: 5000 });
+  try { const result = await run(resolvePiBin({ env, home }), ["--list-models"], { env, encoding: "utf8", timeout: 10_000 });
     const loggedIn = String(result.stdout).split(/\r?\n/).some((line) => /^\S+\s+\S+\s+\d/.test(line.trim()));
     return { provider: "pi", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "本机模型配置可用" : "尚未配置 pi 服务商", detail: "在 pi 终端使用 /login，或选择 Clef API Key 服务商。", canAuthorize: true, loginLabel: "打开 pi 登录", loginCommand };
   } catch (error) {
@@ -88,7 +88,8 @@ export async function authProbe({ run, env, home }) {
 }
 const integration = {
   files: (home) => ({ pi: join(process.env.PI_CODING_AGENT_DIR || join(home, ".pi/agent"), "mcp.json") }),
-  state: ({ read }) => { const server = read("pi").mcpServers?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false }; },
+  state: ({ read }) => { const server = read("pi").mcpServers?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false,
+    needsRepair: Boolean(server) && !mcpPathsExist(server.command, server.args) }; },
   async change({ files, enabled, nodePath, serverPath, readObject, atomicJson }) {
     const config = readObject(files.pi); config.mcpServers ||= {};
     if (enabled) config.mcpServers.clef = { command: nodePath, args: [serverPath], env: { AGENT_BRIDGE_CALLER: "pi" }, timeout: 43200, exposure: "direct" };

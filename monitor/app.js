@@ -2565,7 +2565,7 @@
       $("provider-registry-error").classList.add("hidden");
       state.providers = data.providers;
       state.installProviders = data.allProviders || data.providers;
-      state.installActivation = data.installActivation || "安装到现有搜索目录后点击「重新检测」；修改 PATH、nvm 或 CLEF_*_BIN 后重启 Clef 及监听服务。";
+      state.installActivation = data.installActivation || "安装完成后点击「重新检测」即可刷新环境，也可在详情指定可执行文件路径。";
       state.protocols = data.protocols;
       state.providerTemplates = data.templates || [];
       if (state.provider !== "all" && !settingsProviderIds().includes(state.provider)) state.provider = "all";
@@ -2658,7 +2658,15 @@
     const noEnabled = !choice.provider;
     $("btn-start-session").disabled = state.newSessionStarting || noEnabled || ["missing", "version-unmet"].includes(auth?.status);
     $("btn-start-session").setAttribute("aria-label", state.newSessionStarting ? "启动中…" : "发起主会话");
-    $("new-provider-empty").classList.toggle("hidden", !noEnabled);
+    const noDrivers = providerIds().length === 0;
+    $("new-provider-empty").classList.toggle("hidden", !noDrivers);
+    if (noDrivers) {
+      const ids = settingsProviderIds(), installed = ids.filter((id) => state.cliAuth[id]?.installed && state.cliAuth[id].status !== "version-unmet");
+      const detected = ids.some((id) => state.cliAuth[id]);
+      $("new-provider-empty").innerHTML = `<span class="new-empty-icon" aria-hidden="true">⌘</span><div><h2>${installed.length ? "检测到本机已安装" : detected ? "安装一个 CLI 即可开始" : "正在检测本机 CLI…"}</h2>
+        ${installed.map((id) => `<p>${esc(providerInfo(id).label)} <button type="button" class="copy-btn" data-action="enable-detected-driver" data-provider="${esc(id)}" ${state.cliChecking.has(id) ? "disabled" : ""}>启用</button></p>`).join("")}
+        ${detected && !installed.length ? ids.map((id) => `<p>${esc(providerInfo(id).label)} <button type="button" class="copy-btn" data-action="open-settings-tab" data-tab="${esc(id)}">安装</button></p>`).join("") : ""}</div><button type="button" class="link-btn" data-action="open-settings-tab" data-tab="providers">前往执行端设置 →</button>`;
+    }
     $("new-provider").disabled = $("new-provider-button").disabled = noEnabled;
     $("new-model").disabled = $("new-model-button").disabled = noEnabled;
     $("new-effort-button").disabled = noEnabled || newModelEfforts().length === 0;
@@ -2673,14 +2681,16 @@
       if (all) p.set("all", "1");
       const q = p.toString();
       const res = await fetch(`/api/cli-auth${q ? `?${q}` : ""}`);
-      if (!res.ok) return state.cliAuth;
       const data = await res.json();
+      if (!res.ok) data.auth = Object.fromEntries(ids.map((id) => [id, { ...state.cliAuth[id], status: "warn", summary: data.error || "检测失败，可重试" }]));
       for (const [id, status] of Object.entries(data.auth || {})) if (state.cliAuthEpoch[id] === epoch[id]) state.cliAuth[id] = status;
-      renderSettingsNav();
-      syncSettingsAuthBanners();
-      renderCliOverview();
-      syncNewSessionAvailability();
-    } catch {}
+    } catch {
+      for (const id of ids) if (state.cliAuthEpoch[id] === epoch[id] && !state.cliAuth[id]) state.cliAuth[id] = { installed: false, status: "warn", summary: "检测失败，可重新检测" };
+    }
+    renderSettingsNav();
+    syncSettingsAuthBanners();
+    renderCliOverview();
+    syncNewSessionAvailability();
     return state.cliAuth;
   }
   async function launchCliAuthFlow(provider) {
@@ -2994,6 +3004,7 @@
     }
     return `<div class="scard">
       <div class="scard-head"><div class="scard-title">权限模式与工作目录</div></div>
+      <label class="zone-field"><span class="field-lbl">可执行文件路径</span><input class="mono" data-zone-field="binPath" value="${esc(cfg.binPath || "")}" placeholder="留空自动检测" /></label>
       <div class="zone-field">
         <span class="field-lbl">默认权限模式</span>
         ${permissionSegButtons(permission)}
@@ -3394,6 +3405,7 @@
       guardrails: { enabled: card.querySelector("[data-guardrails-enabled]").checked, text: card.querySelector("[data-guardrails-text]").value },
       defaultCwd: field("defaultCwd").value.trim(), allowMasterOrchestration: field("allowMasterOrchestration").checked };
     result.permissionMode = field("permissionMode").value;
+    if (field("binPath")) result.binPath = field("binPath").value.trim();
     if (card.classList.contains("custom-provider-card")) {
       const val = field("allowMasterOrchestration").value;
       result.allowMasterOrchestration = val === "inherit" ? null : val === "true";
@@ -3589,7 +3601,7 @@
       for (const [t, entry] of Object.entries(integrationData.targets || {})) {
         if (entry?.cli?.version) state.cliVersions[t] = entry.cli.version;
       }
-      const enabledCount = Object.values(integrationData.targets || {}).filter((e) => e.enabled).length;
+      const enabledCount = Object.values(integrationData.targets || {}).filter((e) => e.enabled && !e.needsRepair).length;
       const totalCount = Object.keys(integrationData.targets || {}).length;
       const mcpBadge = $("snav-mcp-badge");
       if (mcpBadge && totalCount) mcpBadge.textContent = `${enabledCount}/${totalCount}`;
@@ -3605,7 +3617,8 @@
         <div class="integration-row">
           <div class="integration-main"><strong>${esc(entry.label)}</strong><span>${entry.cli.installed ? `${esc(entry.cli.name)} ${esc(entry.cli.version || (entry.cli.versionPending ? "检测版本中…" : "版本未知"))}` : "未找到 CLI"}</span>
           <code title="${esc(entry.cli.path || "")}">${esc(entry.cli.path || "")}</code>
-          <span>${entry.mcp ? "MCP 已接入" : "MCP 未接入"}${target === "claude" ? ` · 技能${entry.skill ? "已安装" : "未安装"} · clef-watch ${entry.clefWatch ?? entry.agentWatch ? "已启用" : "未启用"}` : ""}${entry.partial ? " · 部分接入" : ""}</span></div>
+          <span>${entry.needsRepair ? "需要修复" : entry.mcp ? "MCP 已接入" : "MCP 未接入"}${target === "claude" ? ` · 技能${entry.skill ? "已安装" : "未安装"} · clef-watch ${entry.clefWatch ?? entry.agentWatch ? "已启用" : "未启用"}` : ""}${entry.partial ? " · 部分接入" : ""}</span></div>
+          ${entry.needsRepair ? `<button type="button" class="copy-btn" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="false">重新接入</button>` : ""}
           <button type="button" class="integration-toggle ${entry.enabled ? "enabled" : ""}" role="switch" aria-checked="${entry.enabled}" aria-label="${esc(entry.label)} 接入" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="${entry.enabled}" ${target !== "antigravity" && !entry.cli.installed ? "disabled" : ""}>${entry.enabled ? "已开启" : "开启"}</button>
         </div>`).join("");
       const login = isDesktop ? await desktopCall("getLaunchAtLogin") : null;
@@ -3617,6 +3630,8 @@
       sysEl.innerHTML = `
         ${isDesktop ? `<div class="info-kv"><span>开机自启</span><button type="button" class="copy-btn" data-action="toggle-login" data-enabled="${Boolean(login?.enabled)}">${login?.enabled ? "已开启" : "开启"}${login?.requiresApproval ? "（待系统批准）" : ""}</button></div>` : ""}
         <div class="info-kv"><span>监听服务</span><code>127.0.0.1:${esc(d.port)} · PID ${esc(d.pid)}</code></div>
+        <div class="info-kv"><span>Node.js</span><code>${esc(d.nodeVersion || "")} · ${esc(d.nodePath || "")}</code></div>
+        <div class="info-kv"><span>Git</span><code>${d.gitAvailable ? "可用" : "未检测到 Git，工作树功能不可用"}</code></div>
         <div class="info-kv"><span>项目目录</span><code title="${esc(d.appRoot || "")}">${esc(d.appRoot || "")}</code></div>
         <div class="info-kv"><span>数据目录</span><code title="${esc(d.dataRoot || "")}">${esc(d.dataRoot || "")}</code></div>
         <div class="info-kv"><span>Codex 隔离目录</span><code title="${esc(d.codexHome)}">${esc(d.codexHome)}</code></div>
@@ -3661,7 +3676,7 @@
       await loadProviderRegistry(true);
       renderSettingsProviders();
       populateProviderChoices();
-      void loadCliAuth({ force: true });
+      void loadCliAuth({ force: true, all: true });
       msg.textContent = data.warnings?.length ? `配置已保存 · ${data.warnings.map((warning) => warning.message).join(" · ")}` : "配置已保存（0600 持久化）";
       msg.className = "composer-msg is-ok";
       if (state.settingsTab === "general") desktopFeedback(msg.textContent);
@@ -4265,7 +4280,7 @@
     }
   });
 
-  document.addEventListener("click", (e) => {
+  document.addEventListener("click", async (e) => {
     const otherChoice = e.target.closest('[data-action="question-other"]');
     if (otherChoice) {
       const controls = otherChoice.closest(".question-choices"), form = controls.querySelector(".question-other-form");
@@ -4587,6 +4602,21 @@
       return;
     }
 
+    const enableDetected = e.target.closest('[data-action="enable-detected-driver"]');
+    if (enableDetected) {
+      const provider = enableDetected.dataset.provider;
+      if (state.cliChecking.has(provider)) return;
+      state.cliChecking.add(provider); syncNewSessionAvailability();
+      try {
+        const data = await cliRequest("/api/providers/enable", { provider, enabled: true });
+        if (data.auth) state.cliAuth[provider] = data.auth;
+        if (data.settings) await refreshEnabledProviders(data.settings);
+        if (!data.ok) throw new Error(data.error || "启用失败");
+      } catch (error) { $("new-session-error").textContent = error.message; $("new-session-error").classList.remove("hidden"); }
+      finally { state.cliChecking.delete(provider); syncNewSessionAvailability(); }
+      return;
+    }
+
     const openSettingsTab = e.target.closest('[data-action="open-settings-tab"]');
     if (openSettingsTab?.dataset.tab) {
       state.settingsTab = openSettingsTab.dataset.tab;
@@ -4648,7 +4678,7 @@
     updateNewDirectory(); renderRecentCwds(); renderNewControls(); setNewMenu();
     $("new-session-error").classList.add("hidden");
     render();
-    void loadCliAuth();
+    void loadCliAuth({ all: providerIds().length === 0 });
     $("new-prompt").focus();
   }
   function toggleSidebar() {

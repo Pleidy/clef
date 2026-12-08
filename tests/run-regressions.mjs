@@ -12,11 +12,11 @@ const root = mkdtempSync(join(tmpdir(), `clef-${process.argv[2] || "regressions"
 const files = readdirSync(directory).filter((name) => /(?:selftest.*|smoke.*)\.mjs$/.test(name)).sort().filter((name) => !process.argv[3] || name === process.argv[3]);
 // Each script gets its own monitor port so a test can never stop or replace the live monitor on 43917.
 const portBase = 45000 + Math.floor(Math.random() * 400) * 10;
-const results = await Promise.all(files.map(async (name, index) => {
+async function runTest(name, index) {
   const home = join(root, name.replace(/\.mjs$/, ""));
   mkdirSync(home, { recursive: true });
   installFakeClis(home);
-  const env = { ...process.env, HOME: name === "desktop-ui-smoke.mjs" ? process.env.HOME : home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
+  const env = { ...process.env, HOME: name === "desktop-ui-smoke.mjs" ? process.env.HOME : home, ZDOTDIR: home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
     CLAUDE_CONFIG_DIR: join(home, ".claude"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home"),
     XDG_DATA_HOME: join(home, "xdg-data"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_CACHE_HOME: join(home, "xdg-cache"),
     PI_CODING_AGENT_DIR: join(home, ".pi/agent"), DSH_HOME: join(home, ".dsh"), CLEF_SMOKE_ISOLATED_HOME: "1", CLEF_UPDATER_DISABLED: "1", AGENT_BRIDGE_PORT: String(portBase + index) };
@@ -26,9 +26,17 @@ const results = await Promise.all(files.map(async (name, index) => {
   child.stderr.on("data", (chunk) => { output += chunk; });
   const code = await new Promise((resolve) => { child.on("error", (error) => { output += error.stack; resolve(1); }); child.on("exit", (value) => resolve(value ?? 1)); });
   writeFileSync(join(root, `${name}.log`), output);
-  const blocked = name === "desktop-ui-smoke.mjs" && /Chrome did not start DevTools|Chrome is required|DevToolsActivePort/.test(output);
+  const blocked = name === "desktop-ui-smoke.mjs" && /Chrome is required only for this optional UI smoke test/.test(output);
   console.log(`${blocked ? "BLOCKED" : code === 0 ? "PASS" : "FAIL"} ${name}${code ? `\n${output.slice(-6000)}` : ""}`);
   return { name, code, blocked, groups: (output.match(/^PASS /gm) || []).length };
+}
+const results = new Array(files.length);
+let next = 0;
+await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+  while (next < files.length) {
+    const index = next++;
+    results[index] = await runTest(files[index], index);
+  }
 }));
 const passed = results.filter((r) => r.code === 0).length;
 const summary = { stage: process.argv[2] || "", passed, failed: results.filter((r) => r.code !== 0 && !r.blocked).length, blocked: results.filter((r) => r.blocked).length,

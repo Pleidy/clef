@@ -24,7 +24,13 @@ const nestedFixture = new URL("./fixtures/provider-equivalence-nested.json", imp
 const { APP_ROOT, EMPTY_MCP_FILE } = await import("../core/store-base.mjs");
 const actual = {}, projected = {};
 const snapshotHash = (result) => {
-  const snapshot = JSON.stringify({ ...result.cmdSpec, bin: "$BIN", childEnv: result.childEnv, envKeys: Object.keys(result.childEnv).sort(), secrets: result.secrets })
+  const childEnv = { ...result.childEnv };
+  assert.equal(childEnv.NODE_USE_ENV_PROXY, "1", "C12 enables environment proxies for every driver");
+  assert.equal(childEnv.NO_PROXY, "127.0.0.1,localhost");
+  assert.equal(childEnv.no_proxy, "127.0.0.1,localhost");
+  delete childEnv.NODE_USE_ENV_PROXY;
+  delete childEnv.NO_PROXY; delete childEnv.no_proxy;
+  const snapshot = JSON.stringify({ ...result.cmdSpec, bin: "$BIN", childEnv, envKeys: Object.keys(childEnv).sort(), secrets: result.secrets })
     .replaceAll(root, "$ROOT").replaceAll(process.execPath, "$NODE").replaceAll(APP_ROOT, "$APP_ROOT");
   return createHash("sha256").update(snapshot).digest("hex");
 };
@@ -114,7 +120,7 @@ assert.equal(registry.normalizeProvider(" AGY "), "antigravity");
 assert.equal(registry.getDescriptor("unknown"), null);
 
 const store = await import("../core/store.mjs");
-assert.deepEqual(store.DEFAULT_SETTINGS.providers.codex.deep, { model: "gpt-6.1-sol", effort: "max" });
+assert.deepEqual(store.DEFAULT_SETTINGS.providers.codex.deep, { model: "", effort: "" });
 assert.deepEqual(store.DEFAULT_SETTINGS.providers.claude.standard, { model: "", effort: "" });
 for (const id of registry.PROVIDER_IDS) {
   assert.deepEqual(store.readSettings(join(root, "missing-settings.json")).providers[id], store.DEFAULT_SETTINGS.providers[id]);

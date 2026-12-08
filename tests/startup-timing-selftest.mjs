@@ -93,7 +93,7 @@ try {
     delete env.CLEF_STARTUP_TIMING;
     const swift = readFileSync(join(project, "desktop/Sources/main.swift"), "utf8");
     const harness = join(root, "node-selector.swift"), executable = join(root, "node-selector");
-    writeFileSync(harness, "import Foundation\nimport AppKit\nimport Darwin\n" + swift.slice(swift.indexOf("private let serviceURL"), swift.indexOf("private func makeMenuBarIcon")) + "\nprint(try selectNode().url.path)\n");
+    writeFileSync(harness, "import Foundation\nimport AppKit\nimport Darwin\nimport CryptoKit\n" + swift.slice(swift.indexOf("private let serviceURL"), swift.indexOf("private func makeMenuBarIcon")) + "\nprint(try selectNode().url.path)\n");
     const sdk = await run("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], env);
     const flags = ["-swift-version", "5", "-warnings-as-errors", "-sdk", sdk, "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`, "-module-cache-path", env.CLANG_MODULE_CACHE_PATH];
     await run("/usr/bin/xcrun", ["swiftc", ...flags, "-typecheck", join(project, "desktop/Sources/main.swift")], env);

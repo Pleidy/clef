@@ -7,6 +7,8 @@ import { readSettings, writeSettings, sanitizeSettingsForPublic } from "./store.
 import { cliAuth } from "./cli-auth.mjs";
 import { resetIntegrationCache } from "./integrations.mjs";
 import { installationHelp, older, unavailableReason } from "./cli-install.mjs";
+import { loginShellEnv, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
+import { userInfo } from "node:os";
 
 const runFile = promisify(execFile);
 const onlyFields = (body, fields) => {
@@ -14,23 +16,24 @@ const onlyFields = (body, fields) => {
 };
 
 export function createProviderInstaller({ auth = cliAuth, settingsReader = readSettings, settingsWriter = writeSettings,
-  resetIntegrations = resetIntegrationCache, env = process.env, run = runFile, spawnProcess = spawn,
+  resetIntegrations = resetIntegrationCache, probeEnv = loginShellEnv, env = process.env, run = runFile, spawnProcess = spawn,
   timeoutMs = 15 * 60_000, latestTimeoutMs = 8000, latestCacheMs = 5 * 60_000 } = {}) {
   const tasks = new Map(), latestCache = new Map();
-  const shell = env.SHELL || "/bin/sh";
+  const shell = env.SHELL || userInfo().shell || "/bin/sh";
   function invalidate(provider) { auth.clearCache(provider); resetIntegrations(); }
-  async function inspect(provider) {
+  async function inspect(provider, shellEnv = probeEnv()) {
+    await shellEnv.catch(() => {});
     invalidate(provider);
-    return (await auth.inspect({ provider, force: true })).auth[provider];
+    return (await auth.inspect({ provider, force: true, shellEnv })).auth[provider];
   }
   async function brewInfo(method) {
     const result = await run(shell, ["-lc", `brew info --json=v2 ${method.brewCask ? "--cask " : ""}${method.brewPackage}`], { env, encoding: "utf8", timeout: latestTimeoutMs, maxBuffer: 64 * 1024 });
     const data = JSON.parse(result.stdout);
     return method.brewCask ? data.casks?.[0] : data.formulae?.[0];
   }
-  async function checkEnable(provider) {
+  async function checkEnable(provider, shellEnv) {
     if (!PROVIDER_IDS.includes(provider)) throw new Error("无效的执行端");
-    const status = await inspect(provider), descriptor = getDescriptor(provider);
+    const status = await inspect(provider, shellEnv), descriptor = getDescriptor(provider);
     return { ok: !unavailableReason(status), provider, status: status.status, auth: status,
       installationHelp: installationHelp(descriptor, status),
       authNotice: status.status === "unauthenticated" ? `${status.summary}。${descriptor.install.authText}` : "",
@@ -60,16 +63,16 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
     let nodeVersion = null;
     if (method.nodeMinVersion) {
       try {
-        nodeVersion = String((await run(shell, ["-lc", "node -p process.versions.node"], { env, encoding: "utf8", timeout: 3000, maxBuffer: 4096 })).stdout || "").trim().match(/\d+\.\d+\.\d+/)?.[0] || null;
-      } catch {}
+        nodeVersion = String((await run(shell, ["-lc", "node -p process.versions.node"], { env, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096 })).stdout || "").trim().match(/\d+\.\d+\.\d+/)?.[0] || null;
+      } catch (error) { if (probeTimedOut(error)) throw new Error("检测超时，可重试"); }
       if (!nodeVersion || older(nodeVersion, method.nodeMinVersion) || (status.status === "version-unmet" && status.requirements?.some((item) => item.ok === false && item.label.startsWith("Node")))) {
-        throw new Error(`Node 前置依赖不满足：需要 ≥${method.nodeMinVersion}，登录 shell 检测到 ${nodeVersion || "未找到 Node"}。请升级或切换 Node，重启 Clef 后重新检测。`);
+        throw new Error(`Node 前置依赖不满足：需要 ≥${method.nodeMinVersion}，登录 shell 检测到 ${nodeVersion || "未找到 Node"}。请升级或切换 Node 后重新检测。`);
       }
     }
     const tools = method.source === "npm" ? ["npm"] : method.source === "homebrew" ? ["brew"] : ["curl", method.command.endsWith("| bash") ? "bash" : "sh"];
     for (const tool of tools) {
-      try { await run(shell, ["-lc", `command -v ${tool}`], { env, encoding: "utf8", timeout: 3000, maxBuffer: 4096 }); }
-      catch { throw new Error(`安装前置依赖未满足：登录 shell 中未找到 ${tool}。请按官方说明安装并重启 Clef 后重新检测。`); }
+      try { await run(shell, ["-lc", `command -v ${tool}`], { env, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096 }); }
+      catch (error) { throw new Error(probeTimedOut(error) ? "检测超时，可重试" : `安装前置依赖未满足：登录 shell 中未找到 ${tool}。请按官方说明安装后重新检测。`); }
     }
     let sourceLabel = method.label, targetVersion = null;
     if (action === "update" && method.source === "homebrew") {
@@ -82,7 +85,7 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
     let writeLocation = method.source === "npm" ? "当前 npm 全局安装目录" : method.source === "homebrew" ? "当前 Homebrew 安装目录" : "用户安装目录与可执行文件（以官方脚本为准）";
     if (method.source !== "script") {
       try {
-        const result = await run(shell, ["-lc", method.source === "npm" ? "npm prefix -g" : "brew --prefix"], { env, encoding: "utf8", timeout: 3000, maxBuffer: 4096 });
+        const result = await run(shell, ["-lc", method.source === "npm" ? "npm prefix -g" : "brew --prefix"], { env, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096 });
         const directory = String(result.stdout || "").trim();
         if (directory) writeLocation = `${directory}（${method.source === "npm" ? "npm 全局目录" : "Homebrew 目录"}）`;
       } catch {}
@@ -152,7 +155,8 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
         task.state = "checking"; task.phase = "checking";
         if (code === 0) {
           try {
-            const result = await checkEnable(task.provider);
+            const shellEnv = probeEnv({ refresh: true });
+            const result = await checkEnable(task.provider, shellEnv);
             task.auth = result.auth; task.authNotice = result.authNotice;
             if (result.ok) {
               if (shouldEnable) settingsWriter({ providers: { [task.provider]: { enabled: true } } });

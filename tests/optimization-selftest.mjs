@@ -141,7 +141,7 @@ try {
     const grandFile = join(process.env.CLEF_FIXTURE_DIR, `${sid}.grandchild`);
     await until(() => existsSync(grandFile)); const grand = Number(readFileSync(grandFile)); trackedPids.add(grand);
     const old = store.readLiveState(sid);
-    const response = await post(`/api/interrupt?id=${sid}`, {}); assert.equal(response.status, 200);
+    const response = await post(`/api/interrupt?id=${store.getSessionMeta(sid).nativeSessionId}`, {}); assert.equal(response.status, 200);
     assert.equal(store.readLiveState(sid).status, "interrupting");
     const blocked = await runner.startWorkerSession({ sessionId: sid, prompt: "too early" }); assert.equal(blocked.ok, false);
     await until(() => store.readLiveState(sid)?.status === "interrupted" && store.getSessionMeta(sid)?.status === "interrupted");
@@ -163,14 +163,14 @@ try {
   store.writeLiveState("reused-pid", { sessionId: "reused-pid", status: "running", turnId: "reuse", pid: unrelated.pid });
   assert.equal(runner.interruptSession("reused-pid").ok, false); assert(store.isPidAlive(unrelated.pid)); assert.equal(store.readLiveState("reused-pid").status, "running");
   unrelated.kill("SIGTERM");
-  const stuckFile = join(root, "stuck", "worker-exec.mjs"), readyFile = join(root, "stuck-ready");
+  const stuckFile = join(root, "stuck", "worker-exec.mjs"), readyFile = join(root, "agent-bridge-job-fallback-worker-1.json");
   put(stuckFile, 'import { writeFileSync } from "node:fs"; process.on("SIGTERM", () => {}); writeFileSync(process.argv[2], "ready"); setInterval(() => {}, 1000);');
   const stuck = spawn(process.execPath, [stuckFile, readyFile], { detached: true, stdio: "ignore" }); trackedPids.add(stuck.pid);
   await until(() => existsSync(readyFile));
-  json(join(process.env.CLEF_FIXTURE_DIR, `${stuck.pid}.process.json`), { pid: stuck.pid, ppid: process.pid, pgid: stuck.pid, command: `${process.execPath} ${stuckFile}` });
-  store.upsertSessionMeta("fallback-worker", { status: "running", activeTurnId: "fallback-turn", provider: "codex" });
+  json(join(process.env.CLEF_FIXTURE_DIR, `${stuck.pid}.process.json`), { pid: stuck.pid, ppid: process.pid, pgid: stuck.pid, command: `${process.execPath} ${stuckFile} ${readyFile}` });
+  store.upsertSessionMeta("fallback-worker", { status: "running", activeTurnId: "fallback-turn", provider: "codex", nativeSessionId: "native-fallback-worker" });
   store.writeLiveState("fallback-worker", { status: "running", turnId: "fallback-turn", pid: stuck.pid });
-  const interruptedAt = Date.now(); assert(runner.interruptSession("fallback-worker").ok);
+  const interruptedAt = Date.now(); assert(runner.interruptSession("native-fallback-worker").ok);
   assert(Date.now() - interruptedAt < 1000, "runner interruption must return before the fallback timer");
   await until(() => store.readLiveState("fallback-worker")?.status === "interrupted", 9000); await until(() => !store.isPidAlive(stuck.pid));
   assert(JSON.parse(readFileSync(store.eventsPath("fallback-worker"), "utf8").trim()).fallback);

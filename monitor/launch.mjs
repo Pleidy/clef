@@ -48,7 +48,7 @@ while (Date.now() < deadline) {
 }
 logStartupTiming("launch.healthReady", performance.now() - healthStarted, { ok: ready });
 if (!ready) {
-  console.error(`Clef 监听服务未在 6 秒内就绪（版本或指纹不匹配）：${MONITOR_URL}`);
+  console.error(`Clef 监听服务未在 6 秒内就绪：${MONITOR_URL}。请检查端口 ${new URL(MONITOR_URL).port} 是否被占用，或服务版本、指纹是否匹配。`);
   process.exit(1);
 }
 
