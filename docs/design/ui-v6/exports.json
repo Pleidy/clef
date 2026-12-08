@@ -1,0 +1,254 @@
+[
+  {
+    "file": "01-cli-table.png",
+    "html": "mockups/01-cli-table.html",
+    "title": "执行端 / 详情常显与紧凑按钮",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 141931
+  },
+  {
+    "file": "01b-cli-table-dark.png",
+    "html": "mockups/01b-cli-table-dark.html",
+    "title": "执行端 / 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 143759
+  },
+  {
+    "file": "02-update-confirm.png",
+    "html": "mockups/02-update-confirm.html",
+    "title": "Homebrew 更新确认",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 162578
+  },
+  {
+    "file": "02b-install-confirm.png",
+    "html": "mockups/02b-install-confirm.html",
+    "title": "官方脚本安装确认与方式选择",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 171571
+  },
+  {
+    "file": "02c-install-progress.png",
+    "html": "mockups/02c-install-progress.html",
+    "title": "自动安装 / 实时日志",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 157584
+  },
+  {
+    "file": "02d-install-result.png",
+    "html": "mockups/02d-install-result.html",
+    "title": "安装成功并重新检测",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 153411
+  },
+  {
+    "file": "02e-install-failed.png",
+    "html": "mockups/02e-install-failed.html",
+    "title": "安装失败与手动命令",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 160632
+  },
+  {
+    "file": "03a-hub-A-running.png",
+    "html": "mockups/03a-hub-A-running.html",
+    "title": "A · 主干流转 / 执行中",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 311514
+  },
+  {
+    "file": "03a-hub-A-running-dark.png",
+    "html": "mockups/03a-hub-A-running-dark.html",
+    "title": "A · 主干流转 / 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 315137
+  },
+  {
+    "file": "03a-hub-A-long.png",
+    "html": "mockups/03a-hub-A-long.html",
+    "title": "A · 主干流转 / 14 步完结",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 276553
+  },
+  {
+    "file": "03a-hub-A-short.png",
+    "html": "mockups/03a-hub-A-short.html",
+    "title": "A · 主干流转 / 2 步",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 193809
+  },
+  {
+    "file": "03e-hub-history-picker.png",
+    "html": "mockups/03e-hub-history-picker.html",
+    "title": "A · 历史轮次选择器",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 297531
+  }
+]

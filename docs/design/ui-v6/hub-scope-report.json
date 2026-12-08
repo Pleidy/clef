@@ -1,0 +1,685 @@
+{
+  "unchangedBefore": {
+    "docs/design/ui-v6/01-cli-table.png": "4d41c862abb6b8e40437ea64147b65430fe1b8a7208374d2f9e77336f9af7d32",
+    "docs/design/ui-v6/01b-cli-table-dark.png": "ba18294190ab0556309438ff4abec75c63439af12bee6572f49677ed153f573d",
+    "docs/design/ui-v6/02-update-confirm.png": "b504f3a5079e7df5564443ebfa6cdcfeb090e60a3d7f63932c06fa4d12428ce0",
+    "docs/design/ui-v6/02b-install-confirm.png": "11b39c752a19011e9ac0072ddc425147ebc8c45181503b5d5aa8625a2e62ec61",
+    "docs/design/ui-v6/02c-install-progress.png": "8606161692022bda94d21f82135d75ab47b40680e99c75c7355d84d616b1104f",
+    "docs/design/ui-v6/02d-install-result.png": "c1c40547038fb66eeae556bf4d439be44b1ebed29e432f0ee3e6eb6257fa4ce4",
+    "docs/design/ui-v6/02e-install-failed.png": "e088166a171d174db34567cd8bc17a53fd9e9c661e40b71277600bc9de7b3634",
+    "docs/design/ui-v6/mockups/01-cli-table.html": "16235fb5f1abee94d5391f58e9a78c196b8147b43efb1d7b450017ef27a72403",
+    "docs/design/ui-v6/mockups/01b-cli-table-dark.html": "9caaf9857a6ec09472cafb1499e258d404e74fd0e4f8bae34851dde06e5de110",
+    "docs/design/ui-v6/mockups/02-update-confirm.html": "a858b9efdd1c7150a4b1952ab0b2bb7395be3021f7a5bb3d3499c890c88172c5",
+    "docs/design/ui-v6/mockups/02b-install-confirm.html": "edf9e5950ebf01eeae796b581a5c1a9cd8d60bced0ba9b6dc2a99220d03ca760",
+    "docs/design/ui-v6/mockups/02c-install-progress.html": "a7365952c14cf2afeb0e276200b94ffdc05dacd84f4eff0a76557dadb2c1841e",
+    "docs/design/ui-v6/mockups/02d-install-result.html": "06d5569a09f136cdec0f266107f603c06e1a37746a5c80a43fd09955b6df4152",
+    "docs/design/ui-v6/mockups/02e-install-failed.html": "0f6769433683ffb858656d43881a28ad2f33e38b9aa037f725ab5b9a90a924ee",
+    "docs/design/ui-v6/mockups/audit.js": "27f2e28b2aa45e1ce447c72122445ef57a87df044db40de03d2b2b40e83a1de9",
+    "docs/design/ui-v6/mockups/build.mjs": "425ff961799eccbc1dbf907ae45bc5ea7563b76249ea828a652ade90c55d2fb9",
+    "docs/design/ui-v6/mockups/design.css": "2e3b46a04c67a03fa8a5d63a196936182a53d9af3a50a215349a2b536f45041c",
+    "docs/design/ui-v6/mockups/prototype.js": "04329e870bb9cf778dd2552638a9bc166346306ff35b0f3a990f5f02d2063992"
+  },
+  "unchangedAfter": {
+    "docs/design/ui-v6/01-cli-table.png": "4d41c862abb6b8e40437ea64147b65430fe1b8a7208374d2f9e77336f9af7d32",
+    "docs/design/ui-v6/01b-cli-table-dark.png": "ba18294190ab0556309438ff4abec75c63439af12bee6572f49677ed153f573d",
+    "docs/design/ui-v6/02-update-confirm.png": "b504f3a5079e7df5564443ebfa6cdcfeb090e60a3d7f63932c06fa4d12428ce0",
+    "docs/design/ui-v6/02b-install-confirm.png": "11b39c752a19011e9ac0072ddc425147ebc8c45181503b5d5aa8625a2e62ec61",
+    "docs/design/ui-v6/02c-install-progress.png": "8606161692022bda94d21f82135d75ab47b40680e99c75c7355d84d616b1104f",
+    "docs/design/ui-v6/02d-install-result.png": "c1c40547038fb66eeae556bf4d439be44b1ebed29e432f0ee3e6eb6257fa4ce4",
+    "docs/design/ui-v6/02e-install-failed.png": "e088166a171d174db34567cd8bc17a53fd9e9c661e40b71277600bc9de7b3634",
+    "docs/design/ui-v6/mockups/01-cli-table.html": "16235fb5f1abee94d5391f58e9a78c196b8147b43efb1d7b450017ef27a72403",
+    "docs/design/ui-v6/mockups/01b-cli-table-dark.html": "9caaf9857a6ec09472cafb1499e258d404e74fd0e4f8bae34851dde06e5de110",
+    "docs/design/ui-v6/mockups/02-update-confirm.html": "a858b9efdd1c7150a4b1952ab0b2bb7395be3021f7a5bb3d3499c890c88172c5",
+    "docs/design/ui-v6/mockups/02b-install-confirm.html": "edf9e5950ebf01eeae796b581a5c1a9cd8d60bced0ba9b6dc2a99220d03ca760",
+    "docs/design/ui-v6/mockups/02c-install-progress.html": "a7365952c14cf2afeb0e276200b94ffdc05dacd84f4eff0a76557dadb2c1841e",
+    "docs/design/ui-v6/mockups/02d-install-result.html": "06d5569a09f136cdec0f266107f603c06e1a37746a5c80a43fd09955b6df4152",
+    "docs/design/ui-v6/mockups/02e-install-failed.html": "0f6769433683ffb858656d43881a28ad2f33e38b9aa037f725ab5b9a90a924ee",
+    "docs/design/ui-v6/mockups/audit.js": "27f2e28b2aa45e1ce447c72122445ef57a87df044db40de03d2b2b40e83a1de9",
+    "docs/design/ui-v6/mockups/build.mjs": "425ff961799eccbc1dbf907ae45bc5ea7563b76249ea828a652ade90c55d2fb9",
+    "docs/design/ui-v6/mockups/design.css": "2e3b46a04c67a03fa8a5d63a196936182a53d9af3a50a215349a2b536f45041c",
+    "docs/design/ui-v6/mockups/prototype.js": "04329e870bb9cf778dd2552638a9bc166346306ff35b0f3a990f5f02d2063992"
+  },
+  "unchangedFilesPassed": true,
+  "unchangedFilesCount": 18,
+  "productFilesExpected": {
+    "monitor/app.js": "08ffdf67f38267fa1bab68ed594e99f14ef0c8f5f3ca4774feca2588dc67207e",
+    "monitor/styles.css": "52c4d52d8ff4d5450c7e87f259d7f98cb47fa5f71f85d9a51678eb5b0a592573",
+    "monitor/index.html": "08a7cbcb7ef083c8cdccf58189cdf96493588bdbfd04a31d6360f3ffbfbd73e0",
+    "core/cli-install.mjs": "a410531c485e46f5ea989acc0f4088f44967b036ba943dae2708036c276e192e",
+    "core/provider-install.mjs": "cb8e4bf44662c4436e8a6733e61940b51d1e708d76dadec4142df331a3d4c84e",
+    "monitor/server.mjs": "c6f216ecc12681cbd5a82fd834f74efbc880190f3da2a980add137f18cf4c502"
+  },
+  "productFilesAfter": {
+    "monitor/app.js": "08ffdf67f38267fa1bab68ed594e99f14ef0c8f5f3ca4774feca2588dc67207e",
+    "monitor/styles.css": "52c4d52d8ff4d5450c7e87f259d7f98cb47fa5f71f85d9a51678eb5b0a592573",
+    "monitor/index.html": "08a7cbcb7ef083c8cdccf58189cdf96493588bdbfd04a31d6360f3ffbfbd73e0",
+    "core/cli-install.mjs": "a410531c485e46f5ea989acc0f4088f44967b036ba943dae2708036c276e192e",
+    "core/provider-install.mjs": "cb8e4bf44662c4436e8a6733e61940b51d1e708d76dadec4142df331a3d4c84e",
+    "monitor/server.mjs": "c6f216ecc12681cbd5a82fd834f74efbc880190f3da2a980add137f18cf4c502"
+  },
+  "productFilesPassed": true,
+  "readmeMissingLinks": [],
+  "activePages": 12,
+  "newHubPages": 5,
+  "renderStatus": "passed",
+  "pngPixels": {
+    "01-cli-table.png": [
+      1440,
+      1000
+    ],
+    "01b-cli-table-dark.png": [
+      1440,
+      1000
+    ],
+    "02-update-confirm.png": [
+      1440,
+      1000
+    ],
+    "02b-install-confirm.png": [
+      1440,
+      1000
+    ],
+    "02c-install-progress.png": [
+      1440,
+      1000
+    ],
+    "02d-install-result.png": [
+      1440,
+      1000
+    ],
+    "02e-install-failed.png": [
+      1440,
+      1000
+    ],
+    "03a-hub-A-running.png": [
+      1440,
+      1000
+    ],
+    "03a-hub-A-running-dark.png": [
+      1440,
+      1000
+    ],
+    "03a-hub-A-long.png": [
+      1440,
+      1000
+    ],
+    "03a-hub-A-short.png": [
+      1440,
+      1000
+    ],
+    "03e-hub-history-picker.png": [
+      1440,
+      1000
+    ]
+  },
+  "passed": true,
+  "phase": "Selected A: master-provider trunk and start emphasis; child-provider branches; orange / blue / green examples",
+  "activeHtmlMissingLinks": [],
+  "archivedDirectories": [
+    "archive/direction-b",
+    "archive/legacy-03"
+  ],
+  "legacyEntry": "mockups/03-hub-flow-running.html -> 03a-hub-A-running.html",
+  "visualProgressChecks": {
+    "03a-hub-A-running.png": {
+      "current": "进行到 07 / 08",
+      "masterCard": [
+        194,
+        138
+      ],
+      "terminal": [
+        118,
+        88
+      ],
+      "progressStableOnInspect": true,
+      "crossStepArcIntersections": 0
+    },
+    "03a-hub-A-running-dark.png": {
+      "current": "进行到 07 / 08",
+      "masterCard": [
+        194,
+        138
+      ],
+      "terminal": [
+        118,
+        88
+      ],
+      "progressStableOnInspect": true,
+      "crossStepArcIntersections": 0
+    },
+    "03a-hub-A-long.png": {
+      "current": "14 / 14 · 全程完成",
+      "masterCard": [
+        194,
+        138
+      ],
+      "terminal": [
+        204,
+        48
+      ],
+      "progressStableOnInspect": true,
+      "crossStepArcIntersections": 0
+    },
+    "03a-hub-A-short.png": {
+      "current": "2 / 2 · 全程完成",
+      "masterCard": [
+        194,
+        138
+      ],
+      "terminal": [
+        204,
+        84
+      ],
+      "progressStableOnInspect": true,
+      "crossStepArcIntersections": 0
+    },
+    "03e-hub-history-picker.png": {
+      "current": "14 / 14 · 全程完成",
+      "masterCard": [
+        194,
+        138
+      ],
+      "terminal": [
+        204,
+        48
+      ],
+      "progressStableOnInspect": true,
+      "crossStepArcIntersections": 0
+    }
+  },
+  "serpentineChecks": {
+    "03a-hub-A-running.png": {
+      "rows": [
+        {
+          "row": 0,
+          "direction": "right",
+          "steps": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "visualOrder": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 1,
+          "direction": "left",
+          "steps": [
+            5,
+            6,
+            7,
+            8
+          ],
+          "visualOrder": [
+            8,
+            7,
+            6,
+            5
+          ],
+          "ordered": true,
+          "singleBand": true
+        }
+      ],
+      "uTurns": [
+        {
+          "row": 0,
+          "side": "right",
+          "width": 44,
+          "x": 770,
+          "sameEdge": true,
+          "down": true
+        }
+      ],
+      "trunkWidths": [
+        4.5
+      ],
+      "trunkColor": "rgb(191, 116, 76)",
+      "branchWidths": [
+        1.1,
+        1.7
+      ],
+      "endAtFinalSide": true
+    },
+    "03a-hub-A-running-dark.png": {
+      "rows": [
+        {
+          "row": 0,
+          "direction": "right",
+          "steps": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "visualOrder": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 1,
+          "direction": "left",
+          "steps": [
+            5,
+            6,
+            7,
+            8
+          ],
+          "visualOrder": [
+            8,
+            7,
+            6,
+            5
+          ],
+          "ordered": true,
+          "singleBand": true
+        }
+      ],
+      "uTurns": [
+        {
+          "row": 0,
+          "side": "right",
+          "width": 44,
+          "x": 770,
+          "sameEdge": true,
+          "down": true
+        }
+      ],
+      "trunkWidths": [
+        4.5
+      ],
+      "trunkColor": "rgb(220, 161, 131)",
+      "branchWidths": [
+        1.1,
+        1.7
+      ],
+      "endAtFinalSide": true
+    },
+    "03a-hub-A-long.png": {
+      "rows": [
+        {
+          "row": 0,
+          "direction": "right",
+          "steps": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "visualOrder": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 1,
+          "direction": "left",
+          "steps": [
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "visualOrder": [
+            9,
+            8,
+            7,
+            6,
+            5
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 2,
+          "direction": "right",
+          "steps": [
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "visualOrder": [
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "ordered": true,
+          "singleBand": true
+        }
+      ],
+      "uTurns": [
+        {
+          "row": 0,
+          "side": "right",
+          "width": 14,
+          "x": 1080,
+          "sameEdge": true,
+          "down": true
+        },
+        {
+          "row": 1,
+          "side": "left",
+          "width": 24,
+          "x": 12,
+          "sameEdge": true,
+          "down": true
+        }
+      ],
+      "trunkWidths": [
+        4.5
+      ],
+      "trunkColor": "rgb(37, 99, 235)",
+      "branchWidths": [
+        1.1
+      ],
+      "endAtFinalSide": true
+    },
+    "03a-hub-A-short.png": {
+      "rows": [
+        {
+          "row": 0,
+          "direction": "right",
+          "steps": [
+            1,
+            2
+          ],
+          "visualOrder": [
+            1,
+            2
+          ],
+          "ordered": true,
+          "singleBand": true
+        }
+      ],
+      "uTurns": [],
+      "trunkWidths": [
+        4.5
+      ],
+      "trunkColor": "rgb(22, 134, 79)",
+      "branchWidths": [
+        1.1
+      ],
+      "endAtFinalSide": true
+    },
+    "03e-hub-history-picker.png": {
+      "rows": [
+        {
+          "row": 0,
+          "direction": "right",
+          "steps": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "visualOrder": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 1,
+          "direction": "left",
+          "steps": [
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "visualOrder": [
+            9,
+            8,
+            7,
+            6,
+            5
+          ],
+          "ordered": true,
+          "singleBand": true
+        },
+        {
+          "row": 2,
+          "direction": "right",
+          "steps": [
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "visualOrder": [
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "ordered": true,
+          "singleBand": true
+        }
+      ],
+      "uTurns": [
+        {
+          "row": 0,
+          "side": "right",
+          "width": 14,
+          "x": 1080,
+          "sameEdge": true,
+          "down": true
+        },
+        {
+          "row": 1,
+          "side": "left",
+          "width": 24,
+          "x": 12,
+          "sameEdge": true,
+          "down": true
+        }
+      ],
+      "trunkWidths": [
+        4.5
+      ],
+      "trunkColor": "rgb(37, 99, 235)",
+      "branchWidths": [
+        1.1
+      ],
+      "endAtFinalSide": true
+    }
+  },
+  "providerPaletteChecks": {
+    "03a-hub-A-running.png": {
+      "masterProvider": "Claude Code",
+      "expectedProvider": "Claude Code",
+      "masterLabel": "Claude Code 主控",
+      "trunkColor": "rgb(191, 116, 76)",
+      "masterLabelColor": "rgb(191, 116, 76)",
+      "startColor": "rgb(191, 116, 76)",
+      "portColor": "rgb(191, 116, 76)",
+      "trunkArrowColor": "rgb(191, 116, 76)",
+      "anchorColors": [
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)",
+        "rgb(191, 116, 76)"
+      ],
+      "nodeBarMatchesBranches": true,
+      "sameCliBranches": 4,
+      "sameCliWidths": [
+        1.1,
+        1.1,
+        1.1,
+        1.1
+      ],
+      "completeGreenAndLabeled": true,
+      "greenMasterEndDistinct": true
+    },
+    "03a-hub-A-running-dark.png": {
+      "masterProvider": "Claude Code",
+      "expectedProvider": "Claude Code",
+      "masterLabel": "Claude Code 主控",
+      "trunkColor": "rgb(220, 161, 131)",
+      "masterLabelColor": "rgb(220, 161, 131)",
+      "startColor": "rgb(220, 161, 131)",
+      "portColor": "rgb(220, 161, 131)",
+      "trunkArrowColor": "rgb(220, 161, 131)",
+      "anchorColors": [
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)",
+        "rgb(220, 161, 131)"
+      ],
+      "nodeBarMatchesBranches": true,
+      "sameCliBranches": 4,
+      "sameCliWidths": [
+        1.1,
+        1.1,
+        1.1,
+        1.1
+      ],
+      "completeGreenAndLabeled": true,
+      "greenMasterEndDistinct": true
+    },
+    "03a-hub-A-long.png": {
+      "masterProvider": "Codex",
+      "expectedProvider": "Codex",
+      "masterLabel": "Codex 主控",
+      "trunkColor": "rgb(37, 99, 235)",
+      "masterLabelColor": "rgb(37, 99, 235)",
+      "startColor": "rgb(37, 99, 235)",
+      "portColor": "rgb(37, 99, 235)",
+      "trunkArrowColor": "rgb(37, 99, 235)",
+      "anchorColors": [
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)"
+      ],
+      "nodeBarMatchesBranches": true,
+      "sameCliBranches": 10,
+      "sameCliWidths": [
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1
+      ],
+      "completeGreenAndLabeled": true,
+      "greenMasterEndDistinct": true
+    },
+    "03a-hub-A-short.png": {
+      "masterProvider": "Antigravity",
+      "expectedProvider": "Antigravity",
+      "masterLabel": "Antigravity 主控",
+      "trunkColor": "rgb(22, 134, 79)",
+      "masterLabelColor": "rgb(22, 134, 79)",
+      "startColor": "rgb(22, 134, 79)",
+      "portColor": "rgb(22, 134, 79)",
+      "trunkArrowColor": "rgb(22, 134, 79)",
+      "anchorColors": [
+        "rgb(22, 134, 79)",
+        "rgb(22, 134, 79)"
+      ],
+      "nodeBarMatchesBranches": true,
+      "sameCliBranches": 0,
+      "sameCliWidths": [],
+      "completeGreenAndLabeled": true,
+      "greenMasterEndDistinct": true
+    },
+    "03e-hub-history-picker.png": {
+      "masterProvider": "Codex",
+      "expectedProvider": "Codex",
+      "masterLabel": "Codex 主控",
+      "trunkColor": "rgb(37, 99, 235)",
+      "masterLabelColor": "rgb(37, 99, 235)",
+      "startColor": "rgb(37, 99, 235)",
+      "portColor": "rgb(37, 99, 235)",
+      "trunkArrowColor": "rgb(37, 99, 235)",
+      "anchorColors": [
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)",
+        "rgb(37, 99, 235)"
+      ],
+      "nodeBarMatchesBranches": true,
+      "sameCliBranches": 10,
+      "sameCliWidths": [
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1,
+        1.1
+      ],
+      "completeGreenAndLabeled": true,
+      "greenMasterEndDistinct": true
+    }
+  },
+  "masterProviderExamples": [
+    "Antigravity",
+    "Claude Code",
+    "Codex"
+  ]
+}
