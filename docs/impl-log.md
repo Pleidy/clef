@@ -883,3 +883,32 @@ tests/workspace-selftest.mjs
 - 原始全量报告：`/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-nXLgto/results.json`。修复定向报告：`clef-v4-final-7yY2Ll`（direct-api）、`clef-v4-final-jKTt1z`（browser）、`clef-v4-fixes-upDGxR`（UI）、`clef-v4-fixes-6MflmO`（optimization）、`clef-v4-fixes-8DWeXU`（cli-install）、`clef-v4-fixes-ULFgHU`（worktrees）、`clef-v4-model-pull-mxuM7a`（UI v4）；目录均位于同一临时根下。
 
 主会话宿主验收（2026-12-08）：全量回归 21/23 首轮通过，`cli-install`、`worktrees` 为负载抖动，单独补跑通过；`monitor-startup`、`desktop-ui-smoke` 在宿主通过。实际监听中发现设置页被新加的 `.app:not(.sidebar-collapsed)` 栅格规则挤进 280px 列，已改为同时排除 `.settings-open`，并在 `ui-v4-selftest` 增加断言。
+
+
+## 已确认 UI v5 实施（2026-12-08）
+
+- 按 `docs/design/ui-v5/README.md` 的实施清单及 01–03d PNG 落地侧栏、执行端设置与中控。产品只修改 `monitor/app.js`、`monitor/styles.css`，无需调整 `monitor/index.html`、接口或 `core/`。保留原主题变量与 SVG 执行端图标，没有 npm 依赖、备份文件或新配置项，设计稿未修改。
+- 当前、历史、原生、旧桥和调用链共用 42px 两行结构；标题 13.5px / 600，元信息 10.5px / `--fg-faint`。复制接管命令和删除改为带无障碍标签的图标，放在元信息右段中互斥显示；悬停、键盘聚焦和删除确认都不会覆盖读数或执行端。280px 与 240px 栅格规则都显式排除 `.settings-open`，设置页继续占满工作区。
+- 本机 CLI 与已配置 API 服务商共用五列栅格，表头与全部行对齐。CLI 只有「安装 / 更新到 vX」单一主操作，没有操作时保留空位；检测、详情、文档、依赖处理、授权与安装日志进入原生 `details` 菜单。API 配置入口按本轮要求进入 ⋯，主操作和启用列留空，不新增 API 启用逻辑。菜单支持键盘打开、Escape 关闭并返回焦点、点击外部关闭，并在异步检测/版本刷新重绘时保留菜单与焦点。CLI 启用列只保留带 `aria-label`、`aria-checked` 的开关，原安装/更新/检测/授权/启用接口与行内面板继续复用。
+- 中控项目标题收为 17px，累计用量、缓存、累计耗时、master id、队列放在副行；当前轮标题升为 25px，状态、耗时、用量使用一行摘要。任务卡 88px、运行节点 99px，展示真实实时步骤与每秒更新的耗时；等待、完成与排队节点降级。保留查看、分屏、diff、工作区更多、依赖、排队、worktree、终止/删除与嵌套记录入口。
+- 删除独立四阶段步骤条与图下验收横栏。主会话中的设计/审核轻节点、分发、真实执行任务、汇聚和验收节点组成一张连续图；SVG 连线依照实际节点尺寸，在渲染、窗口尺寸变化与历史展开后更新。真实设计/审核/验收子会话保留各自记录与操作；没有子会话时显示主会话阶段状态，不伪造任务。独立执行会话仍展示真实任务卡，不因承担工作区起点而被隐藏。
+- 只在存在待确认问题时渲染右侧问题区，沿用 v4 选项与「其它」输入；已解决回执只保留在对应子会话。无待确认问题时图占满宽度；验收在图末显示完成/进行中/未开始，失败或仍有嵌套执行时不标成已验收。单任务流程为 306px 横向紧凑布局，最多五个执行任务直接展示，其余折叠；历史轮次保持低对比、默认收起。
+- 更新受影响的 `tests/desktop-ui-selftest.mjs`、`tests/ui-v3-selftest.mjs`、`tests/ui-v4-selftest.mjs`、`tests/desktop-ui-smoke.mjs`，新增 `tests/ui-v5-selftest.mjs`。专项覆盖全部会话行结构与字号、悬停替换、设置五列与单一主操作、菜单/开关语义及既有检测接口、1 完成 / 2 运行 / 1 待确认 / 1 排队、无问题满宽、图内验收、单任务、真实阶段记录与五个以上任务折叠。
+
+验证：
+
+- **完整 `node tests/run-regressions.mjs all` 只运行一次**，首轮 17/24 通过，报告 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-2U4Ddd/results.json`。之后仅定向补跑失败项；浏览器另补实已配置 API 服务商表的列对齐与完成态截图，不重复全量回归。
+- 最终累计 **23/24 个脚本通过，130 组 PASS**。UI 旧交互 21 组、v5 专项 5 组、真实浏览器冒烟均通过；安装探测、进程优化和 worktree 首轮受并发负载影响，独立补跑全部通过，无需修改核心逻辑。
+- 真实浏览器使用指定 headless shell 与 `--single-process --in-process-gpu`，测试监听为随机临时端口。已检查浅/深色主题、280/240px 侧栏实测 42px 与 13.5/10.5px 字号、聚焦后读数替换且无重叠、六行 CLI 及已配置 API 表的五列实测对齐、无重复启用文字、菜单键盘开关与外部点击关闭、无问题满宽、验收末节点、306px 单任务、历史折叠、零 JS 异常。多任务完成与单任务完成另以 1440×1000 导出深浅截图，并逐张目视检查；主题截图等待既有颜色过渡完成。
+- 最终浏览器报告：`clef-ui-v5-browser-4BVoiV/results.json`；截图目录：`clef-ui-smoke-data-NgPqy5/screenshots/`，均在上述系统临时目录根下。包括 `ui-settings-light.png`、`ui-settings-dark.png`、`ui-hub-smoke.png`、`ui-v5-complete-{light,dark}.png`、`ui-v5-single-{light,dark}.png`。
+- 其余定向通过报告：`clef-ui-v5-fix-qefA2k`（desktop-ui）、`clef-ui-v5-fix-gWMnkS`（UI v5）、`clef-ui-v5-fix-Z3dI1w`（cli-install）、`clef-ui-v5-fix-bYQAQV`（optimization）、`clef-ui-v5-fix-zxfDTt`（worktrees），均在同一临时根下。
+- **仍需主会话宿主补跑 `monitor-startup-selftest.mjs`**：首轮报随机监听未在 6 秒内就绪；沙箱实测 `/bin/ps -p $$ -o comm=` 返回 `Operation not permitted`，无法完成监听 PID 验证与指纹变化后的启动验收。未放宽进程校验、绕过沙箱或重启生产 43917。
+- 修改的脚本语法检查与 `git diff --check` 通过。测试均使用隔离状态、本地样例和 fake CLI，未执行真实安装或连接模型服务；无 commit/push。
+
+本轮改动文件：
+
+- 产品：`monitor/app.js`、`monitor/styles.css`。
+- 测试：`tests/desktop-ui-selftest.mjs`、`tests/desktop-ui-smoke.mjs`、`tests/ui-v3-selftest.mjs`、`tests/ui-v4-selftest.mjs`、新增 `tests/ui-v5-selftest.mjs`。
+- 文档：`docs/impl-log.md`。
+
+主会话宿主验收（UI v5，2026-12-08）：全量回归 21/24 首轮通过，`cli-install`、`providers`、`provider-equivalence` 为负载下的 CLI 版本探测抖动（与本轮改动文件无关），单独补跑通过；`monitor-startup` 与 `desktop-ui-smoke` 在宿主通过。实际监听中核对：侧栏行 42px、标题 13.5px / 元信息 10.5px；中控无阶段条、无独立验收横栏、无已结案卡，单任务横向紧凑；执行端表格五列对齐、单一主操作、⋯ 菜单与纯开关。

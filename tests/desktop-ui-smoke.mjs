@@ -14,6 +14,7 @@ os.homedir = () => fixtureRoot; syncBuiltinESMExports();
 Object.assign(process.env, { CLEF_HOME: join(fixtureRoot, ".clef"), CLEF_CODEX_HOME: join(fixtureRoot, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureRoot, "codex-home"), CODEX_HOME: join(fixtureRoot, ".codex"), CLEF_UPDATER_DISABLED: "1" });
 installFakeClis(fixtureRoot);
 const store = await import("../core/store.mjs");
+store.writeSettings({ customProviders: [{ id: "v5-browser-api", name: "V5 连接样例", protocol: "openai-responses", defaultDriver: "codex", runMode: "cli", baseUrl: "https://fixture.invalid/v1", apiKey: "fixture-only-key", standard: { model: "fixture-model", effort: "" }, models: ["fixture-model"] }] });
 const masterId = "aaaaaaaa-1111-4111-8111-111111111111";
 const secondMasterId = "dddddddd-1111-4111-8111-111111111111";
 const createdAtMs = Date.now() - 60_000;
@@ -26,6 +27,7 @@ const seeds = [
   { sessionId: "normal-question", runId: "old-round", provider: "claude", workflowStage: "execute", title: "待主会话确认", status: "waiting_input", questionInfo: { riskLevel: "normal", question: "普通问题由主会话处理？" } },
   { sessionId: secondMasterId, masterSessionId: secondMasterId, masterTitle: "双窗协作", provider: "codex", sessionRole: "master", workflowStage: "design", title: "双窗协作", status: "completed", taskIntent: "analysis" },
   ...[1, 2].map((n) => ({ sessionId: `dddddddd-0000-4000-8000-${String(n).padStart(12, "0")}`, masterSessionId: secondMasterId, masterTitle: "双窗协作", provider: "codex", workflowStage: "execute", title: `双窗任务 ${n}`, status: "completed", taskIntent: "analysis" })),
+  { sessionId: "v5-sidebar-row", masterSessionId: null, masterTitle: null, provider: "codex", workflowStage: "execute", title: "侧栏悬停布局检查", status: "completed" },
 ];
 for (const [index, seed] of seeds.entries()) {
   const session = { ...seed, cwd: fixtureRoot, masterSessionId: masterId, masterTitle: "Clef 架构升级与并发治理", masterCaller: "antigravity", nativeSessionId: `fixture-${index}`, permissionMode: "auto", modelTier: "standard", ...seed,
@@ -95,7 +97,7 @@ try {
   await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-current-run .hub-flow-tasks .hub-task-card').length===4");
   assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
   assert(await evaluate("document.querySelector('#provider-filters [data-provider=antigravity]').textContent==='Antigravity' && document.querySelector('#provider-filters [data-provider=antigravity]').title==='Antigravity'"));
-  assert(await evaluate("[...document.querySelectorAll('#list-items > .list-section-head')].length===2 && [...document.querySelectorAll('#list-items > .list-section-head')].every(n=>n.textContent.includes('· 1'))"));
+  assert(await evaluate("(() => {const heads=[...document.querySelectorAll('#list-items > .list-section-head')];return heads.length===2 && heads[0].textContent.includes('· 1') && heads[1].textContent.includes('· 2');})()"));
   // The three-group popup preserves full provider names and fits the sidebar.
   await evaluate("document.getElementById('btn-sidebar-filters').click();window.__filterButtons=[...document.getElementById('provider-filters').children]");
   for (const count of [1, 7, 16, 32]) {
@@ -119,6 +121,12 @@ try {
   await evaluate("document.getElementById('provider-filters').replaceChildren(...window.__filterButtons);delete window.__filterButtons;document.querySelector('.pane-list').style.width=''");
   await evaluate("document.getElementById('btn-sidebar-filters').click()");
   assert(await evaluate("document.getElementById('sidebar-filter-menu').classList.contains('hidden')"));
+  for (const width of [280, 240]) {
+    await evaluate(`document.getElementById('app').style.gridTemplateColumns='${width}px minmax(0,1fr)';document.querySelector('.session-row[data-id="v5-sidebar-row"]').focus()`);
+    const row = await evaluate(`(() => {const row=document.querySelector('.session-row[data-id="v5-sidebar-row"]'), provider=row.querySelector('.row-provider'), actions=row.querySelector('.row-hover-actions'), meta=row.querySelector('.row-meta-text');return {height:row.getBoundingClientRect().height,title:getComputedStyle(row.querySelector('.row-title')).fontSize,meta:getComputedStyle(meta).fontSize,replaced:getComputedStyle(meta).display==='none',staticActions:getComputedStyle(actions).position==='static',overlap:provider.getBoundingClientRect().right>actions.getBoundingClientRect().left+.5,inside:actions.getBoundingClientRect().right<=row.getBoundingClientRect().right};})()`);
+    assert.deepEqual(row, { height: 42, title: "13.5px", meta: "10.5px", replaced: true, staticActions: true, overlap: false, inside: true }, `v5 sidebar at ${width}px`);
+  }
+  await evaluate("document.activeElement.blur();document.getElementById('app').style.gridTemplateColumns=''");
   assert(await evaluate("document.getElementById('hub-board').textContent.includes('切 worktree 并行')"));
   assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 4);
   assert(await evaluate("document.getElementById('hub-attention-normal-question').textContent.includes('待主会话确认') && document.getElementById('hub-attention-history-question').textContent.includes('待用户确认')"));
@@ -127,7 +135,7 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') `));
   assert(await evaluate("document.querySelector('.hub-history').querySelectorAll('[data-hub-action=auto-split]').length===0 && document.getElementById('hub-board').textContent.includes('待主会话确认')"));
-  assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===36 && n.children.length===2)"));
+  assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===42 && n.children.length===2)"));
   assert(await evaluate("[...document.querySelectorAll('.hub-flow-tasks .hub-card-foot')].every(node=>node.scrollWidth<=node.clientWidth+1)"), "compact task actions must fit their node, including queued worktree actions");
   assert.equal(await evaluate("document.getElementById('split-view-label').textContent"), "分屏");
   await evaluate("document.querySelector('[data-workspace-view=split]').click()");
@@ -173,7 +181,7 @@ try {
   assert(await evaluate(`!document.getElementById('detail-stream').textContent.includes('agent_bridge_question') && !document.getElementById('detail-stream').textContent.includes('"waitingInput"')`));
   await evaluate("document.getElementById('btn-bridge-info').click()");
   await waitFor("document.querySelectorAll('.integration-row').length===3");
-  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('[data-guardrails-text]').length===6"));
+  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('#settings-providers-body [data-guardrails-text]').length===6"));
   assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker')"));
   await evaluate("document.getElementById('btn-add-custom-provider').click()");
   assert(await evaluate("!document.getElementById('custom-provider-picker') && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=name]').value==='' && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=runMode]').value==='cli'"));
@@ -212,13 +220,49 @@ try {
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await evaluate("document.querySelector('[data-settings-tab=providers]').click()");
     assert(await evaluate("[...document.querySelectorAll('#settings-cli-table .cli-identity')].every(n=>{const icon=n.children[0].getBoundingClientRect(),text=n.children[1].getBoundingClientRect();return icon.width===36 && icon.right+11<=text.left && getComputedStyle(n).gridTemplateColumns.split(' ').length===2;})"));
+    assert(await evaluate(`(() => {const app=document.getElementById('app'), header=document.querySelector('#settings-cli-table .cli-columns'), columns=[...header.children].map(n=>n.getBoundingClientRect().left), rows=[...document.querySelectorAll('#settings-cli-table .cli-row,#settings-custom-list .cli-custom-card')];return document.querySelectorAll('#settings-custom-list .cli-custom-card').length===1 && getComputedStyle(app).gridTemplateColumns.split(' ').length===1 && rows.every(row=>row.children.length===5 && [...row.children].every((n,i)=>Math.abs(n.getBoundingClientRect().left-columns[i])<1) && row.querySelector('.cli-actions').querySelectorAll('button').length<=1) && [...document.querySelectorAll('.cli-enable')].every(n=>n.children.length===1 && !n.textContent.trim()) && header.getBoundingClientRect().right<=innerWidth;})()`), 'v5 aligned five-column CLI and populated API tables, switch-only enable and full-width settings shell');
+    await evaluate("document.querySelector('.cli-more summary').focus()");
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    assert(await evaluate("document.querySelector('.cli-more').open && document.querySelector('.cli-more [data-cli-action=detect]').getBoundingClientRect().height>0"));
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    assert(await evaluate("!document.querySelector('.cli-more').open && document.activeElement===document.querySelector('.cli-more summary') && document.getElementById('app').classList.contains('settings-open')"));
+    await evaluate("document.querySelector('.cli-more summary').click();document.querySelector('.cli-heading').click()");
+    assert(await evaluate("!document.querySelector('.cli-more').open"));
     const capture = await cdp("Page.captureScreenshot", { format: "png" });
     writeFileSync(join(fixtureRoot, `screenshots/ui-settings-${scheme}.png`), Buffer.from(capture.data, "base64"));
+  }
+  // Finish only the local fixture sessions; production port 43917 is never used.
+  for (const seed of seeds.filter(item => item.masterSessionId !== secondMasterId && item.sessionId !== secondMasterId && item.sessionId !== 'v5-sidebar-row')) {
+    store.writeLiveState(seed.sessionId, { ...store.readLiveState(seed.sessionId), status: "completed", questionInfo: null, pid: null, completedAtMs: Date.now(), updatedAtMs: Date.now(), currentStep: { kind: "done", label: "已完成" } });
+    store.appendEvent(seed.sessionId, { type: "turn_complete", turnId: "turn", status: "completed", durationMs: 1000, finalMessage: "本轮已完成", questionInfo: null });
+  }
+  await evaluate(`document.getElementById('btn-close-settings').click();window.__agentBridgeSelect('${masterId}');document.querySelector('[data-workspace-view=hub]').click()`);
+  await waitFor("!document.querySelector('.hub-attention') && document.querySelector('.hub-current-run .hub-command-grid.full-width .hub-acceptance-node.done')");
+  assert(await evaluate("!document.querySelector('.hub-global-stats,.hub-stage-progress,.hub-result-summary,#hub-board .question-decision-receipt') && getComputedStyle(document.querySelector('.hub-run-heading h2')).fontSize==='25px' && Math.abs(document.querySelector('.hub-current-run .hub-command-grid').getBoundingClientRect().width-document.querySelector('.hub-current-run .hub-dispatch-map').getBoundingClientRect().width)<1 && Boolean(document.querySelector('.hub-current-run .hub-acceptance-route').getAttribute('d'))"));
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  for (const scheme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    await sleep(150); // Let existing theme transitions settle before visual capture.
+    const capture = await cdp("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(fixtureRoot, `screenshots/ui-v5-complete-${scheme}.png`), Buffer.from(capture.data, "base64"));
+  }
+  const previousTask = 'dddddddd-0000-4000-8000-000000000002';
+  store.upsertSessionMeta(previousTask, { runId: "single-previous", createdAtMs: createdAtMs - 20000 });
+  store.writeLiveState(previousTask, { ...store.readLiveState(previousTask), runId: "single-previous", createdAtMs: createdAtMs - 20000 });
+  await evaluate(`window.__agentBridgeSelect('${secondMasterId}');document.querySelector('[data-workspace-view=hub]').click()`);
+  await waitFor("Boolean(document.querySelector('.hub-current-run .hub-dispatch-map.is-single-task.is-complete'))");
+  assert(await evaluate("document.querySelector('.hub-current-run .hub-flow-tasks').children.length===1 && document.querySelector('.hub-current-run .hub-dispatch-map').getBoundingClientRect().height===306 && !document.querySelector('.hub-attention') && [...document.querySelectorAll('.hub-history-run')].every(n=>!n.open)"));
+  for (const scheme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    await sleep(150);
+    const capture = await cdp("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(fixtureRoot, `screenshots/ui-v5-single-${scheme}.png`), Buffer.from(capture.data, "base64"));
   }
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
   mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
   writeFileSync(join(fixtureRoot, "screenshots/ui-smoke.png"), Buffer.from(screenshot.data, "base64"));
-  console.log("PASS browser and desktop-mock UI: UI v3 stage progress and flat cards; 1/7/16/32 wrapped filters at 312/260/200px without clipping/full titles, 36px shared rows, filter popup, readable detail/pane questions, direct blank provider form; general tab, empty/explicit split; dynamic 2/4 panes; horizontal/grid/single preserve DOM/scroll; compact 40px toolbar/32px pane heads; cross-master zero orphans; maximize, tiers/guardrails, settings, directory picker, sessionId-only terminal, start whitelist; 0 JS exceptions");
+  console.log("PASS browser and desktop-mock UI: UI v5 continuous flow and task hierarchy; 1/7/16/32 wrapped filters at 312/260/200px without clipping/full titles, 42px shared rows, filter popup, readable detail/pane questions, direct blank provider form; general tab, empty/explicit split; dynamic 2/4 panes; horizontal/grid/single preserve DOM/scroll; compact 40px toolbar/32px pane heads; cross-master zero orphans; maximize, tiers/guardrails, settings, directory picker, sessionId-only terminal, start whitelist; 0 JS exceptions");
   console.log(`Screenshot: ${join(fixtureRoot, "screenshots/ui-smoke.png")}`);
 } finally {
   socket?.close();

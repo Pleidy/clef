@@ -9,7 +9,7 @@ const { monitorUiFixture } = await import("./desktop-ui-selftest.mjs");
 const fixture = monitorUiFixture(), { $, boot, settle, Element, requests, storage } = fixture;
 boot(); await settle(); let ui = fixture.ui;
 const css = readFileSync(new URL("../monitor/styles.css", import.meta.url), "utf8");
-assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 36px;[^}]*min-height: 36px;/.test(css));
+assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 42px;[^}]*min-height: 42px;/.test(css));
 assert(/\.list-section-head, \.list-section-head:first-child\s*\{[^}]*height: 22px;/.test(css));
 assert(css.includes("top: 5px; bottom: 5px; width: 2px;"));
 assert(!/\.app:not\(\.sidebar-collapsed\)\s*\{/.test(css) && css.includes(".app:not(.sidebar-collapsed):not(.settings-open)"), "settings page must keep its full-width grid when the sidebar grid rule applies");
@@ -18,33 +18,34 @@ for (const extra of [{}, { legacy: true }, { readonlyNative: true }, { sessionRo
   const markup = ui.renderSessionRow({ ...row, ...extra });
   assert(markup.includes('class="row-top"') && markup.includes('class="row-bottom"')); assert(markup.includes("123"));
 }
-console.log("PASS UI v4 sidebar: 36px shared rows, 22px headings, 2px selection and retained status/provider/time/usage for every session type");
+console.log("PASS UI v4 sidebar: 42px shared rows, 22px headings, 2px selection and retained status/provider/time/usage for every session type");
 
 const now = Date.now(), master = { ...row, sessionId: "v4-master", masterSessionId: "v4-master", sessionRole: "master", title: "Command desk", status: "running", turnStartedAtMs: now - 5000 };
-const workers = Array.from({ length: 5 }, (_, i) => ({ ...row, sessionId: `v4-task-${i}`, parentSessionId: master.sessionId, masterSessionId: master.sessionId,
+const workers = Array.from({ length: 6 }, (_, i) => ({ ...row, sessionId: `v4-task-${i}`, parentSessionId: master.sessionId, masterSessionId: master.sessionId,
   rootSessionId: `v4-task-${i}`, depth: 1, runId: "v4-round", runTitle: "Current", workflowStage: "execute", roleLabel: `Task ${i + 1}`,
-  status: ["completed", "running", "waiting_input", "queued", "completed"][i], mode: "new", createdAtMs: now + i, completedAtMs: now - 1000,
+  status: ["completed", "running", "waiting_input", "queued", "completed", "completed"][i], mode: "new", createdAtMs: now + i, completedAtMs: now - 1000,
   lastPreview: "A long task summary that belongs in the tooltip", questionInfo: i === 2 ? { riskLevel: "normal", question: "Which density?", options: ["36px", "38px"] } : null,
   queueInfo: i === 3 ? { reason: "workspace", blockedBy: ["v4-task-1"] } : null,
   isolation: i === 0 ? { worktree: "/fixture/worktree", branch: "clef/task", baseBranch: "main" } : null }));
 ui.state.snapshot.sessions = [master, ...workers]; ui.state.selectedId = master.sessionId; ui.renderHubBoard(master);
 let board = $("hub-board").innerHTML;
-assert(board.includes("hub-global-stats") && board.includes("hub-command-grid") && board.includes("hub-master-node"));
+assert(!board.includes("hub-global-stats") && board.includes("hub-round-readings") && board.includes("hub-command-grid") && board.includes("hub-master-node"));
 assert(board.includes('data-from="v4-master" data-to="v4-task-0"'));
-assert.equal($("hub-board").querySelector(".hub-flow-tasks").querySelectorAll(".hub-task-card").length, 4);
+assert.equal($("hub-board").querySelector(".hub-flow-tasks").querySelectorAll(".hub-task-card").length, 5);
 assert(board.includes("+1 个任务") && board.includes("hub-return") && board.includes("hub-route is-queued"));
-assert(!board.includes('class="hub-card-preview"')); assert(board.includes("A long task summary"));
+assert(board.includes('class="hub-card-preview"')); assert(board.includes("A long task summary"));
 assert(board.includes("一键分屏") && board.includes("查看 diff") && board.includes("手动选择会话"));
 assert(board.includes("切 worktree 并行") && board.includes("合并回 main") && board.includes("取消排队"));
 assert(board.includes('data-action="question-other"') && board.includes("待主会话确认"));
 workers.forEach((worker) => Object.assign(worker, { status: "completed", questionInfo: null })); master.status = "completed";
 workers[2].userDecision = { questionTurnId: "old-question", choice: "其它", text: "Use 36px", atMs: now };
 ui.renderHubBoard(master); board = $("hub-board").innerHTML;
-assert(board.includes("用户已选择，已告知主会话") && board.includes("Use 36px"));
+assert(!board.includes("用户已选择，已告知主会话") && !board.includes("Use 36px"));
+assert($("hub-board").querySelector(".hub-command-grid.full-width") && !$("hub-board").querySelector(".hub-attention"));
 assert(!board.includes('data-action="question-other"')); assert(board.includes("主会话验收"));
 delete workers[2].userDecision; workers[2].resolvedReason = "master"; workers[2].masterDecision = { decision: "handled", atMs: now };
-ui.renderHubBoard(master); assert($("hub-board").innerHTML.includes("主会话已处理"));
-console.log("PASS UI v4 command desk: real routes, four visible nodes/overflow, neighboring questions, returned results, compact summaries, retained actions and closed-question receipts");
+ui.renderHubBoard(master); assert(!$("hub-board").innerHTML.includes("主会话已处理"));
+console.log("PASS UI v4 command desk: real routes, five visible nodes/overflow, neighboring questions, returned results, compact summaries, retained actions and closed questions only in session detail");
 
 for (const profile of Object.values(ui.state.settings.providers)) profile.enabled = false;
 ui.state.settings.customProviders = [{ id: "direct-choice", name: "Direct", protocol: "openai-chat", runMode: "direct", defaultDriver: "", standard: { model: "chat-model", effort: "" }, models: ["chat-model"] }];

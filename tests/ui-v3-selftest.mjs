@@ -142,7 +142,7 @@ for (const identity of $("settings-cli-table").querySelectorAll(".cli-identity")
 }
 assert(css.slice(css.lastIndexOf(".cli-identity {")).split("}")[0].includes("grid-template-columns: 36px minmax(0, 1fr)"));
 assert(css.includes(".cli-identity > :nth-child(2) { grid-column: 2"));
-assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 36px;/.test(css));
+assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 42px;/.test(css));
 assert(css.includes("--cli-blue: #74a7ff") && css.includes("@media (prefers-color-scheme: dark)"));
 assert(!css.includes("docs/design/") && !html.includes("docs/design/"));
 console.log("PASS UI v3 structure/theme: all session kinds share two-line geometry; settings marks and names occupy separate grid columns; shared SVG geometry; both themes live in product CSS");
@@ -152,9 +152,9 @@ const hubMaster = { ...row, sessionId: "stages-master", masterSessionId: "stages
 const executed = { ...row, sessionId: "stage-task", masterSessionId: hubMaster.sessionId, rootSessionId: "stage-task", depth: 1, runId: "round-1", workflowStage: "execute", createdAtMs: completedAtMs - 1000, completedAtMs, updatedAtMs: completedAtMs };
 const round = { id: "round-1", number: 1, sessions: [executed] };
 const completed = ui.renderHubRun(round, [hubMaster, executed], hubMaster);
-assert.match(completed, /hub-stage-step done" data-stage="design"/);
-assert.match(completed, /hub-stage-step done" data-stage="review"/);
-assert.match(completed, /hub-stage-step done" data-stage="verify"/);
+assert.match(completed, /hub-master-stage done" data-stage="design"/);
+assert.match(completed, /hub-master-stage done" data-stage="review"/);
+assert.match(completed, /hub-acceptance-node done" data-stage="verify"/);
 assert.equal((completed.match(/主会话完成/g) || []).length, 2);
 assert(completed.includes("主会话验收") && !completed.includes("等待执行完成") && !completed.includes("未开始"));
 assert.equal((completed.match(/data-flow-session=/g) || []).length, 1, "master completion does not fabricate child sessions");

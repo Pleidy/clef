@@ -358,7 +358,7 @@ assert(listHTML.includes("当前 · 2") && listHTML.includes("历史会话 · 7"
 assert(!listHTML.includes("chain-steps"));
 assert.equal(window.__testUi.state.viewMode, "hub");
 assert(!$("hub-board").classList.contains("hidden"));
-assert($("hub-board").innerHTML.includes("hub-stage-progress"));
+assert($("hub-board").innerHTML.includes("hub-acceptance-node") && !$("hub-board").innerHTML.includes("hub-stage-progress"));
 assert(listHTML.includes('title="总计 20,000'));
 assert(listHTML.includes('title="总计约 10,321'));
 assert(listHTML.indexOf('data-master-id="master-chain"') < listHTML.indexOf('data-id="normal-wait"'));
@@ -907,10 +907,10 @@ assert.equal($("hub-board").querySelectorAll(".hub-attention-item").length, 4, "
 assert(board.includes("确认主会话方案？") && !board.includes('&quot;question&quot;:'));
 assert(board.includes("普通问题交给主会话") && board.includes("hub-command-grid"));
 assert(board.includes("待主会话确认") && !board.includes("派发 0/") && !board.includes("hub-descendants"));
-assert.equal($("hub-board").querySelectorAll(".hub-stage-progress").length, 2);
+assert.equal($("hub-board").querySelectorAll(".hub-stage-progress").length, 0);
 assert.equal($("hub-board").querySelectorAll(".hub-flow-lines").length, 2);
-assert($("hub-board").querySelectorAll(".hub-task-grid").length >= 2);
-assert.equal($("hub-board").querySelectorAll(".hub-stage-step").length, 8);
+assert.equal($("hub-board").querySelectorAll(".hub-acceptance-node").length, 2);
+assert.equal($("hub-board").querySelectorAll(".hub-master-stage").length, 4);
 assert(board.includes('data-hub-action="highlight" data-id="pane-1">等 B'));
 const history = $("hub-board").querySelector(".hub-history");
 assert.equal(history.querySelectorAll('[data-hub-action="auto-split"]').length, 0);
