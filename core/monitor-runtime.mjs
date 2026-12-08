@@ -32,7 +32,7 @@ function isMonitorProcess(pid) {
 
 function listenerPids(port) {
   const pids = new Set();
-  const file = join(STATE_DIR, "monitor.pid");
+  const file = join(STATE_DIR, port === 43917 ? "monitor.pid" : `monitor-${port}.pid`);
   if (existsSync(file)) {
     const pid = Number(readFileSync(file, "utf8").trim());
     if (isMonitorProcess(pid)) pids.add(pid);

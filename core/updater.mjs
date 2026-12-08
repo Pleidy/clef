@@ -27,7 +27,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   APP_ROOT,
@@ -332,7 +332,7 @@ function buildDetachedHelperSource() {
   return `#!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const statusFile = cfg.statusFile;
@@ -629,51 +629,53 @@ export function createUpdater({
     }
     const proxyEnv = buildProxyEnv(env, settingsReader);
     const stagingRoot = join(updatesDir, `stage-${Date.now()}-${randomBytes(4).toString("hex")}`);
-    const extractDir = join(stagingRoot, "extract");
-    mkdirSync(extractDir, { recursive: true });
-    const zipPath = join(stagingRoot, status.assetName);
-    const sumPath = join(stagingRoot, "SHA256SUMS.txt");
+    let stagedApp;
+    try {
+      const extractDir = join(stagingRoot, "extract");
+      mkdirSync(extractDir, { recursive: true });
+      const zipPath = join(stagingRoot, status.assetName);
+      const sumPath = join(stagingRoot, "SHA256SUMS.txt");
 
-    atomicWriteJson(statusFile, { state: "applying", step: "downloading", message: `正在下载 ${status.assetName}…`, updatedAtMs: now() });
-    await curlDownload(status.checksumUrl, sumPath, { userAgent: `Clef/${status.currentVersion}`, env: proxyEnv, maxTimeSec: 30 });
-    await curlDownload(status.assetUrl, zipPath, { userAgent: `Clef/${status.currentVersion}`, env: proxyEnv, maxTimeSec: 240 });
+      atomicWriteJson(statusFile, { state: "applying", step: "downloading", message: `正在下载 ${status.assetName}…`, updatedAtMs: now() });
+      await curlDownload(status.checksumUrl, sumPath, { userAgent: `Clef/${status.currentVersion}`, env: proxyEnv, maxTimeSec: 30 });
+      await curlDownload(status.assetUrl, zipPath, { userAgent: `Clef/${status.currentVersion}`, env: proxyEnv, maxTimeSec: 240 });
 
-    atomicWriteJson(statusFile, { state: "applying", step: "verifying", message: "正在校验 SHA-256 与应用包完整性…", updatedAtMs: now() });
-    const expectedHash = parseSha256Sums(readFileSync(sumPath, "utf8"), status.assetName);
-    if (!expectedHash) {
-      rmSync(stagingRoot, { recursive: true, force: true });
-      throw new Error(`SHA256SUMS.txt 中未找到 ${status.assetName} 的校验条目`);
-    }
-    const actualHash = sha256File(zipPath);
-    if (actualHash !== expectedHash) {
-      rmSync(stagingRoot, { recursive: true, force: true });
-      throw new Error("下载包 SHA-256 校验失败，已拒绝安装");
-    }
+      atomicWriteJson(statusFile, { state: "applying", step: "verifying", message: "正在校验 SHA-256 与应用包完整性…", updatedAtMs: now() });
+      const expectedHash = parseSha256Sums(readFileSync(sumPath, "utf8"), status.assetName);
+      if (!expectedHash) {
+        throw new Error(`SHA256SUMS.txt 中未找到 ${status.assetName} 的校验条目`);
+      }
+      const actualHash = sha256File(zipPath);
+      if (actualHash !== expectedHash) {
+        throw new Error("下载包 SHA-256 校验失败，已拒绝安装");
+      }
 
-    await run("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir], { encoding: "utf8", timeout: 60000 });
-    const topEntries = readdirSync(extractDir).filter((n) => n !== "__MACOSX" && !n.startsWith("."));
-    if (topEntries.length !== 1 || topEntries[0] !== "Clef.app") {
-      rmSync(stagingRoot, { recursive: true, force: true });
-      throw new Error(`解压包结构异常（顶层应仅含 Clef.app，实际：${topEntries.join(", ")}）`);
-    }
-    const unpackedApp = join(extractDir, "Clef.app");
-    const plistPath = join(unpackedApp, "Contents", "Info.plist");
-    const { stdout: plistJson } = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", plistPath], { encoding: "utf8", timeout: 5000 });
-    const plist = JSON.parse(plistJson);
-    if (plist?.CFBundleIdentifier !== "com.clef.desktop") {
-      rmSync(stagingRoot, { recursive: true, force: true });
-      throw new Error(`应用 Bundle ID 不匹配：${plist?.CFBundleIdentifier || "(空)"}`);
-    }
-    if (plist?.CFBundleShortVersionString !== status.latestVersion) {
-      rmSync(stagingRoot, { recursive: true, force: true });
-      throw new Error(`包内版本号（${plist?.CFBundleShortVersionString}）与目标版本（${status.latestVersion}）不一致`);
-    }
-    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", unpackedApp], { encoding: "utf8", timeout: 20000 });
+      await run("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir], { encoding: "utf8", timeout: 60000 });
+      const topEntries = readdirSync(extractDir).filter((n) => n !== "__MACOSX" && !n.startsWith("."));
+      if (topEntries.length !== 1 || topEntries[0] !== "Clef.app") {
+        throw new Error(`解压包结构异常（顶层应仅含 Clef.app，实际：${topEntries.join(", ")}）`);
+      }
+      const unpackedApp = join(extractDir, "Clef.app");
+      const plistPath = join(unpackedApp, "Contents", "Info.plist");
+      const { stdout: plistJson } = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", plistPath], { encoding: "utf8", timeout: 5000 });
+      const plist = JSON.parse(plistJson);
+      if (plist?.CFBundleIdentifier !== "com.clef.desktop") {
+        throw new Error(`应用 Bundle ID 不匹配：${plist?.CFBundleIdentifier || "(空)"}`);
+      }
+      if (plist?.CFBundleShortVersionString !== status.latestVersion) {
+        throw new Error(`包内版本号（${plist?.CFBundleShortVersionString}）与目标版本（${status.latestVersion}）不一致`);
+      }
+      await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", unpackedApp], { encoding: "utf8", timeout: 20000 });
 
-    const stagedApp = join("/Applications", `.Clef.app.new-${randomBytes(4).toString("hex")}`);
-    await run("/usr/bin/ditto", [unpackedApp, stagedApp], { encoding: "utf8", timeout: 60000 });
-    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp], { encoding: "utf8", timeout: 20000 });
-    return { stagingRoot, stagedApp };
+      stagedApp = join(dirname(installApp), `.Clef.app.new-${randomBytes(4).toString("hex")}`);
+      await run("/usr/bin/ditto", [unpackedApp, stagedApp], { encoding: "utf8", timeout: 60000 });
+      await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp], { encoding: "utf8", timeout: 20000 });
+      return { stagingRoot, stagedApp };
+    } catch (error) {
+      if (stagedApp) { try { rmSync(stagedApp, { recursive: true, force: true }); } catch {} }
+      try { rmSync(stagingRoot, { recursive: true, force: true }); } catch {}
+      throw error;
+    }
   }
 
   async function applyUpdate({ relaunchApp = true } = {}) {
@@ -693,6 +695,7 @@ export function createUpdater({
     }
 
     acquireUpdateLock({ targetVersion: status.latestVersion, mode: status.installMode }, lockFile);
+    let staged;
     try {
       mkdirSync(updatesDir, { recursive: true });
       let helperCfg = {
@@ -714,7 +717,7 @@ export function createUpdater({
           return { ok: false, error: `当前 HEAD 已包含 ${status.latestTag}，无需更新` };
         }
       } else if (status.installMode === "bundle") {
-        const staged = await prepareBundleStaging(status);
+        staged = await prepareBundleStaging(status);
         helperCfg = { ...helperCfg, ...staged };
       } else {
         throw new Error("不支持的更新安装形态");
@@ -741,6 +744,7 @@ export function createUpdater({
 
       return { ok: true, targetVersion: status.latestVersion, mode: status.installMode, message: "更新已启动，完成后将自动重启服务" };
     } catch (err) {
+      if (staged) for (const path of [staged.stagedApp, staged.stagingRoot]) { try { rmSync(path, { recursive: true, force: true }); } catch {} }
       releaseUpdateLock(lockFile);
       atomicWriteJson(statusFile, { state: "failed", step: "failed", error: String(err?.message || err), updatedAtMs: now() });
       return { ok: false, error: String(err?.message || err) };

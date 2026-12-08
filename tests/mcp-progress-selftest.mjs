@@ -14,7 +14,7 @@ const output = [], intervals = new Map(), waits = [];
 let lineHandler, clockId = 0;
 const context = vm.createContext({
   process: { env: { AGENT_BRIDGE_CALLER: "codex" }, stdin: {}, stdout: { write: (line) => output.push(JSON.parse(line)) } },
-  getDescriptor, PROVIDER_IDS, readSettings: () => ({ defaultProvider: "codex" }),
+  getDescriptor, PROVIDER_IDS, readSettings: () => ({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true }])) }),
   createInterface: () => ({ on: (_event, fn) => { lineHandler = fn; } }),
   getSessionMeta: () => null, findSessionByNativeId: () => null,
   waitForTargets: (options) => new Promise((resolve, reject) => waits.push({ options, resolve, reject })),

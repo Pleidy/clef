@@ -52,7 +52,7 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
 export function normalizeUsage(raw) {
   if (!raw) return null;
   const input = Number(raw.input || 0), output = Number(raw.output || 0), cacheRead = Number(raw.cache?.read || 0), cacheWrite = Number(raw.cache?.write || 0), reasoning = Number(raw.reasoning || 0);
-  return { input: input + cacheRead + cacheWrite, cacheRead, cacheWrite, output, reasoning, total: Number(raw.total ?? input + cacheRead + cacheWrite + output + reasoning), ...(raw.costUsd !== undefined ? { costUsd: raw.costUsd } : {}) };
+  return { input: input + cacheRead + cacheWrite, cacheRead, cacheWrite, output, reasoning, total: Number(raw.total) || Number(input + cacheRead + cacheWrite + output + reasoning), ...(raw.costUsd !== undefined ? { costUsd: raw.costUsd } : {}) };
 }
 export function parseStreamLine(raw, ctx) {
   const out = [], part = raw.part || {};
@@ -64,7 +64,7 @@ export function parseStreamLine(raw, ctx) {
     const detail = JSON.stringify({ input: part.state?.input, output: part.state?.output, error });
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: part.tool, tool_input: part.state?.input, reason: error });
     out.push({ type: "action", id: part.callID || part.id, kind: denied ? "deniedAction" : part.tool === "bash" ? "commandExecution" : ["edit", "write", "patch"].includes(part.tool) ? "fileChange" : "toolCall",
-      label: part.state?.title || part.tool || "工具调用", detail, status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
+      label: part.state?.title || part.tool || "工具调用", detail, denied: Boolean(denied), status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
   }
   if (raw.type === "step_finish") {
     ctx.usage = ctx.usage ? { ...ctx.usage, ...Object.fromEntries(["input", "output", "reasoning", "total"].map((key) => [key, (ctx.usage[key] || 0) + (part.tokens?.[key] || 0)])), cache: { read: (ctx.usage.cache?.read || 0) + (part.tokens?.cache?.read || 0), write: (ctx.usage.cache?.write || 0) + (part.tokens?.cache?.write || 0) } } : part.tokens;
@@ -101,23 +101,28 @@ const integration = {
   files: (home) => ({ opencode: join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "opencode/opencode.json") }),
   state: ({ read }) => { const config = read("opencode"), server = config.mcp?.servers?.clef || config.mcp?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false && server.disabled !== true }; },
   async change({ files, enabled, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson }) {
-    const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, env: cliEnvironment() });
+    const result = cli.path ? await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, env: cliEnvironment() }) : { stdout: "" };
     const v2 = Number(String(result.stdout).match(/\d+/)?.[0]) >= 2, config = readObject(files.opencode);
     config.mcp ||= {}; const servers = v2 ? (config.mcp.servers ||= {}) : config.mcp;
     if (enabled) servers.clef = { type: "local", command: [nodePath, serverPath], environment: { AGENT_BRIDGE_CALLER: "opencode" }, ...(v2 ? { timeout: { execution: 43_200_000 }, protocol: "legacy" } : { timeout: 43_200_000 }) };
-    else delete servers.clef;
+    else { delete config.mcp.clef; if (config.mcp.servers) delete config.mcp.servers.clef; }
     atomicJson(files.opencode, config);
   },
 };
 export const descriptor = {
   install: CLI_INSTALL.opencode, resolveBin: resolveOpenCodeBin,
-  id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#3b82f6", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
+  id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#8058c7", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
   capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
   successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
-  takeoverCommand, terminalArgs: (spec) => ["-s", spec.args[spec.args.indexOf("-s") + 1], ...(spec.model ? ["-m", spec.model] : []), "--agent", spec.args[spec.args.indexOf("--agent") + 1]],
+  takeoverCommand, terminalArgs: (spec) => [
+    ...(spec.args.includes("-s") ? ["-s", spec.args[spec.args.indexOf("-s") + 1]] : []),
+    ...(spec.model ? ["-m", spec.model] : []),
+    ...(spec.args.includes("--variant") ? ["--variant", spec.args[spec.args.indexOf("--variant") + 1]] : []),
+    ...(spec.args.includes("--agent") ? ["--agent", spec.args[spec.args.indexOf("--agent") + 1]] : []),
+  ],
   loginCommand: () => `${quoteShell(resolveOpenCodeBin())} auth login`, authProbe, listModels, integration,
 };

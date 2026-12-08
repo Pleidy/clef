@@ -16,13 +16,11 @@ import { StringDecoder } from "node:string_decoder";
 import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
 import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
 import {
-  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isPidAlive
 } from "./store-base.mjs";
 export * from "./store-base.mjs";
 
 export const DEFAULT_SETTINGS = {
-  defaultProvider: "codex",
-  experimentalProviders: false,
   workspaceConflictPolicy: "queue",
   dispatch: { ...DISPATCH_DEFAULTS },
   customProviders: [],
@@ -33,6 +31,7 @@ export const DEFAULT_SETTINGS = {
   providers: Object.fromEntries(PROVIDER_IDS.map((key) => {
     const { catalog, defaults } = getDescriptor(key);
     return [key, {
+      enabled: false,
       deep: { model: catalog.defaultModel, effort: catalog.defaultEffort },
       standard: { model: catalog.defaultModel, effort: catalog.defaultEffort },
       guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode,
@@ -62,17 +61,24 @@ export const CALLER_PREFIX = {
   claude: "cc",
   codex: "cx",
   antigravity: "ag",
+  opencode: "oc",
+  pi: "pi",
+  dsh: "ds",
   cli: "ab",
   desktop: "dt",
 };
 
 export function readSettings(settingsPath = SETTINGS_FILE) {
   const raw = readJsonSafe(settingsPath, null);
+  const migrateEnabled = Boolean(raw && !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled")));
   const providers = {};
   for (const key of PROVIDER_IDS) {
     const def = DEFAULT_SETTINGS.providers[key];
     const src = raw?.providers?.[key] || {};
     providers[key] = normalizeProfile(src, def);
+    providers[key].enabled = migrateEnabled
+      ? !getDescriptor(key).experimental || raw.experimentalProviders === true
+      : src.enabled === true;
     const descriptor = getDescriptor(key);
     for (const field of Object.keys(descriptor.defaults.extraProfileFields)) {
       providers[key][field] = src[field] ?? structuredClone(def[field]);
@@ -82,7 +88,7 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
     .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
     .map((p) => ({
-      id: p.id, name: String(p.name || ""), protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver || legacyDefaultDriver(p.protocol) || driversForProtocol(normalizeCustomProtocol(p.protocol))[0] || "", baseUrl: String(p.baseUrl || ""),
+      id: p.id, name: String(p.name || ""), protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "", baseUrl: String(p.baseUrl || ""),
       apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
       deep: { model: p.deep?.model ?? p.plan?.model ?? p.model ?? "", effort: p.deep?.effort ?? p.plan?.effort ?? p.effort ?? "" },
       standard: { model: p.standard?.model ?? p.build?.model ?? p.model ?? "", effort: p.standard?.effort ?? p.build?.effort ?? p.effort ?? "" },
@@ -92,13 +98,19 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
       ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
       models: Array.isArray(p.models) ? p.models.filter((m) => typeof m === "string") : [],
     }));
-  const dp = PROVIDER_IDS.includes(raw?.defaultProvider) ? raw.defaultProvider : DEFAULT_SETTINGS.defaultProvider;
+  for (const custom of customProviders) {
+    const drivers = driversForProtocol(custom.protocol).filter((id) => providers[id].enabled);
+    if (!custom.defaultDriver) custom.defaultDriver = drivers[0] || "";
+    else if (!drivers.includes(custom.defaultDriver)) custom.defaultDriver = "";
+  }
   const rawUpdater = raw?.updater && typeof raw.updater === "object" ? raw.updater : {};
   const updater = {
     autoCheck: typeof rawUpdater.autoCheck === "boolean" ? rawUpdater.autoCheck : DEFAULT_SETTINGS.updater.autoCheck,
     autoInstall: typeof rawUpdater.autoInstall === "boolean" ? rawUpdater.autoInstall : DEFAULT_SETTINGS.updater.autoInstall,
   };
-  return { defaultProvider: dp, experimentalProviders: raw?.experimentalProviders === true, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
+  const settings = { workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
+  if (migrateEnabled) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
+  return settings;
 }
 
 export function sanitizeSettingsForPublic(settings) {
@@ -129,8 +141,6 @@ function mergeProfile(previous, patch) {
 
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
-  if (typeof next?.experimentalProviders === "boolean") merged.experimentalProviders = next.experimentalProviders;
-  if (PROVIDER_IDS.includes(next?.defaultProvider)) merged.defaultProvider = next.defaultProvider;
   if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
   if (next?.dispatch) merged.dispatch = { ...merged.dispatch, ...next.dispatch };
   for (const key of PROVIDER_IDS) {
@@ -151,11 +161,11 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       if (!item.defaultCwd) delete item.defaultCwd;
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
-      item.defaultDriver = item.defaultDriver || legacyDefaultDriver(item.protocol) || driversForProtocol(item.protocol)[0] || "";
+      const drivers = driversForProtocol(item.protocol).filter((id) => merged.providers[id].enabled);
+      item.defaultDriver = patch.defaultDriver ?? previous?.defaultDriver ?? drivers[0] ?? "";
       if (!CUSTOM_PROTOCOLS.includes(item.protocol)) throw new Error("无效的服务商协议");
-      const drivers = driversForProtocol(item.protocol);
-      if (typeof item.defaultDriver !== "string" || (item.defaultDriver ? !drivers.includes(item.defaultDriver) : drivers.length > 0)) {
-        throw new Error("默认执行端与服务商协议不匹配");
+      if (typeof item.defaultDriver !== "string" || (item.defaultDriver && !drivers.includes(item.defaultDriver))) {
+        throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
       }
       item.apiKey = typeof patch.apiKey === "string" && patch.apiKey !== "" ? patch.apiKey : previous?.apiKey || "";
       delete item.hasApiKey; delete item.apiKeyMasked;
@@ -168,6 +178,7 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       autoInstall: typeof next.updater.autoInstall === "boolean" ? next.updater.autoInstall : merged.updater.autoInstall,
     };
   }
+  for (const custom of merged.customProviders) if (custom.defaultDriver && !merged.providers[custom.defaultDriver]?.enabled) custom.defaultDriver = "";
   atomicWriteJson(settingsPath, merged, { mode: 0o600 });
   return readSettings(settingsPath);
 }
@@ -293,6 +304,29 @@ export function batchPath(batchId) {
 
 export function readLiveState(sessionId) {
   return readJsonSafe(livePath(sessionId), null);
+}
+
+export function isTurnActive(live, meta) {
+  if (live?.status === "queued") return { active: true, status: "queued", pid: null };
+  const now = Date.now();
+  if (["starting", "running", "interrupting"].includes(live?.status)) {
+    const active = live.pid ? isPidAlive(live.pid) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
+    return { active, status: live.status, pid: live.pid || null };
+  }
+  return { active: meta?.status === "starting" && now - (meta.updatedAtMs || meta.turnStartedAtMs || 0) < 30_000 && live?.turnId !== meta.activeTurnId, status: "starting" };
+}
+
+/** Mark only the delivered turn, after acquiring its live lock. */
+export function markQuestionDelivered(sessionId, turnId) {
+  return withDirLock(livePath(sessionId), () => {
+    const live = readLiveState(sessionId);
+    if (!turnId || live?.turnId !== turnId || live.status !== "waiting_input" || !live.questionInfo) return null;
+    if (!live.questionInfo.deliveredAtMs) {
+      live.questionInfo = { ...live.questionInfo, deliveredAtMs: Date.now() };
+      writeLiveState(sessionId, live, { locked: true });
+    }
+    return live.questionInfo;
+  });
 }
 
 export function writeLiveState(sessionId, data, { expectedTurnId = data.turnId, allowNewTurn = false, locked = false } = {}) {
@@ -438,7 +472,7 @@ export function hideLegacySession(id) {
 export function deleteBridgeSession(sessionId) {
   ensureDirs();
   const live = readLiveState(sessionId);
-  if (["queued", "starting", "running", "interrupting"].includes(live?.status)) return false;
+  if (isTurnActive(live, getSessionMeta(sessionId)).active) return false;
   for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
     const path = join(WORKSPACES_DIR, file);
     withDirLock(path, () => {
@@ -516,7 +550,7 @@ function recoverQuestionBody(body) {
     question: question ? decode(question[1]) : cleanQuestionBody(body),
     options: options ? [...options[1].matchAll(/"((?:\\.|[^"\\])*)"/g)].map((match) => decode(match[1])) : [],
     impact: impact ? decode(impact[1]) : "",
-    risk: body.match(/"risk"\s*:\s*"(normal|high)"/i)?.[1] || "",
+    risk: body.match(/"risk"\s*:\s*"([^"]*)"/i)?.[1],
   };
 }
 
@@ -531,10 +565,11 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
   const hasDenied = Array.isArray(deniedActions) && deniedActions.length > 0;
 
   // 1. Explicit structured <agent_bridge_question risk="normal|high">...</agent_bridge_question>
-  const tagMatch = text.match(/<agent_bridge_question(?:\s+risk=["']?(normal|high)["']?)?\s*>([\s\S]*?)<\/agent_bridge_question>/i);
+  const tagMatch = [...text.matchAll(/<agent_bridge_question(?:\s+[^>]*)?>([\s\S]*?)<\/agent_bridge_question>/gi)].at(-1);
   if (tagMatch) {
-    const declaredRisk = (tagMatch[1] || "").toLowerCase();
-    const rawBody = tagMatch[2].trim();
+    const attributes = tagMatch[0].slice(0, tagMatch[0].indexOf(">"));
+    const declaredRisk = attributes.match(/\srisk\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)?.slice(1).find((value) => value !== undefined) || "";
+    const rawBody = tagMatch[1].trim();
     let parsed = null;
     try {
       parsed = JSON.parse(rawBody);
@@ -544,12 +579,10 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
     const question = String(parsed?.question || cleanQuestionBody(rawBody) || "等待主会话确认").trim();
     const options = Array.isArray(parsed?.options) ? parsed.options.map((x) => String(x)) : [];
     const impact = String(parsed?.impact || "").trim();
-    const bodyRisk = String(parsed?.risk || "").trim().toLowerCase();
+    const bodyRisk = parsed?.risk;
 
     // Conservative monotonic rule: unknown -> high; high-risk keywords only upgrade
-    let riskLevel = declaredRisk !== "high" && bodyRisk !== "high" &&
-      [declaredRisk, bodyRisk].every((risk) => !risk || risk === "normal") &&
-      (declaredRisk === "normal" || bodyRisk === "normal") ? "normal" : "high";
+    let riskLevel = declaredRisk === "normal" && (bodyRisk === undefined || bodyRisk === "normal") ? "normal" : "high";
     if (HIGH_RISK_RE.test(`${question} ${options.join(" ")} ${impact}`) || hasDenied) {
       riskLevel = "high";
     }

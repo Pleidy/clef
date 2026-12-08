@@ -35,7 +35,7 @@ export async function prepareEnv({ job, custom }) {
 export function normalizeUsage(raw) {
   if (!raw) return null;
   const cacheRead = Number(raw.cacheRead || 0), cacheWrite = Number(raw.cacheWrite || 0), input = Number(raw.input || 0) + cacheRead + cacheWrite, output = Number(raw.output || 0);
-  return { input, cacheRead, cacheWrite, output, reasoning: 0, total: Number(raw.totalTokens ?? input + output), ...(raw.cost ? { costUsd: Number(raw.cost.total || 0) } : {}) };
+  return { input, cacheRead, cacheWrite, output, reasoning: 0, total: Number(raw.total) || Number(raw.totalTokens ?? input + output), ...(raw.cost ? { costUsd: Number(raw.cost.total || 0) } : {}) };
 }
 export function parseStreamLine(raw, ctx) {
   const out = [];
@@ -65,7 +65,7 @@ export function parseStreamLine(raw, ctx) {
     const tool = ctx.tools?.[raw.toolCallId] || { name: raw.toolName }, text = (raw.result?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
     const denied = raw.isError && /CLEF_DENIED|permission.*denied|not allowed|blocked/i.test(text);
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: tool.name, tool_input: tool.input, reason: text });
-    out.push({ type: "action", id: raw.toolCallId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : ["edit", "write"].includes(tool.name) ? "fileChange" : "toolCall", label: tool.name, detail: text, status: denied ? "denied" : raw.isError ? "error" : "completed" });
+    out.push({ type: "action", id: raw.toolCallId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : ["edit", "write"].includes(tool.name) ? "fileChange" : "toolCall", label: tool.name, detail: JSON.stringify(tool.input), output: text, denied: Boolean(denied), status: denied ? "denied" : raw.isError ? "error" : "completed" });
   }
   if (raw.type === "agent_settled") { ctx.seenResultEvent = true; ctx.turnCompleted = !ctx.isError; }
   return out;
@@ -98,7 +98,7 @@ const integration = {
 };
 export const descriptor = {
   install: CLI_INSTALL.pi, resolveBin: resolvePiBin,
-  id: "pi", order: 50, aliases: [], label: "pi", color: "#8b5cf6", binEnv: "CLEF_PI_BIN", binName: "pi", experimental: true,
+  id: "pi", order: 50, aliases: [], label: "pi", color: "#be4b83", binEnv: "CLEF_PI_BIN", binName: "pi", experimental: true,
   catalog: { models: [""], efforts: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],

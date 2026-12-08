@@ -13,7 +13,7 @@
 - **执行端**：负责调用工具、管理上下文和续接会话的 CLI。
 - **模型来源**：该 CLI 的本机账号/配置，或在 Clef 中保存的自定义 API Key 服务商。
 
-例如，可以让 Claude Code 通过 DeepSeek 的 Anthropic 兼容 API 执行任务，也可以让 OpenCode 或 pi 通过 DeepSeek 的 OpenAI Chat 兼容 API 执行同一任务。服务商的**默认执行端**指定兼容 CLI；有多个兼容端时，新建页提供选择。本机 CLI 来源本身已经确定执行端。
+例如，可以让 Claude Code 通过 DeepSeek 的 Anthropic 兼容 API 执行任务，也可以让 OpenCode 或 pi 通过 DeepSeek 的 OpenAI Chat 兼容 API 执行同一任务。服务商的**驱动 CLI**（`defaultDriver`）指定兼容 CLI；新建页把服务商与各已启用兼容驱动的组合分别列为选项。本机 CLI 来源本身已经确定执行端。
 
 ### 支持的执行端
 
@@ -28,7 +28,11 @@
 | pi | 支持 | 支持 | TUI | Token 增量 | 四档均支持 |
 | dsh · 开发者预览 | 不支持 | 支持 | Headless CLI | 完整块 | 四档均支持 |
 
-在**设置 → 常规 → 实验性执行端**中开启后，才显示 OpenCode、pi、dsh（`experimentalProviders` 默认 `false`）。新建入口、侧栏筛选、设置/集成入口及 MCP 执行端枚举均跟随该开关；已有会话仍然可见。
+在**设置 → 执行端**统一管理六个本机 CLI。全新安装六端默认**全部关闭**；打开开关后检测安装与版本，缺失或不满足要求时保持关闭，未登录仅提示。行内提供登记的安装方式、完整命令二次确认、实时日志与取消；一键更新首轮支持 npm 来源，Homebrew 与官方脚本提供可复制的手动命令。详情在右侧抽屉打开，模型、权限、授权等详细配置仍需点「保存配置」，启用开关则即时保存。
+
+已有设置且完全没有逐端 `enabled` 字段时，仅迁移一次：Codex、Claude Code、Antigravity 保持开启；OpenCode、pi、dsh 仅在旧实验开关开启时保持开启。保留模型、权限、API Key 服务商等配置；新设置使用 `settings.providers[id].enabled`，读入后丢弃旧全局开关。
+
+不再提供全局默认执行端。显式 `provider` 优先；续接沿用原会话 CLI；新任务未指定时按注册顺序使用第一个已启用端。API Key 服务商只在已启用且兼容的 CLI 中选择；无候选时沿用「在 Clef 设置 → 执行端中开启」错误，不自动启用，也不暗中回落 Codex。关闭执行端后，已有运行会话及受管续接仍可继续。旧设置中的 `defaultProvider` 读入时忽略，下次保存时移除。
 
 dsh CLI 需要 **Node.js ≥24.9**。**允许 dsh 上传会话日志**默认**关闭**；用户主动开启前，Clef 显式关闭会话日志上传和会话遥测。dsh 只显示开发者预览标签，不增加确认弹窗。
 
@@ -36,11 +40,11 @@ dsh CLI 需要 **Node.js ≥24.9**。**允许 dsh 上传会话日志**默认**�
 
 在设置页选择 **+ 新增 API Key 服务商 → DeepSeek**，会创建以下草稿：
 
-- 协议 `anthropic`，Base URL `https://api.deepseek.com/anthropic`，默认执行端 `claude`。
+- 协议 `anthropic`，Base URL `https://api.deepseek.com/anthropic`，驱动 CLI `claude`。
 - 模型 `deepseek-v4-pro` / `deepseek-flash`。
 - API Key 留空，由用户在本机填写并保存。
 
-另一种方式是选 `openai-chat`、Base URL `https://api.deepseek.com`，开启实验性执行端后选择 OpenCode 或 pi 作为默认执行端。Clef 会规范化 OpenAI 接口路径。模型是否可用取决于 API 服务商与账号。
+另一种方式是选 `openai-chat`、Base URL `https://api.deepseek.com`，启用对应 CLI 后选择 OpenCode 或 pi 作为驱动 CLI。Clef 会规范化 OpenAI 接口路径。模型是否可用取决于 API 服务商与账号。
 
 | 保存的协议 | API | 兼容执行端 |
 | --- | --- | --- |
@@ -48,11 +52,11 @@ dsh CLI 需要 **Node.js ≥24.9**。**允许 dsh 上传会话日志**默认**�
 | `openai-responses` | OpenAI Responses | Codex、OpenCode、pi、dsh |
 | `openai-chat` | OpenAI Chat Completions | OpenCode、pi、dsh |
 
-自定义服务商分别保存协议与 `defaultDriver`，选中的执行端必须兼容该协议。旧 `openai` 自动迁移为 `openai-responses`；旧数据缺少默认执行端时，Responses 补为 Codex，Anthropic 补为 Claude，Chat 使用首个兼容端。API Key 仅保存在本机设置和子进程环境中，生成的 CLI 配置引用环境变量；argv 不包含密钥，Worker 日志会脱敏。
+自定义服务商分别保存协议与 `defaultDriver`，选中的执行端必须已启用且兼容该协议。旧 `openai` 自动迁移为 `openai-responses`；未指定驱动时使用第一个已启用的兼容端；没有已启用兼容端时，可先保存服务商并将驱动留空，启用 CLI 后再使用。API Key 仅保存在本机设置和子进程环境中，生成的 CLI 配置引用环境变量；argv 不包含密钥，Worker 日志会脱敏。
 
 ## 权限：跟随你的配置
 
-新执行端默认**自动（Auto）**，跟随用户配置。**劳工模式 / 烧脑模式**只是独立的模型与思考强度预设，两者都可以出方案或构建，不决定执行权限。
+新建会话权限默认**自动（Auto）**，与模型独立选择。**劳工模式 / 烧脑模式**作为独立的模型与思考强度预设保留在设置详情抽屉与 MCP 中；新建页直接使用模型目录，不再使用这些预设。
 
 | 模式 | 行为 |
 | --- | --- |
@@ -84,13 +88,17 @@ Git 工作树位于 `<仓库>/.clef/worktrees/<名称>`，分支为 `clef/<任�
 
 ## 中控版面、分屏与设置
 
-**中控版面**按协作轮次绘制流程：编号阶段、扇出/汇合连线、并行组、执行端颜色，以及运行/排队/完成/待确认状态。**需要你处理**汇总所有轮次的用户问题；普通待主会话确认只显示琥珀小胶囊。历史轮次可展开为缩小流程，窄屏纵向排列；嵌套任务显示在所属 Worker 下方，并展示该树额度。问题以可读文字与选项呈现。
+**中控版面**依次展示工作区标题与操作、需要你处理、当前轮、历史轮次。四阶段细线只表示实际状态，缺失数据不补造完成记录或百分比；并行任务直接并列，验收为后续阶段行。跨轮问题完整显示正文、选项和影响，并保留回答与标为已处理；普通待主会话确认不计入用户待处理。历史轮次展开后沿用相同任务结构，子派发、额度、依赖与 worktree 操作继续保留。
 
-侧栏主会话卡片紧凑为两行，分组计数等于实际卡片数。执行端筛选按钮自动多行排列，状态计数独占一行。
+侧栏所有主会话调用链、进行中、待确认、历史、原生及旧桥会话统一为 **64px 紧凑两行**。搜索旁一个筛选按钮展开来源、执行端、状态三组，默认**桥接 / 全部执行端 / 全部状态**。URL 显式参数优先于 localStorage `clef.sidebarFilters`，再使用默认值；不保存搜索文字。重置恢复三项默认值并保留搜索文字。
+
+**新建主会话**采用单一输入面，标题可选，项目名和目录胶囊打开同一个目录菜单，支持最近目录、桌面目录选择器和手动路径。底栏依次为权限、执行端、模型、思考强度与发送。执行端/API 服务商+驱动 CLI 选择决定模型列表；每次选择模型，思考强度取该模型列表第一项，空字符串保持原值；没有强度选项时不提供展开菜单。新建始终是主会话，只读也不降为 Worker，仍保留只读执行限制；按执行端保存的编排关闭配置不覆盖此行为。
+
+成功创建后，本机 localStorage `clef.newSession.lastUsed` 记住端/服务商+driver、目录和每个选择的模型。恢复时只使用仍可用的选择，否则取首个已启用端或目录中的首个模型；初始目录优先当前工作区/会话目录，再取上次目录。不记 prompt、密钥、Turbo 或 effort，MCP 不读取浏览器记忆。所有执行端关闭时保留草稿与目录，并提供执行端设置入口。
 
 **分屏**最多四个独立实时窗格，标签数量与实际窗格数一致。零窗格时显示空状态，通过**一键分屏当前轮次**或手动添加/替换来选择内容；布局切换、最大化、关闭不影响其他窗格的内容与滚动位置。
 
-**设置 → 常规**收纳默认执行端、工作区冲突策略、实验性执行端和嵌套派发配置。执行端分页提供预设、权限、授权与 Guardrails；**多端 MCP 接入**可一键安装 Clef 集成。已有 Claude 代理偏好和 Codex/Claude 被动配额读数继续保留，Antigravity 也支持主动同步配额。
+**设置 → 常规**收纳工作区冲突策略和嵌套派发配置。**设置 → 执行端**统一管理六端启用、安装和更新，详情抽屉提供预设、权限、授权与 Guardrails；**多端 MCP 接入**可一键安装 Clef 集成。已有 Claude 代理偏好和 Codex/Claude 被动配额读数继续保留，Antigravity 也支持主动同步配额。
 
 ## 环境要求与安装
 
@@ -146,7 +154,7 @@ node cli.mjs <start|reply|batch|interrupt|list|view>
 node tests/run-regressions.mjs
 ```
 
-入口自动发现全部 selftest/smoke，隔离 HOME、Clef 状态、CLI 配置和 XDG 目录。当前 13 个脚本覆盖 144 组旧三端冻结快照、256 组新端 argv/config 快照、协议迁移、嵌套派发、UI 与 MCP 进度。回归使用 fake CLI；标明 **synthetic，待真实回放**的服务商 JSONL fixture 来自已安装 CLI 连接本地合成 API，不代表真实模型/账号已验证。
+入口自动发现全部 selftest/smoke，隔离 HOME、Clef 状态、CLI 配置和 XDG 目录。回归脚本覆盖 144 组旧三端冻结快照、256 组新端 argv/config 快照、协议迁移、嵌套派发、UI 与 MCP 进度。回归使用 fake CLI；标明 **synthetic，待真实回放**的服务商 JSONL fixture 来自已安装 CLI 连接本地合成 API，不代表真实模型/账号已验证。
 
 浏览器 smoke 默认使用系统 Chrome。可选指定兼容的 Chrome/headless-shell，并追加 JSON 数组格式的参数；默认不追加：
 

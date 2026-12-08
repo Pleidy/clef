@@ -31,7 +31,8 @@ let settings = store.readSettings();
 assert.equal(settings.customProviders[0].protocol, "openai-responses");
 assert.equal(settings.customProviders[0].defaultDriver, "codex");
 assert.equal(settings.customProviders[1].defaultDriver, "claude");
-assert.equal(settings.defaultProvider, "claude");
+assert(!Object.hasOwn(settings, "defaultProvider"));
+assert(!Object.hasOwn(JSON.parse(readFileSync(store.SETTINGS_FILE, "utf8")), "defaultProvider"));
 assert.deepEqual(settings.providers.codex.deep, { model: "legacy-model", effort: "high" });
 assert.equal(resolveSessionOptions({ customProviderId: "legacy-openai" }).provider, "codex");
 settings = store.writeSettings({});
@@ -46,8 +47,8 @@ const patch = validateSettingsUpdate({ customProviders: [...settings.customProvi
 }] });
 settings = store.writeSettings(patch);
 assert.equal(settings.customProviders.at(-1).protocol, "openai-chat");
-assert.equal(settings.customProviders.at(-1).defaultDriver, "opencode");
-assert.equal(resolveSessionOptions({ customProviderId: "chat" }).provider, "opencode");
+assert.equal(settings.customProviders.at(-1).defaultDriver, "");
+assert.throws(() => resolveSessionOptions({ customProviderId: "chat" }), /Clef 设置 → 执行端中开启/);
 assert(!JSON.stringify(store.sanitizeSettingsForPublic(settings)).includes("fixture-key"));
 assert.equal(store.normalizeProviderBaseUrl("https://chat.invalid", "openai-chat"), "https://chat.invalid/v1");
 console.log("PASS provider migration: openai to responses; legacy defaultDriver; persisted migration; descriptor defaults; chat resolves a compatible driver");
@@ -69,10 +70,10 @@ try {
   const response = await fetch(base + "/api/settings", { method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": token }, body: JSON.stringify({ customProviders: settings.customProviders }) });
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.deepEqual(data.warnings, []);
-  assert.deepEqual((await (await fetch(base + "/api/settings")).json()).warnings, []);
-  assert.equal(metadata.protocols.find((p) => p.id === "openai-chat").requiresExperimental, true);
-  store.writeSettings({ experimentalProviders: true });
+  assert.equal(data.warnings.length, 1);
+  assert.equal((await (await fetch(base + "/api/settings")).json()).warnings.length, 1);
+  assert.deepEqual(metadata.protocols.find((p) => p.id === "openai-chat").drivers, []);
+  store.writeSettings({ providers: Object.fromEntries(["opencode", "pi", "dsh"].map((id) => [id, { enabled: true }])) });
   const enabled = await (await fetch(base + "/api/providers")).json();
   assert.deepEqual(enabled.protocols.find((p) => p.id === "openai-chat").drivers, ["opencode", "pi", "dsh"]);
 } finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }

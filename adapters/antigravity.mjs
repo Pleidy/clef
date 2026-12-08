@@ -586,7 +586,7 @@ const integration = {
 
 export const descriptor = {
   install: CLI_INSTALL.antigravity, resolveBin: resolveAgyBin,
-  id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#4285f4", binEnv: "CLEF_AGY_BIN", binName: "agy",
+  id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#138a64", binEnv: "CLEF_AGY_BIN", binName: "agy",
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: [],

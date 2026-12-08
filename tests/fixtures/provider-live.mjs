@@ -28,7 +28,7 @@ const { getAdapter } = await import("../../adapters/index.mjs"), store = await i
 const { prepareWorkerCommand } = await import("../../core/launch-context.mjs");
 const adapter = getAdapter(provider);
 if (!adapter?.descriptor.experimental) throw new Error("此脚本仅验证三个新执行端");
-store.writeSettings({ experimentalProviders: true, providers: { dsh: { allowSessionLogUpload: false } }, customProviders: [{ id: "live", name: "Manual live", protocol, baseUrl, models: [model], defaultDriver: provider, apiKey: key }] });
+store.writeSettings({ providers: { [provider]: { enabled: true }, dsh: { enabled: provider === "dsh", allowSessionLogUpload: false } }, customProviders: [{ id: "live", name: "Manual live", protocol, baseUrl, models: [model], defaultDriver: provider, apiKey: key }] });
 writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { test: "node -e \"console.log('live fixture passed')\"" } }));
 const ownConfig = provider === "opencode" ? join(childEnv.XDG_CONFIG_HOME, "opencode/opencode.json") : provider === "pi" ? join(childEnv.PI_CODING_AGENT_DIR, "settings.json") : join(childEnv.DSH_HOME, "cordis.patch.yml");
 mkdirSync(join(ownConfig, ".."), { recursive: true });

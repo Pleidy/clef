@@ -83,6 +83,8 @@ function errorResult(error) {
 export function mergeWorktree(task, title, confirm = false) {
   try {
     const repo = managedRepo(task);
+    const workerBranch = git(task.worktree, "branch", "--show-current");
+    if (!task.branch || workerBranch !== task.branch) return { ok: false, error: `工作树当前分支为 ${workerBranch || "detached HEAD"}，必须切回 ${task.branch || "创建时的分支（未记录）"} 后再合并` };
     const summary = inspectWorktree(task);
     if (!confirm) return { ok: true, needsConfirm: true, summary };
     // Commit first so the worker's changes are saved even when the merge is refused below.
@@ -105,8 +107,13 @@ export function mergeWorktree(task, title, confirm = false) {
       return { ...errorResult(error), ...(conflictFiles.length ? { error: `合并冲突，已中止合并：\n${conflictFiles.join("\n")}`, conflictFiles } : {}) };
     }
     task.mergedAtMs = Date.now();
-    git(repo, "worktree", "remove", task.worktree);
-    git(repo, "branch", "-d", task.branch);
+    try {
+      git(repo, "worktree", "remove", task.worktree);
+      git(repo, "branch", "-d", task.branch);
+    } catch (error) {
+      task.branchRetained = branchExists(repo, task.branch);
+      return { ok: true, merged: true, cleaned: false, cleanupWarning: errorResult(error).error, summary };
+    }
     task.cleanedAtMs = Date.now(); task.branchRetained = false;
     return { ok: true, merged: true, cleaned: true, summary };
   } catch (error) { return errorResult(error); }
@@ -114,10 +121,14 @@ export function mergeWorktree(task, title, confirm = false) {
 
 export function discardWorktree(task, force = false) {
   try {
-    const repo = managedRepo(task), summary = inspectWorktree(task);
+    const repo = managedRepo(task);
+    let summary;
+    try { summary = inspectWorktree(task); }
+    catch (error) { if (!force) throw error; }
     if (!force) return { ok: true, needsConfirm: true, summary };
-    git(repo, "worktree", "remove", "--force", task.worktree);
-    git(repo, "branch", "-D", task.branch);
+    if (existsSync(task.worktree)) git(repo, "worktree", "remove", "--force", task.worktree);
+    else git(repo, "worktree", "prune");
+    if (branchExists(repo, task.branch)) git(repo, "branch", "-D", task.branch);
     task.discardedAtMs = task.cleanedAtMs = Date.now(); task.branchRetained = false;
     return { ok: true, cleaned: true, discarded: true, branchRetained: false, summary };
   } catch (error) { return errorResult(error); }

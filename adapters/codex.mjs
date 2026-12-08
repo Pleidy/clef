@@ -120,6 +120,7 @@ export function buildCommand({
   effort = "",
   allowMcp = [],
   role = "worker",
+  selfContainedMcp = false,
 }) {
   const bin = resolveCodexBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly, sandbox });
@@ -146,6 +147,11 @@ export function buildCommand({
     }
   }
   if (isMaster) {
+    // Detached execution opts in; keep the legacy command-builder argv contract.
+    if (selfContainedMcp) disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
+      "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
+      "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
+      "-c", "mcp_servers.clef.tool_timeout_sec=43200");
     disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]');
   }
 
@@ -838,7 +844,7 @@ const integration = {
 
 export const descriptor = {
   install: CLI_INSTALL.codex, resolveBin: resolveCodexBin,
-  id: "codex", order: 10, aliases: [], label: "Codex", color: "#10a37f", binEnv: "CLEF_CODEX_BIN", binName: "codex",
+  id: "codex", order: 10, aliases: [], label: "Codex", color: "#2563eb", binEnv: "CLEF_CODEX_BIN", binName: "codex",
   catalog: { models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
     efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },

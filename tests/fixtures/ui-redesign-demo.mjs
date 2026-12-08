@@ -25,7 +25,7 @@ export async function seedUiRedesignDemo() {
   const store = await import("../../core/store.mjs");
   const now = Date.now(), cwd = join(root, "workspace");
   mkdirSync(cwd);
-  store.writeSettings({ defaultProvider: "codex", workspaceConflictPolicy: "queue", experimentalProviders: process.argv.includes("--capture-providers") });
+  store.writeSettings({ workspaceConflictPolicy: "queue", providers: Object.fromEntries(["codex", "claude", "antigravity", "opencode", "pi", "dsh"].map((id, i) => [id, { enabled: i < 3 || process.argv.includes("--capture-providers") }])) });
   const ids = { attention: "demo-attention", running: "demo-running", history: "demo-history", empty: "demo-empty" };
   const question = (text, riskLevel = "high", options = ["按原方案继续", "调整方案后继续"]) => ({ waitingInput: true, riskLevel, question: text, options, impact: "按选择推进当前协作任务", recommendedAction: riskLevel === "normal" ? "auto_answer_by_master" : "ask_user_first" });
   function record(masterId, id, patch) {
@@ -101,17 +101,14 @@ async function captureDemo(baseUrl, demo) {
       await cdp("Page.navigate", { url: `${baseUrl}/?sessionId=${master}` });
       await waitFor("typeof window.__agentBridgeSelect==='function' && document.querySelectorAll('.master-row').length===4");
       await evaluate(`document.querySelector('[data-workspace-view=hub]').click()`);
-      await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-flow-lines path').length>0");
+      await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-stage-progress').length>0");
       if (action) await evaluate(action);
       if (ready) await waitFor(ready);
       await evaluate("document.fonts.ready"); await sleep(250);
-      const audit = await evaluate(`(() => {const board=document.getElementById('hub-board'), cards=[...board.querySelectorAll('.hub-flow-card')].filter(n=>n.getBoundingClientRect().height), rows=[...document.querySelectorAll('.master-row')],filterRow=document.querySelector('.filter-bar-row'),filters=document.getElementById('provider-filters'),status=filterRow.querySelector('.compact-status');return {filterOverlap:filters.getBoundingClientRect().bottom>status.getBoundingClientRect().top,filterOverflow:getComputedStyle(filters).overflowX,filterWrap:getComputedStyle(filters).flexWrap,filtersComplete:[...filters.children].every(button=>{const b=button.getBoundingClientRect(),f=filters.getBoundingClientRect();return button.scrollWidth<=button.clientWidth&&b.left>=f.left-1&&b.right<=f.right+1&&b.top>=f.top-1&&b.bottom<=f.bottom+1}),visibleCardCount:document.querySelectorAll('#list-items .master-row,#list-items .session-row').length,sectionTitles:[...document.querySelectorAll('.list-section-head > span')].map(n=>n.textContent),viewport:innerWidth,boardOverflow:board.scrollWidth>board.clientWidth+1,rows:rows.map(n=>({height:n.getBoundingClientRect().height,metaAlign:getComputedStyle(n.querySelector('.chain-meta')).textAlign,metaOverflow:getComputedStyle(n.querySelector('.chain-meta')).textOverflow,metaLines:Math.round(n.querySelector('.chain-meta').getBoundingClientRect().height/parseFloat(getComputedStyle(n.querySelector('.chain-meta')).lineHeight))})),cards:cards.length,paths:board.querySelectorAll('.hub-flow-lines path').length,direction:getComputedStyle(board.querySelector('.hub-flow-diagram')).getPropertyValue('--flow-direction').trim()};})()`);
-      assert(!audit.filterOverlap && audit.filterOverflow === "visible" && audit.filterWrap === "wrap" && audit.filtersComplete, `${name}: provider filters overlap counts`);
-      assert(audit.rows.every((row) => row.metaAlign === "left" && row.metaOverflow === "ellipsis"), `${name}: sidebar metadata must align left and ellipsize`);
-      assert.equal(audit.sectionTitles[0], "进行中 / 待确认（4）");
+      const audit = await evaluate(`(() => {const board=document.getElementById('hub-board'), rows=[...document.querySelectorAll('.compact-session-row')];return {viewport:innerWidth,boardOverflow:board.scrollWidth>board.clientWidth+1,rows:rows.map(n=>({height:n.getBoundingClientRect().height,lines:n.children.length})),cards:board.querySelectorAll('.hub-task-card').length,steps:board.querySelectorAll('.hub-stage-step').length,filtersCollapsed:document.getElementById('sidebar-filter-menu').classList.contains('hidden')};})()`);
+      assert(audit.filtersCollapsed, `${name}: filters start collapsed`);
       assert(!audit.boardOverflow, `${name}: horizontal overflow`);
-      assert(audit.rows.every((row) => row.metaLines === 1 && row.height <= 65), `${name}: sidebar rows must stay compact`);
-      if (name === "03c-narrow") assert.equal(audit.direction, "vertical");
+      assert(audit.rows.every((row) => row.lines === 2 && row.height === 64), `${name}: shared compact rows`);
       if (name === "01-hub-attention") assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 3);
       if (name === "02-hub-running") {
         assert.equal(await evaluate("document.querySelectorAll('.hub-attention').length"), 0);
@@ -120,13 +117,13 @@ async function captureDemo(baseUrl, demo) {
       const png = await cdp("Page.captureScreenshot", { format: "png" });
       writeFileSync(join(output, `${name}.png`), Buffer.from(png.data, "base64"));
       screenshots.push({ file: `${name}.png`, viewport: [width, height], scale: 2, audit });
-      console.log(`SCREEN ${name}: ${audit.cards} cards, ${audit.paths} SVG paths, ${audit.direction}`);
+      console.log(`SCREEN ${name}: ${audit.cards} cards, ${audit.steps} stage steps`);
     }
     if (process.argv.includes("--capture-providers")) {
       const openTab = (tab) => `(async()=>{document.getElementById('btn-bridge-info').click();for(let i=0;i<100&&!document.querySelector('[data-settings-tab=${tab}]');i++)await new Promise(r=>setTimeout(r,100));document.querySelector('[data-settings-tab=${tab}]').click()})()`;
       await shot("09-settings-opencode", demo.ids.running, 1440, 1050, openTab("opencode"), "Boolean(document.querySelector('[data-zone=opencode] [data-action=launch-cli-auth]'))");
-      assert(await evaluate("document.querySelectorAll('#settings-nav [data-settings-tab]').length>=8 && document.getElementById('settings-experimental-providers').checked"));
-      await shot("10-new-providers", demo.ids.running, 1440, 1050, "(async()=>{document.getElementById('btn-new-session').click();for(let i=0;i<100&&!document.querySelector('[data-new-provider=opencode]');i++)await new Promise(r=>setTimeout(r,100));document.querySelector('[data-new-provider=opencode]').click()})()", "Boolean(document.querySelector('#new-provider-tabs [data-new-provider=dsh]'))");
+      assert(await evaluate("document.querySelectorAll('#settings-nav [data-settings-tab]').length===4 && document.querySelectorAll('#settings-cli-table .cli-provider').length===6"));
+      await shot("10-new-providers", demo.ids.running, 1440, 1050, "(async()=>{await window.__agentBridgeNewSession();document.getElementById('new-provider-button').click()})()", "Boolean(document.querySelector('#new-provider-menu [data-value=dsh]'))");
       await shot("11-integrations-providers", demo.ids.running, 1440, 1050, openTab("integrations"), "document.querySelectorAll('#settings-integrations-body .integration-row').length===6");
       writeFileSync(join(output, "stage4-exports.json"), JSON.stringify({ screenshots, javascriptExceptions: exceptions.length }, null, 2) + "\n");
       assert.equal(exceptions.length, 0, JSON.stringify(exceptions));

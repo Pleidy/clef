@@ -35,7 +35,7 @@ export function buildCommand(job) {
     patch.push({ id: "agent-default-model", config: { ...selection, ...(effort ? { reasoningEffort: effort } : {}) } });
   }
   const installed = integrationText(join(process.env.DSH_HOME || join(homedir(), ".dsh"), "cordis.patch.yml"));
-  const hasClef = installed.includes("# clef-mcp:begin") || /"id"\s*:\s*"clef-mcp"/.test(installed);
+  const hasClef = hasClefIntegration(installed);
   if (permission !== "read-only") {
     const entry = mcpEntry(process.execPath, join(APP_ROOT, "mcp/server.mjs"), {
     AGENT_BRIDGE_ROLE: role, CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
@@ -82,10 +82,10 @@ export function parseStreamLine(raw, ctx) {
     out.push({ type: "action", id: raw.callId, kind: raw.tool === "bash" ? "commandExecution" : /write|edit|patch/.test(raw.tool) ? "fileChange" : "toolCall", label: raw.tool, detail: JSON.stringify(raw.input), status: "running" });
   }
   if (raw.type === "tool_result") {
-    const tool = ctx.tools?.[raw.callId] || {}, detail = [raw.result, typeof raw.error === "string" ? raw.error : JSON.stringify(raw.error || "")].filter(Boolean).join("\n");
+    const tool = ctx.tools?.[raw.callId] || {}, detail = [raw.result, raw.error ? typeof raw.error === "string" ? raw.error : JSON.stringify(raw.error) : ""].filter(Boolean).join("\n");
     const denied = /permission|denied|not allowed|approval|sandbox|EACCES/i.test(detail) && raw.status === "error";
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: tool.name, tool_input: tool.input, reason: detail });
-    out.push({ type: "action", id: raw.callId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : /write|edit|patch/.test(tool.name) ? "fileChange" : "toolCall", label: tool.name || "工具调用", detail, status: denied ? "denied" : raw.status });
+    out.push({ type: "action", id: raw.callId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : /write|edit|patch/.test(tool.name) ? "fileChange" : "toolCall", label: tool.name || "工具调用", detail: JSON.stringify(tool.input), output: detail, denied: Boolean(denied), status: denied ? "denied" : raw.status });
   }
   if (raw.type === "status" && raw.phase === "step_end" && raw.usage) {
     ctx.usage = ctx.usage ? Object.fromEntries([...new Set([...Object.keys(ctx.usage), ...Object.keys(raw.usage)])].map((key) => [key, (ctx.usage[key] || 0) + (raw.usage[key] || 0)])) : raw.usage;
@@ -103,10 +103,11 @@ export async function authProbe({ env, run, settingsReader, installation, home }
   } catch (error) { return { provider: "dsh", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "warn", summary: error.code === "ENOENT" ? "未安装 dsh CLI" : "dsh 运行状态暂未确认", detail: "要求 Node ≥24.9；安装后重新检测，也可在 API Key 服务商中配置模型来源。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
 }
 const START = "# clef-mcp:begin", END = "# clef-mcp:end";
-function integrationText(file) { try { return readFileSync(file, "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; } }
+function integrationText(file, tolerant = false) { try { return readFileSync(file, "utf8"); } catch (error) { if (tolerant || error.code === "ENOENT") return ""; throw error; } }
+const hasClefIntegration = (text) => text.includes(START) || /(?:"id"\s*:\s*"clef-mcp"|\bid\s*:\s*['"]?clef-mcp['"]?(?=\s|$))/m.test(text);
 const integration = {
   files: (home) => ({ dsh: join(process.env.DSH_HOME || join(home, ".dsh"), "cordis.patch.yml") }),
-  state: ({ files }) => { const text = integrationText(files.dsh); const enabled = text.includes(START) || /"id"\s*:\s*"clef-mcp"/.test(text); return { mcp: enabled, enabled }; },
+  state: ({ files }) => { const text = integrationText(files.dsh, true); const enabled = hasClefIntegration(text); return { mcp: enabled, enabled }; },
   async change({ files, enabled, nodePath, serverPath, atomicJson }) {
     const file = files.dsh, text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
     const { readSettings } = await import("../core/store.mjs");
@@ -126,7 +127,7 @@ const integration = {
 };
 export const descriptor = {
   install: CLI_INSTALL.dsh, resolveBin: resolveDshBin,
-  id: "dsh", order: 60, aliases: [], label: "dsh", color: "#2563eb", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
+  id: "dsh", order: 60, aliases: [], label: "dsh", color: "#16869b", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
   catalog: { models: ["", "deepseek-v4-pro", "deepseek-flash"], efforts: ["", "off", "low", "high", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },
   normalizeProfile: (src) => ({ allowSessionLogUpload: src.allowSessionLogUpload === true }),

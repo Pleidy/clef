@@ -28,7 +28,13 @@ export function migrateLineage(session, sessions = {}) {
   const seen = new Set([session.sessionId]);
   while (!(root.rootSessionId === root.sessionId && root.depth === 1)) {
     const parent = sessions[root.parentSessionId];
-    if (!parent || isDispatchMaster(parent)) break;
+    if (!parent) {
+      const originalRoot = sessions[session.rootSessionId];
+      // A depth-0 legacy Worker still needs the migration below.
+      if (originalRoot?.depth === 1 && !isDispatchMaster(originalRoot)) return { ...session, promptHash };
+      break;
+    }
+    if (isDispatchMaster(parent)) break;
     if (seen.has(parent.sessionId)) throw new Error("派发祖先链存在环路");
     seen.add(parent.sessionId); root = parent; depth++;
   }

@@ -47,37 +47,30 @@
         </div>
       </header>
 
-      <!-- Compact 2-Row Filter Block -->
       <div class="filter-panel">
         <div class="search-row">
           <div class="search-box">
-            <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="M10.5 10.5L13.5 13.5" stroke-linecap="round" />
-            </svg>
-            <input id="input-search" type="search" placeholder="搜索标题、项目或 ID…" autocomplete="off" />
-            <div class="seg-tabs source-tabs compact-source" role="tablist" aria-label="会话来源">
-              <button class="seg-tab source-tab active" data-source="bridge" role="tab">桥接</button>
-              <button class="seg-tab source-tab" data-source="native" role="tab">原生</button>
-              <button class="seg-tab source-tab" data-source="all" role="tab">全部</button>
-            </div>
+            <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13.5 13.5" stroke-linecap="round"/></svg>
+            <input id="input-search" type="search" aria-label="搜索会话" placeholder="搜索标题、项目或 ID…" autocomplete="off" />
           </div>
+          <button id="btn-sidebar-filters" type="button" class="sidebar-filter-button" aria-label="筛选会话" aria-expanded="false" aria-controls="sidebar-filter-menu">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--bg)"/><circle cx="16" cy="12" r="2" fill="var(--bg)"/><circle cx="8" cy="18" r="2" fill="var(--bg)"/></svg>
+            <span id="sidebar-filter-count" class="sidebar-filter-count hidden"></span>
+          </button>
         </div>
-
-        <!-- Scope switch shown ONLY when masterSessionId is present in URL -->
-        <div id="scope-row" class="seg-tabs scope-row hidden" role="tablist" aria-label="会话范围">
-          <button class="seg-tab scope-tab active" data-scope="current" role="tab">当前主会话</button>
-          <button class="seg-tab scope-tab" data-scope="all" role="tab">全部主会话</button>
+        <div id="sidebar-filter-summary" class="sidebar-filter-summary"><span id="sidebar-filter-summary-text">桥接会话 · 0</span><button type="button" class="link-btn hidden" id="btn-sidebar-filters-reset">重置</button></div>
+        <div id="sidebar-filter-menu" class="sidebar-filter-menu hidden" role="dialog" aria-label="筛选会话">
+          <div class="sidebar-filter-menu-head">筛选会话 <button type="button" class="link-btn" data-action="reset-sidebar-filters">重置</button></div>
+          <div class="sidebar-filter-group"><span>来源</span><div class="sidebar-filter-choices source-tabs" role="group" aria-label="会话来源">
+            <button type="button" class="source-tab active" data-source="bridge">桥接</button><button type="button" class="source-tab" data-source="native">原生</button><button type="button" class="source-tab" data-source="all">全部</button>
+          </div></div>
+          <div class="sidebar-filter-group"><span>执行端</span><div id="provider-filters" class="sidebar-filter-choices" role="group" aria-label="执行端筛选"></div></div>
+          <div class="sidebar-filter-group"><span>状态</span><div class="sidebar-filter-choices status-tabs" role="group" aria-label="状态筛选">
+            <button type="button" class="status-tab active" data-status="all">全部 <span class="tab-count" id="cnt-all">0</span></button><button type="button" class="status-tab" data-status="active">当前 <span class="tab-count" id="cnt-active">0</span></button><button type="button" class="status-tab" data-status="history">历史 <span class="tab-count" id="cnt-history">0</span></button>
+          </div></div>
+          <div class="sidebar-filter-menu-footer"><span>更改即生效</span><span>Esc 关闭</span></div>
         </div>
-
-        <div class="filter-bar-row">
-          <div id="provider-filters" class="chip-row" role="group" aria-label="主会话 CLI 分类"></div>
-          <div class="seg-tabs status-tabs compact-status" role="tablist" aria-label="状态筛选">
-            <button class="seg-tab status-tab active" data-status="all" role="tab" title="全部会话">全 <span class="tab-count" id="cnt-all">0</span></button>
-            <button class="seg-tab status-tab" data-status="active" role="tab" title="进行中">● <span class="tab-count" id="cnt-active">0</span></button>
-            <button class="seg-tab status-tab" data-status="history" role="tab" title="历史">历 <span class="tab-count" id="cnt-history">0</span></button>
-          </div>
-        </div>
+        <div id="scope-row" class="seg-tabs scope-row hidden" role="tablist" aria-label="会话范围"><button class="seg-tab scope-tab active" data-scope="current" role="tab">当前主会话</button><button class="seg-tab scope-tab" data-scope="all" role="tab">全部主会话</button></div>
       </div>
 
       <div class="list-scroll" id="list-scroll">
@@ -259,71 +252,40 @@
         <form id="new-session-form" class="new-chat-layout">
           <div class="new-chat-stage">
             <div class="new-chat-hero">
-              <img src="/favicon.png" class="new-hero-logo" alt="" width="44" height="44" />
-              <h2 class="new-chat-heading">发起新的协作任务</h2>
-              <p class="new-chat-lead">快捷档位仅切换对应的默认模型与思考强度，不限制执行权限（均可用于出方案或直接构建）；实际权限由下方权限选择器独立控制</p>
+              <img src="/favicon.png" class="new-hero-logo" alt="" width="40" height="40" />
+              <h2 class="new-chat-heading">我们应该在 <button type="button" id="new-project-name" data-new-menu="folder" aria-controls="new-folder-menu" aria-expanded="false">此项目</button> 中做些什么？</h2>
+              <p class="new-chat-lead">把想法交给合适的执行端，协作从这里开始。</p>
             </div>
-
-            <!-- Top Quick Provider & Model Tier Switcher -->
-            <div class="new-switcher-row">
-              <div id="new-provider-tabs" class="prov-tabs" role="tablist" aria-label="选择服务商"></div>
-              <div id="new-mode-tabs" class="mode-seg" role="tablist" aria-label="模型档位预设">
-                <button type="button" class="mode-tab active" data-new-mode="standard" title="仅套用「劳工模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-standard"></span>劳工模式</button>
-                <button type="button" class="mode-tab" data-new-mode="deep" title="仅套用「烧脑模式」模型与思考强度预设，不影响执行权限"><span class="tier-dot is-deep"></span>烧脑模式</button>
+            <div class="new-folder-row">
+              <button type="button" id="new-folder-button" class="new-folder-chip" data-new-menu="folder" aria-expanded="false" aria-controls="new-folder-menu"><span>▱ 此计算机</span><span>·</span><strong id="new-folder-name">选择文件夹</strong><span class="new-chevron">⌄</span></button>
+              <div id="new-folder-menu" class="new-menu new-folder-menu hidden" role="dialog" aria-label="工作目录">
+                <div class="new-menu-label">最近目录</div><div id="new-recent-cwds"></div>
+                <div class="new-menu-divider"></div>
+                <button id="btn-pick-directory" type="button" class="new-menu-item hidden">▱ 选择文件夹…</button>
+                <button type="button" class="new-menu-item" id="btn-new-manual-cwd">⌘ 手动输入路径…</button>
+                <div id="new-manual-cwd" class="new-manual-cwd hidden"><label for="new-cwd">工作目录</label><div><input id="new-cwd" type="text" placeholder="输入已存在的绝对目录路径" autocomplete="off" /><button type="button" id="btn-new-apply-cwd" class="copy-btn">选择</button></div></div>
               </div>
-              <!-- Native selects kept synced for accessibility, custom providers & tests -->
-              <select id="new-task-mode" class="sr-select" title="模型档位预设" aria-label="模型档位预设">
-                <option value="standard">劳工模式</option><option value="deep">烧脑模式</option>
-              </select>
-              <select id="new-provider" class="sr-select" title="模型服务商" aria-label="模型服务商"></select>
-              <label id="new-driver-field" class="new-driver-field hidden">执行端 <select id="new-driver" class="pill-select" aria-label="执行端"></select></label>
-              <span id="new-driver-summary" class="form-hint hidden"></span>
             </div>
-
-            <!-- Flagship Floating Composer Card -->
+            <div id="new-provider-empty" class="cli-new-empty hidden"><span class="new-empty-icon" aria-hidden="true">⌘</span><div><h2>还没有已启用的执行端</h2><p>先开启一个本机 CLI；API Key 服务商也需要兼容的已启用端。</p></div><button type="button" class="link-btn" data-action="open-settings-tab" data-tab="providers">前往执行端设置 →</button></div>
             <div class="new-chat-composer-wrap">
               <div class="new-chat-composer">
-                <div class="new-cwd-card">
-                  <div class="new-cwd-main">
-                    <span class="new-field-label">工作目录</span>
-                    <input id="new-cwd" type="text" placeholder="输入或选择已存在的绝对目录路径，如 /Users/..." required autocomplete="off" />
-                    <button id="btn-pick-directory" type="button" class="copy-btn hidden">选择目录…</button>
-                  </div>
-                  <div id="new-recent-cwds" class="recent-cwds hidden"></div>
-                </div>
-
-                <div class="new-title-row">
-                  <input id="new-title" type="text" maxlength="200" placeholder="会话标题（可选，留空自动按规范命名）" autocomplete="off" />
-                </div>
-
-                <textarea id="new-prompt" rows="5" maxlength="100000" required placeholder="输入你的需求、任务指令或需要排查的问题…（⌘ / Ctrl + Enter 发送）"></textarea>
-
+                <button type="button" id="btn-new-title" class="new-add-title" aria-expanded="false" aria-controls="new-title">＋ 添加标题（可选）</button>
+                <input id="new-title" class="new-title-input hidden" type="text" maxlength="200" aria-label="会话标题（可选）" placeholder="会话标题（可选，留空自动命名）" autocomplete="off" />
+                <label class="sr-only" for="new-prompt">任务指令</label>
+                <textarea id="new-prompt" rows="5" maxlength="100000" required placeholder="描述你的需求、想法，或要解决的问题…"></textarea>
                 <div class="new-chat-toolbar">
-                  <div class="new-chat-controls">
-                    <select id="new-model" class="pill-select" title="模型" aria-label="模型"></select>
-                    <button id="btn-new-model-refresh" type="button" class="icon-pill-btn" title="刷新模型列表" aria-label="刷新模型列表">↻</button>
-                    <input id="new-model-custom" type="text" class="pill-input hidden" maxlength="160" placeholder="输入自定义模型名" aria-label="自定义模型名" />
-                    <select id="new-effort" class="pill-select" title="思考强度" aria-label="思考强度"></select>
-                    <select id="new-permission" class="pill-select" title="权限模式" aria-label="权限模式">
-                      <option value="auto" selected>自动（Auto）</option>
-                      <option value="read-only">只读（Read-only）</option>
-                      <option value="accept-edits">允许编辑（Accept-edits）</option>
-                      <option value="turbo">Turbo · 绕过审批与沙箱</option>
-                    </select>
-                    <label class="master-check" title="开启后本会话作为平台主会话，可通过 Clef 调度其他服务商">
-                      <input id="new-as-master" type="checkbox" checked />
-                      <span>主会话编排</span>
-                    </label>
-                  </div>
-                  <button id="btn-start-session" type="submit" class="send-btn launch-btn">发起会话 <span class="kbd-hint">⌘↵</span></button>
+                  <button type="button" class="new-plus" aria-label="添加（预留）" disabled>＋</button>
+                  <div class="new-picker permission-picker"><select id="new-permission" class="hidden" aria-label="权限模式"><option value="read-only">只读</option><option value="accept-edits">允许编辑</option><option value="auto" selected>自动</option><option value="turbo">Turbo</option></select><button type="button" id="new-permission-button" class="new-control permission" data-new-menu="permission" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-permission-menu">自动</button><div id="new-permission-menu" class="new-menu hidden" role="listbox" aria-label="执行权限"></div></div>
+                  <span class="new-toolbar-spacer"></span>
+                  <div class="new-picker provider-picker"><select id="new-provider" class="hidden" aria-label="执行端"></select><button type="button" id="new-provider-button" class="new-control" data-new-menu="provider" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-provider-menu">执行端</button><div id="new-provider-menu" class="new-menu hidden" role="listbox" aria-label="执行端与 API Key 服务商"></div></div>
+                  <div class="new-picker model-picker"><select id="new-model" class="hidden" aria-label="模型"></select><button type="button" id="new-model-button" class="new-control" data-new-menu="model" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-model-menu">模型</button><div id="new-model-menu" class="new-menu hidden" role="dialog" aria-label="选择模型"><div class="new-menu-label"><span id="new-model-menu-label">模型</span><button id="btn-new-model-refresh" type="button" class="icon-pill-btn" aria-label="刷新模型列表" title="刷新模型列表">↻</button></div><input id="new-model-search" class="new-menu-search" type="search" placeholder="搜索模型…" aria-label="搜索模型" /><div id="new-model-options" class="new-model-options" role="listbox" aria-label="可用模型"></div><div class="new-menu-divider"></div><button type="button" id="btn-new-custom-model" class="new-menu-item">＋ 输入自定义模型…</button><div id="new-model-custom-row" class="new-manual-cwd hidden"><label for="new-model-custom">自定义模型名</label><div><input id="new-model-custom" type="text" maxlength="160" placeholder="输入自定义模型名" /><button type="button" class="copy-btn" id="btn-new-apply-model">选择</button></div></div></div></div>
+                  <div class="new-picker effort-picker"><select id="new-effort" class="hidden" aria-label="思考强度"></select><button type="button" id="new-effort-button" class="new-control effort" data-new-menu="effort" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-effort-menu">思考强度</button><div id="new-effort-menu" class="new-menu hidden" role="listbox" aria-label="思考强度"></div></div>
+                  <button id="btn-start-session" type="submit" class="new-send" aria-label="发起主会话" title="发送（⌘↵）"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
                 </div>
               </div>
-              <div id="new-permission-warning" class="permission-notice hidden" role="alert"></div>
+              <div class="new-send-hint"><span>⇧↵ 换行</span><span>⌘↵ 发送</span></div>
               <div id="new-session-error" class="form-error hidden" role="alert"></div>
             </div>
-
-            <!-- Live CLI Auth Status Strip -->
-            <div id="new-auth-hint" class="new-auth-hint hidden"></div>
           </div>
         </form>
       </div>
@@ -354,28 +316,12 @@
         <div class="settings-shell">
           <!-- Left Fixed Navigation -->
           <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
-            <div class="snav-group">
-              <div class="snav-title">内置 CLI</div>
-              <div id="settings-nav-builtin"></div>
-            </div>
-            <div class="snav-group">
-              <div class="snav-title">自定义 API 服务商</div>
-              <div id="settings-nav-custom"></div>
-              <button id="btn-add-custom-provider" type="button" class="snav-add-btn">+ 新增 API Key 服务商</button>
-            </div>
-            <div class="snav-divider"></div>
-            <div class="snav-group">
-              <div class="snav-title">平台与治理</div>
-              <button type="button" class="snav-item" data-settings-tab="general"><span class="snav-left">常规</span></button>
-              <button type="button" class="snav-item" data-settings-tab="integrations">
-                <span class="snav-left">多端 MCP 接入</span>
-                <span class="snav-meta" id="snav-mcp-badge"></span>
-              </button>
-              <button type="button" class="snav-item" data-settings-tab="system">
-                <span class="snav-left">版本更新</span>
-                <span class="snav-meta" id="snav-update-badge">v1.1.0</span>
-              </button>
-            </div>
+            <div class="snav-title">设置</div>
+            <button type="button" class="snav-item active" data-settings-tab="providers"><span class="snav-left">▦ 执行端</span><span id="settings-enabled-count" class="snav-badge is-default">0/6</span></button>
+            <button type="button" class="snav-item" data-settings-tab="general"><span class="snav-left">☷ 常规</span></button>
+            <button type="button" class="snav-item" data-settings-tab="integrations"><span class="snav-left">↗ 多端 MCP 接入</span><span class="snav-meta" id="snav-mcp-badge"></span></button>
+            <button type="button" class="snav-item" data-settings-tab="system"><span class="snav-left">↓ 版本更新</span><span class="snav-meta" id="snav-update-badge">v1.1.0</span></button>
+            <div class="snav-divider"></div><p class="nav-note">本机 CLI 与 API Key 服务商<br>在「执行端」中统一管理。</p>
           </nav>
 
           <dialog id="custom-provider-picker" class="split-picker provider-template-picker" aria-labelledby="custom-provider-picker-title">
@@ -394,8 +340,6 @@
                   <div class="sp-hero"><div><h2>常规</h2><p>新建会话与工作区协作的默认行为。</p></div></div>
                   <div class="general-settings-card">
                     <h3>新建会话与执行</h3>
-                    <label class="general-setting-row"><span><strong>实验性执行端</strong><small>显示 OpenCode、pi 和 dsh 的新建、设置与集成入口。</small></span><input id="settings-experimental-providers" type="checkbox" /></label>
-                    <label class="general-setting-row"><span><strong>默认执行端</strong><small>新建会话时默认选择的本机执行端。</small></span><select id="settings-default-provider" aria-label="默认执行端"></select></label>
                     <label class="general-setting-row"><span><strong>同工作区并发冲突默认策略</strong><small>多个写入任务使用同一工作区时的处理方式。</small></span><select id="settings-conflict-policy"><option value="queue">默认排队</option><option value="worktree">独立 worktree</option></select></label>
                   </div>
                   <div id="settings-general-extensions" class="general-settings-card">
@@ -407,8 +351,12 @@
                 </section>
 
                 <section id="settings-pane-providers" class="settings-pane">
-                  <div id="settings-providers-body" class="provider-zones"></div>
-                  <div id="settings-custom-providers-body" class="provider-zones"></div>
+                  <header class="cli-heading"><div><h1>执行端</h1><p>管理本机 CLI 的安装、启用与运行配置。</p></div><span id="cli-enabled-summary" class="cli-pill blue"></span></header>
+                  <div id="cli-first-run" class="cli-first-run hidden"><div><h3>启用你的第一个执行端</h3><p>六个执行端默认全部关闭。安装好 CLI 后，再打开对应开关。<br>检测通过即可开始；未安装时会在当前行给出安装方式。</p></div><button type="button" class="copy-btn cli-btn cli-primary" data-cli-action="enable" data-provider="codex">检测并启用 Codex →</button></div>
+                  <div class="cli-section-head"><h2>本机 CLI <span class="count">6 个执行端</span></h2><button type="button" class="cli-link quiet" data-cli-action="detect-all">↻ 检测全部</button></div>
+                  <div id="settings-cli-table" class="cli-table"></div>
+                  <div class="cli-footnote"><span>未登录不影响开启；未安装或版本不满足时，开关保持关闭。</span><span>启用状态自动保存</span></div>
+                  <section class="cli-custom"><div class="cli-section-head"><div><h2>自定义 API Key 服务商</h2><p>使用自己的 API Key，仍需选择一个已启用且兼容的执行端。</p></div><button id="btn-add-custom-provider" type="button" class="copy-btn cli-btn">+ 新增服务商</button></div><div id="settings-custom-list"></div></section>
                 </section>
 
                 <section id="settings-pane-integrations" class="settings-pane hidden">
@@ -435,19 +383,24 @@
               </div>
             </div>
 
-            <!-- Sticky Save Footer -->
-            <footer class="settings-footer" id="settings-footer">
+            <footer class="settings-footer"><span class="settings-footer-note">配置仅保存于本机 ~/.clef/state/settings.json</span><button id="btn-save-general" type="button" class="send-btn hidden">保存配置</button></footer>
+          </div>
+        </div>
+        <div id="cli-drawer-shade" class="cli-drawer-shade hidden" data-cli-action="close-detail"></div>
+        <aside id="cli-detail-drawer" class="cli-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="cli-detail-title">
+          <header class="cli-drawer-head"><div class="cli-identity"><span id="cli-detail-mark" class="cli-mark"></span><div><h2 id="cli-detail-title"></h2><p id="cli-detail-subtitle"></p></div></div><button type="button" class="cli-link quiet" data-cli-action="close-detail" aria-label="关闭详细配置">✕</button></header>
+          <div class="cli-drawer-body"><div id="settings-providers-body" class="provider-zones"></div><div id="settings-custom-providers-body" class="provider-zones"></div></div>
+          <footer class="cli-drawer-footer" id="settings-footer">
               <div class="settings-footer-left">
-                <span class="settings-footer-note">配置以 0600 权限本地持久化至 ~/.clef/state/settings.json</span>
+                <span class="settings-footer-note">详细配置修改后保存；启用状态已单独保存。</span>
                 <span id="settings-save-msg" class="composer-msg hidden" role="status"></span>
               </div>
               <div class="settings-footer-actions">
                 <button id="btn-reset-settings" type="button" class="copy-btn">重置更改</button>
                 <button id="btn-save-settings" type="button" class="send-btn">保存配置</button>
               </div>
-            </footer>
-          </div>
-        </div>
+          </footer>
+        </aside>
       </div>
     </section>
   </div>

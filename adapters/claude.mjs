@@ -613,7 +613,7 @@ const integration = {
 
 export const descriptor = {
   install: CLI_INSTALL.claude, resolveBin: resolveClaudeBin,
-  id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#d97757", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
+  id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#c66d40", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
   catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
     extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },

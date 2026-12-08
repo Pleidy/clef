@@ -34,8 +34,15 @@ if (args[0] === "--fixture-grandchild") {
     register(process.pid, process.ppid, process.ppid, `${process.execPath} ${self}`);
     appendFileSync(join(root, "invocations.jsonl"), JSON.stringify({ session, provider, pid: process.pid, workerPid: process.ppid, prompt, args, disableAutoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE }) + "\n");
     const fail = prompt.includes("FIXTURE_QUOTA") || prompt.includes("FIXTURE_SIGNED_OUT");
+    // Echo the task, rather than turning the injected protocol example into a real question.
+    let taskPrompt = prompt;
+    while (/^\[(执行规范|行为约束|分析约束|只读约束)\]/.test(taskPrompt)) {
+      const end = taskPrompt.indexOf("\n\n");
+      if (end < 0) break;
+      taskPrompt = taskPrompt.slice(end + 2);
+    }
     const finish = () => {
-      const message = prompt.includes("FIXTURE_SIGNED_OUT") ? "OAuth token has expired. Please run /login" : fail ? "You've hit your usage limit. Try again at 2026-12-08T00:00:00Z" : prompt.includes("FIXTURE_QUESTION") ? '<agent_bridge_question risk="normal">{"question":"Continue?","options":["yes","no"]}</agent_bridge_question>' : `OK: ${prompt.slice(-200)}`;
+      const message = prompt.includes("FIXTURE_SIGNED_OUT") ? "OAuth token has expired. Please run /login" : fail ? "You've hit your usage limit. Try again at 2026-12-08T00:00:00Z" : prompt.includes("FIXTURE_QUESTION") ? '<agent_bridge_question risk="normal">{"question":"Continue?","options":["yes","no"]}</agent_bridge_question>' : `OK: ${taskPrompt.slice(-200)}`;
       if (provider === "codex") {
         emit(fail ? { type: "turn.failed", error: { message } } : { type: "item.completed", item: { type: "agent_message", text: message } });
         if (!fail) emit({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 1 } });

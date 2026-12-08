@@ -35,7 +35,7 @@ const { parseAgyUsageText, createCliAuth } = await import("../core/cli-auth.mjs"
 const agy = await import("../adapters/antigravity.mjs"), claude = await import("../adapters/claude.mjs"), codex = await import("../adapters/codex.mjs");
 const { waitForTargets } = await import("../core/wait.mjs");
 const { server, buildSingleDetail } = await import("../monitor/server.mjs");
-store.writeSettings({ providers: { codex: { plan: { model: "", effort: "" }, build: { model: "", effort: "" } } } });
+store.writeSettings({ providers: { claude: { enabled: true }, antigravity: { enabled: true }, codex: { enabled: true, plan: { model: "", effort: "" }, build: { model: "", effort: "" } } } });
 await new Promise((resolve) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const page = await (await fetch(base)).text();

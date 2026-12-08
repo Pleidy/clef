@@ -800,3 +800,58 @@ tests/workspace-selftest.mjs
 - `agent_batch` 的 `isolation: auto` 不再为每个可写任务预建工作树：任务直接在原目录修改；冲突策略为 auto 时，批量任务改用 worktree 冲突策略，启动时若同一检出已有其他写入会话，才为该任务创建工作树。显式 `isolation: worktree` 仍强制独立。
 - 冲突以"同一检出是否有其他会话正在写入"判定：启动前无法得知会话将修改哪些文件，因此不做文件级判断。
 - 测试：单个 batch 任务直接修改原目录；两个并发写入任务中只有冲突的一个获得工作树；已有写入会话时两个任务都隔离。
+
+
+### 6. 设置 · 执行端统一版面 v1（2026-12-08）
+
+- 按 `docs/design/settings-cli-v1/README.md` 的布局、状态流转与后端能力实现，并对照全部 16 张 PNG、16 份 HTML 和共享 CSS。设计目录只读，产品不引用其中的资源；执行端识别色、状态胶囊、行内面板与 660px 抽屉样式并入 `monitor/styles.css`，覆盖浅色与系统深色。
+- 设置占满工作区，左侧改为「执行端 n/6 / 常规 / 多端 MCP 接入 / 版本更新」。六端紧凑列表含默认项、安装/授权状态、实测版本与独立 npm 最新版、即时启用开关。最多一个行内安装/更新/依赖面板，使用页内完整命令二次确认，提供真实阶段、日志、取消、失败与完成状态；重新进入设置可恢复任务。自定义 API Key 服务商保留新增与配置入口。
+- 原有端专属配置完整保留在右侧抽屉：授权/重新授权、用量窗口、两组模型/强度预设和刷新、权限、默认目录、主会话编排、行为纠偏、Claude 认证与代理偏好、dsh 日志上传偏好。详细配置继续显式保存，启用与默认项单独即时保存。新建全关空状态提供设置入口与禁用发起按钮。
+- 迁移采用用户确认的规则：不存在 settings.json 时六端 enabled=false、默认空；已有配置且完全没有 enabled 字段时一次性保留 Codex/Claude/Antigravity 开启，OpenCode/pi/dsh 仅在旧 experimentalProviders=true 时开启。写入迁移结果并丢弃旧开关，保留模型、权限及自定义服务商等配置。只要已有任一逐端 enabled 字段就不再执行旧开关迁移。
+- 可用端、MCP 枚举、模型/集成目录与新建选择统一按 enabled 过滤。默认仅接受已启用端或空；首次开启不设置默认，关闭默认端清空，未指定时按 PROVIDER_IDS 顺序选择首个已启用端。新建、批次、review、嵌套派发与 fork 拒绝禁用端并返回「在 Clef 设置 → 执行端中开启」；已运行任务与既有会话续接不因禁用而被拒。自定义服务商默认驱动须已启用且协议兼容，无兼容端可先保存空默认。
+- `core/provider-install.mjs` 复用 CLI 探测并管理登记计划、安装任务及 npm 版本缓存。CLI_INSTALL 补充稳定 method ID、来源、npm 包/更新命令、Node 依赖和手动更新命令。安装支持全部登记方式；一键更新仅支持探测到的 npm 来源，其它来源只复制手动命令。Node、npm/Homebrew/curl/解释器前置检查在计划阶段完成；前端命令字符串和任意 method ID 均拒绝。
+- 安装使用当前用户 `$SHELL -lc` 和独立进程组，15 分钟超时、进程组取消/升级终止、退出码和内存任务日志（设置页重开可读）。输出在流式发布前对继承环境和已保存 API Key 脱敏，覆盖跨块、JSON/URL 转义形式。成功后自动清缓存并重新探测；只在满足要求且本次由开启触发或原本已启用时开启，未登录只提示。
+- 新增接口：`POST /api/providers/enable`、`POST /api/providers/install-plan`、`POST /api/providers/install`、`POST /api/providers/install-cancel`、`GET /api/providers/tasks`、`GET /api/providers/latest?provider=...`。`GET /api/cli-auth` 增加 `all=1`；启用/安装/更新/重新检测/检测全部均清除认证及集成缓存，并阻止旧认证探测回写已失效缓存；前端逐端探测序号也会忽略较早返回的旧请求。npm 最新版查询有 8 秒超时与 5 分钟缓存，失败显示「最新版暂未确认」，独立于最低/已测试版本。
+- README 中英文同步说明启用、迁移、默认与安装行为。测试 fixtures 显式声明已启用的测试执行端，保留现有 v1.1.x 审计修复；没有安装依赖、执行真实安装、提交或推送。
+
+验证：
+
+- 集中运行一次 `node tests/run-regressions.mjs all`：日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-Bm3EmR`。首轮 12 个脚本通过，6 个失败，Chrome 冒烟 1 个受阻。失败项中旧 fixtures/断言已按 enabled 和新布局更新，只定向补跑失败项及后续变更直接涉及的用例，没有重复全量回归。
+- 最终累计 **17/19 个脚本通过，103 组 PASS**：agy-stdin-smoke、audit-fixes-selftest、cli-install-selftest、desktop-selftest、desktop-ui-selftest、mcp-progress-selftest、nested-dispatch-selftest、optimization-selftest、provider-enable-selftest、provider-equivalence-selftest、provider-migration-selftest、providers-selftest、registry-selftest、startup-timing-selftest、v3-selftest、workspace-selftest、worktrees-selftest。
+- 新增 provider-enable-selftest 4 组：全新/旧配置/一次性迁移、保留配置与密钥、禁用后新建/批次/fork 拒绝而真实 fake worker 可续接、默认清空和回落、自定义驱动、启用状态门槛、登记命令边界、Node 前置不满足无计划、npm 更新来源、缓存失败降级、假安装自动探测开启、重新探测不满足保持关闭、日志脱敏、并发互斥、取消和超时。全程临时目录与 fake CLI/假命令，无联网安装。最终日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-settings-cli-R1gdH5`。
+- desktop-ui-selftest **20 组通过**，包含原审计用例与新增真实前端交互：失败开启保持关闭、单行内面板、脚本命令页内确认后才按 ID 启动、日志与重开恢复、取消、未登录允许开启、新建全关禁用、逐端选择和详情抽屉、深浅色变量及产品无设计目录引用，并验证较早发出的探测请求晚返回时不能覆盖新状态。最终日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-settings-cli-Uuh3xB`。
+- 其余定向补跑：desktop-selftest 8 组（`clef-settings-cli-uVTORt`），mcp-progress-selftest 1 组（`clef-settings-cli-TA2TU3`），optimization-selftest 8 组（`clef-settings-cli-0bqaFp`），v3-selftest 11 组（`clef-settings-cli-Ddts41`）。以上目录均在同一系统临时目录根。
+- **需主会话宿主环境补跑两项**：desktop-ui-smoke 未能启动 Chrome DevTools，按要求没有重试浏览器；monitor-startup-selftest 报监听服务未在 6 秒内就绪，且沙箱实测 `/bin/ps -p $$ -o comm=` 为 Operation not permitted，无法完成监听 PID 验证与重启验收。未放宽进程验证，也未绕过沙箱。产品浏览器截图/视觉验收须随宿主冒烟补做。
+- 相关 JS 语法检查、`git diff --check` 通过；未修改 docs/design 下任何文件。
+
+本轮实际改动文件（其余工作区已有 M 文件保持原修复）：
+
+- 产品：`adapters/index.mjs`；`core/{store,runner,cli-auth,cli-install,integrations,provider-install}.mjs`；`mcp/server.mjs`；`monitor/{app.js,index.html,server.mjs,styles.css}`。
+- 测试：`tests/{audit-fixes,cli-install,desktop,desktop-ui,mcp-progress,optimization,provider-enable,provider-equivalence,provider-migration,providers,registry,v3}-selftest.mjs`、`tests/desktop-ui-smoke.mjs`；`tests/fixtures/{environment,provider-live,ui-redesign-demo}.mjs`。
+- 文档：`README.md`、`README.zh-CN.md`、`docs/impl-log.md`。没有修改设计稿与快照 fixture JSON。
+
+
+### 7. 已确认 UI v3 实施（2026-12-08）
+
+- 完整核对 `docs/design/ui-v3/README.md` 的六项设计决策与实施清单、10 张 PNG、对应 HTML 和共享 CSS。实现沿用当前未提交的 v1.1.x 修复与执行端统一设置，没有回退；设计目录只读，产品未引用其中的文件，没有新增 npm 依赖或 commit/push。
+- 中控改为工作区标题与操作、跨轮用户待处理、当前轮、历史轮次。四阶段细线只根据实际会话状态显示完成/当前/未记录，不生成百分比或补造完成阶段；并行任务直接并列，验收改为后续阶段行，历史展开沿用同一结构。问题全文、options、impact、进入回答/标为已处理，以及分屏、diff、依赖、排队、子派发、额度、worktree 合并/放弃和更多操作保留。
+- 六端 descriptor 识别色统一为设计稿颜色；同一组 24px viewBox、1.65px 圆头线条的 SVG 用于设置、侧栏、中控和新建选择器，包含 36/23/18px 容器。设置名称列固定为 `36px minmax(0, 1fr)` Grid、12px 间距，名称在第二列；安装、更新、检测、启用与详情抽屉继续复用。浅/深色变量及界面样式均在 `monitor/styles.css`。
+- 删除全局 `defaultProvider` 的设置 UI、payload、监听器、存储读写、HTTP 白名单/校验与 `/api/providers` 返回字段，也移除 CLI/MCP 的读取。旧文件字段读入时忽略、下次保存丢弃。批任务内部表示本次显式 provider 的同名局部参数保留。统一解析为显式 provider 优先、续接原 CLI、新任务注册顺序首个已启用端；API Key 服务商仅选已启用且兼容的 CLI，无候选沿用原错误，不自动启用或回落 Codex。服务商 `defaultDriver` 保留路由语义，UI 称「驱动 CLI」。
+- 新建改为居中提问、单一输入面、可选标题、共享项目/目录菜单及底栏 `+ / 权限 / 留白 / 执行端 / 模型 / 思考强度 / 发送`。只有已启用端进入选择器，API 服务商+driver 为组合值；换端刷新模型、恢复该组合可用模型或取首项，每次模型切换取其强度原始列表第一项，空字符串不改写，无强度时不展开。移除顶部 tabs、烧脑/劳工切换、预设行、授权条、额外 driver 控件和编排复选框；设置抽屉里的两组预设继续保留。
+- 新建权限固定初始 auto、请求显式 `asMaster: true`，包括只读。runner 与 worker 保留主会话身份，按端保存的编排关闭不降级新建主会话；只读 adapter 仍使用原只读限制、不暴露编排 MCP，派发权限检查继续拒绝只读写入能力。成功创建后才保存 `clef.newSession.lastUsed` 的端/服务商+driver、实际提交目录和各组合模型，不记录草稿、密钥、Turbo 或 effort；恢复验证可用性，当前会话目录优先。全关时保留草稿和目录，从设置返回继续编辑；MCP 不读浏览器记忆。
+- 所有侧栏会话及调用链共用同一 64px、两行渲染外壳，保留链选择/跟随、标题 tooltip、步数、Token、缓存、时间及复制/删除操作。筛选折叠为一个按钮和三组弹层，默认桥接/全部/全部；URL 显式枚举优先于 `clef.sidebarFilters`，再用默认值，不保存搜索词，重置保留搜索。历史筛选仍列已禁用执行端，原 master scope 独立保留。
+- 更新中英文 README、受影响的旧测试及 fixtures，新增 `tests/ui-v3-selftest.mjs`。DOM 夹具增加 SVG 自闭合标签解析，并可由专项用例复用。没有为业务新增门禁或配置项。
+
+验证：
+
+- 只运行一次完整 `node tests/run-regressions.mjs all`，日志根 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-GFSIUg`。首轮 16 个通过、2 个 UI 用例失败、监听启动失败、Chrome 1 个受阻。随后仅修正共用 DOM 夹具与遗漏的旧 UI 断言，并定向补跑失败项，未重复全量回归或已通过的套件。
+- 最终累计 **18/20 个脚本通过，110 组 PASS**：agy-stdin-smoke、audit-fixes-selftest、cli-install-selftest、desktop-selftest、desktop-ui-selftest、mcp-progress-selftest、nested-dispatch-selftest、optimization-selftest、provider-enable-selftest、provider-equivalence-selftest、provider-migration-selftest、providers-selftest、registry-selftest、startup-timing-selftest、ui-v3-selftest、v3-selftest、workspace-selftest、worktrees-selftest。
+- `desktop-ui-selftest` 20 组通过，定向最终日志 `clef-ui-v3-fix-yqNIK0`；`ui-v3-selftest` 7 组通过，最终日志 `clef-ui-v3-fix-Cdu3gj`，均位于上述系统临时目录根。专项覆盖默认字段移除、无参选端/续接/兼容驱动、只读主会话及 adapter/派发限制、新建级联与第一项强度、lastUsed 成功保存/恢复/失效回退、筛选默认/URL 优先/持久化/重置、所有会话行共享结构及设置图标/名称分列。
+- **需主会话宿主补跑**：`desktop-ui-smoke.mjs` 唯一一次启动未获得 Chrome DevTools，未重试；`monitor-startup-selftest.mjs` 报服务未在 6 秒内就绪，沙箱 `/bin/ps -p $$ -o comm=` 明确返回 Operation not permitted。未绕过 PID 验证或沙箱。宿主浏览器冒烟已更新为新结构，覆盖浅/深色名称与图标间距、64px 行、选择器顺序与只读主会话 payload；产品实际截图与浏览器视觉验收仍待该项完成。
+- 修改的 JS 语法检查、`git diff --check` 通过。所有测试仅使用临时目录、fake CLI 或本地合成数据，未使用真实模型凭据或执行真实安装。
+
+本轮改动文件（不含此前已有的其它修改）：
+
+- 产品：`adapters/{codex,claude,antigravity,opencode,pi,dsh}.mjs`；`cli.mjs`；`core/{store,runner,worker-exec}.mjs`；`mcp/server.mjs`；`monitor/{app.js,index.html,server.mjs,styles.css}`。
+- 测试：`tests/{audit-fixes,cli-install,desktop,desktop-ui,mcp-progress,provider-enable,provider-migration,registry,v3,ui-v3}-selftest.mjs`、`tests/desktop-ui-smoke.mjs`；`tests/fixtures/{environment,ui-redesign-demo}.mjs`。
+- 文档：`README.md`、`README.zh-CN.md`、`docs/impl-log.md`。

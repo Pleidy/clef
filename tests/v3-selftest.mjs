@@ -71,7 +71,7 @@ assert.equal(resolveSessionOptions({ provider: "codex", taskMode: "build" }).mod
 assert.equal(resolveSessionOptions({ provider: "codex", model: "", effort: "" }).model, "");
 assert.equal(resolveSessionOptions({ provider: "codex", model: "", effort: "" }).effort, "");
 assert.equal(resolveSessionOptions({ provider: "codex", readOnly: false }).permissionMode, "auto");
-assert.equal(resolveSessionOptions({ provider: "codex", permissionMode: "turbo", readOnly: true, role: "master" }).role, "worker");
+assert.equal(resolveSessionOptions({ provider: "codex", permissionMode: "turbo", readOnly: true, role: "master" }).role, "master");
 assert.throws(() => resolveSessionOptions({ provider: "codex", taskMode: "bad" }));
 assert.throws(() => resolveSessionOptions({ provider: "codex", permissionMode: "bad" }));
 const resumed = { provider: "codex", taskMode: "plan", model: "old-plan", effort: "low", permissionMode: "read-only", sessionRole: "master" };
@@ -89,12 +89,12 @@ assert.equal(resolveSessionOptions({ customProviderId: custom.id }).provider, "c
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).effort, "");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id, taskMode: "plan" }).model, "custom-plan");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }, { existing: resumed }).permissionMode, "read-only");
-assert.throws(() => resolveSessionOptions({ customProviderId: anthropic.id }, { existing: resumed }), /不能切换/);
+assert.throws(() => resolveSessionOptions({ customProviderId: anthropic.id }, { existing: resumed }), /协议不匹配/);
 assert.throws(() => resolveSessionOptions({ customProviderId: custom.id, model: "" }), /明确指定模型/);
 assert.throws(() => resolveSessionOptions({ provider: "claude", customProviderId: custom.id }));
 writeSettings({ providers: { codex: { permissionMode: "accept-edits", allowMasterOrchestration: false } } });
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).permissionMode, "accept-edits");
-assert.equal(resolveSessionOptions({ customProviderId: custom.id, role: "master" }).role, "worker");
+assert.equal(resolveSessionOptions({ customProviderId: custom.id, role: "master" }).role, "master");
 writeSettings({ providers: { codex: { permissionMode: "auto", allowMasterOrchestration: true } } });
 assert(!JSON.stringify(sanitizeSettingsForPublic(readSettings())).includes(secret));
 assert(!Object.hasOwn(sanitizeSettingsForPublic(settings).customProviders[0], "apiKey"));
@@ -105,9 +105,9 @@ assert.equal(settings.customProviders[0].id, custom.id);
 // Updater settings persist across subsequent unrelated settings writes
 settings = writeSettings({ updater: { autoCheck: false, autoInstall: true } });
 assert.deepEqual(settings.updater, { autoCheck: false, autoInstall: true });
-settings = writeSettings({ defaultProvider: "claude" });
+settings = writeSettings({ workspaceConflictPolicy: "queue" });
 assert.deepEqual(settings.updater, { autoCheck: false, autoInstall: true });
-settings = writeSettings({ defaultProvider: "codex", updater: { autoCheck: true, autoInstall: false } });
+settings = writeSettings({ updater: { autoCheck: true, autoInstall: false } });
 console.log("PASS V3 settings: legacy migration; Plan/Build; undefined vs empty; readonly role; inherited custom defaults; stable IDs; 0600; public redaction and blank-key preservation");
 
 for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
@@ -439,7 +439,7 @@ try {
     const reply = await startWorkerSession({ sessionId: started.sessionId, prompt: "reply", title: "reply" });
     assert(reply.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).role, "master");
     const fork = await startWorkerSession({ sessionId: started.sessionId, prompt: "fork", title: "fork", fork: true, permissionMode: "read-only" });
-    assert(fork.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).mode, "fork"); assert.equal(jobs.at(-1).role, "worker");
+    assert(fork.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).mode, "fork"); assert.equal(jobs.at(-1).role, "master");
     assert(!JSON.stringify(readSessionsIndex()).includes(secret));
     // While live is still `starting`, HTTP /api/reply must reject with 409; once completed, it succeeds.
     assert.equal((await post("/api/reply", { id: started.sessionId, prompt: "http busy" })).status, 409);
@@ -448,7 +448,7 @@ try {
     const httpReply = await post("/api/reply", { id: started.sessionId, prompt: "http fixture", fork: true });
     assert.equal(httpReply.status, 200); assert.equal(jobs.at(-1).customProviderId, custom.id);
     assert.equal((await post("/api/start", { provider: "codex", customProviderId: custom.id, cwd: root, prompt: "http start", title: "http fixture", taskMode: "plan", permissionMode: "read-only", asMaster: true })).status, 200);
-    assert.equal(jobs.at(-1).modelTier, "deep"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "worker");
+    assert.equal(jobs.at(-1).modelTier, "deep"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "master");
   } finally { childProcess.spawn = originalSpawn; syncBuiltinESMExports(); }
 
   const { nativeSessions } = await import("../core/native-sessions.mjs");
@@ -577,7 +577,7 @@ json(join(root, ".claude/settings.json"), { env: { ANTHROPIC_BASE_URL: "https://
 let ensuredCodex = 0;
 const cliAuthFixture = createCliAuth({
   home: root,
-  settingsReader: () => ({ providers: { claude: { authMode: "native_env", proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897" } } } }),
+  settingsReader: () => ({ providers: { codex: { enabled: true }, antigravity: { enabled: true }, claude: { enabled: true, authMode: "native_env", proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897" } } } }),
   ensureCodexHome: () => { ensuredCodex++; },
   run: async (bin, args) => {
     if (args[0] === "--version") return { stdout: "1.5.25" };

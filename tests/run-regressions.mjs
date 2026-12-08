@@ -14,7 +14,7 @@ const results = await Promise.all(files.map(async (name) => {
   const home = join(root, name.replace(/\.mjs$/, ""));
   mkdirSync(home, { recursive: true });
   installFakeClis(home);
-  const env = { ...process.env, HOME: home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
+  const env = { ...process.env, HOME: name === "desktop-ui-smoke.mjs" ? process.env.HOME : home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
     CLAUDE_CONFIG_DIR: join(home, ".claude"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home"),
     XDG_DATA_HOME: join(home, "xdg-data"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_CACHE_HOME: join(home, "xdg-cache"),
     PI_CODING_AGENT_DIR: join(home, ".pi/agent"), DSH_HOME: join(home, ".dsh"), CLEF_SMOKE_ISOLATED_HOME: "1", CLEF_UPDATER_DISABLED: "1" };

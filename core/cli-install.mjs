@@ -1,5 +1,5 @@
 /** Official install information and lightweight, cached by cli-auth, executable checks. */
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 export const CLI_INSTALL = {
@@ -47,10 +47,40 @@ export const CLI_INSTALL = {
   },
 };
 
+
+// Stable IDs are the only command inputs accepted by the installation API.
+const npmPackages = { codex: "@openai/codex", claude: "@anthropic-ai/claude-code", opencode: "opencode-ai", pi: "@earendil-works/pi-coding-agent", dsh: "@deepseek-ai/dsh" };
+const npmMinimums = { codex: "16.0.0", claude: "22.0.0" };
+const brewUpdates = { codex: "brew upgrade --cask codex", claude: "brew upgrade --cask claude-code", opencode: "brew upgrade anomalyco/tap/opencode" };
+for (const [id, install] of Object.entries(CLI_INSTALL)) {
+  for (const entry of install.commands) {
+    entry.id = entry.command.startsWith("npm ") ? "npm" : entry.command.startsWith("brew ") ? "homebrew" : "script";
+    entry.source = entry.id;
+    entry.network = true;
+    entry.scriptRisk = entry.id === "script";
+    entry.nodeMinVersion = install.nodeMinVersion || (entry.id === "npm" ? npmMinimums[id] || "" : "");
+    if (entry.id === "npm") {
+      entry.npmPackage = npmPackages[id];
+      entry.updateCommand = `npm install -g ${id === "pi" ? "--ignore-scripts " : ""}${entry.npmPackage}@latest`;
+    } else entry.manualUpdateCommand = entry.id === "homebrew" ? brewUpdates[id] : entry.command;
+  }
+}
+
+function installationSource(bin, env) {
+  const path = bin.includes("/") ? bin : (env.PATH || "").split(":").map((dir) => join(dir, bin)).find(existsSync);
+  if (!path) return "";
+  let resolved = path;
+  try { resolved = realpathSync(path); } catch {}
+  if (/\/(?:Cellar|Caskroom)\//.test(resolved)) return "homebrew";
+  if (/\/node_modules\//.test(resolved)) return "npm";
+  if (/\/(?:\.local|\.opencode|\.antigravity)\//.test(resolved)) return "script";
+  return "";
+}
+
 export const INSTALL_ACTIVATION = "安装到现有搜索目录后点击「重新检测」即可；CLEF_<ID>_BIN 可指定可执行文件（Antigravity 使用 CLEF_AGY_BIN）。桌面端的 Node 选择器检查 nvm 并把所选 Node 的 bin 加入 PATH；执行端本身不单独遍历所有 nvm 版本。新增 PATH、切换 nvm/Node 或设置 CLEF_*_BIN 后，需重启 Clef 及监听服务以继承新环境。";
 
 const versionOf = (text) => String(text || "").match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0] || null;
-const older = (version, minimum) => {
+export const older = (version, minimum) => {
   const actual = version.split(/[.-]/).slice(0, 3).map(Number), expected = minimum.split(".").map(Number);
   for (let i = 0; i < 3; i++) if (actual[i] !== expected[i]) return actual[i] < expected[i];
   return false;
@@ -72,7 +102,7 @@ export async function probeInstallation(descriptor, { run, env, home }) {
   const install = descriptor.install;
   if (!install || !descriptor.resolveBin) return {};
   const bin = descriptor.resolveBin({ env, home });
-  const base = { provider: descriptor.id, bin, installed: true, loggedIn: false, version: null, requirements: [], canAuthorize: false };
+  const base = { provider: descriptor.id, bin, installed: true, loggedIn: false, version: null, installSource: installationSource(bin, env), requirements: [], canAuthorize: false };
   let nodeVersion = null;
   if (install.nodeMinVersion) {
     const node = nodeForExecutable(bin, env);
@@ -93,11 +123,12 @@ export async function probeInstallation(descriptor, { run, env, home }) {
         ...(install.nodeMinVersion ? [{ label: `Node ≥${install.nodeMinVersion}（${nodeVersion ? `检测到 ${nodeVersion}` : "包装器/独立安装的运行时未确认"}）`, ok: nodeVersion ? true : null }] : [])],
       ...(unmet ? { status: "version-unmet", summary: `${descriptor.label} ${version} 低于要求 ${install.minVersion}`, detail: "请升级后点击「重新检测」。" } : {}) };
   } catch (error) {
-    const missing = ["ENOENT", "EACCES", "ENOEXEC"].includes(error.code);
+    const missingNode = error.code === 127 || /env:\s*node:\s*No such file or directory/i.test(String(error.stderr || error.message || ""));
+    const missing = missingNode || ["ENOENT", "EACCES", "ENOEXEC"].includes(error.code);
     return { ...base, nodeVersion, installed: !missing, status: missing ? "missing" : "warn",
       requirements: [{ label: `${descriptor.binName} 可执行文件`, ok: missing ? false : null }],
-      summary: missing ? `未找到可运行的 ${descriptor.label} CLI` : `${descriptor.label} 版本暂未确认`,
-      detail: missing ? `请安装 ${descriptor.binName}，或设置 ${descriptor.binEnv} 指向可执行文件后重启 Clef。` : "版本探测失败或超时，请重新检测；未将未知状态判为未登录。" };
+      summary: missingNode ? `${descriptor.label} 运行时缺少 node` : missing ? `未找到可运行的 ${descriptor.label} CLI` : `${descriptor.label} 版本暂未确认`,
+      detail: missingNode ? "请安装 Node 并检查 GUI 环境的 PATH；改变 nvm/PATH 后需重启 Clef 并重新检测。" : missing ? `请安装 ${descriptor.binName}，或设置 ${descriptor.binEnv} 指向可执行文件后重启 Clef。` : "版本探测失败或超时，请重新检测；未将未知状态判为未登录。" };
   }
 }
 

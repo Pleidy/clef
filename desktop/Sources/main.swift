@@ -64,6 +64,7 @@ private func deepLinkSessionID(_ url: URL) -> String? {
 
 private func trustedURL(_ url: URL?) -> Bool {
     guard let url = url else { return false }
+    if url.absoluteString == "about:blank" { return true }
     return url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host ?? "") && url.port == 43917
 }
 
@@ -464,6 +465,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private var pageLoadStarted: TimeInterval?
+    private var showingNavigationError = false
+    private func showNavigationError(_ error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled, !showingNavigationError else { return }
+        pageReady = false
+        showingNavigationError = true
+        let message = error.localizedDescription
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        webView.loadHTMLString("""
+        <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+        <style>body{font:15px -apple-system,sans-serif;padding:48px;line-height:1.6}a{color:#4688ee}</style>
+        <h2>无法加载 Clef</h2><p>\(message)</p><a href="\(serviceURL.absoluteString)">重试连接</a>
+        """, baseURL: serviceURL)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showNavigationError(error)
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
         if ProcessInfo.processInfo.environment["CLEF_STARTUP_TIMING"] == "1" { pageLoadStarted = ProcessInfo.processInfo.systemUptime }
@@ -471,6 +496,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard trustedURL(webView.url) else { return }
+        if showingNavigationError { showingNavigationError = false; return }
+        guard webView.url?.absoluteString != "about:blank" else { return }
         if let started = pageLoadStarted { logStartupTiming("desktop.firstScreen", since: started); pageLoadStarted = nil }
         pageReady = true
         if let id = pendingSelection { pendingSelection = nil; selectSession(id) }

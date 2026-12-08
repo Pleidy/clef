@@ -27,12 +27,10 @@ import {
   getSessionMeta,
   isPidAlive,
   logPath,
-  livePath,
+  markQuestionDelivered,
   parseBridgeEventsIncremental,
   readJsonSafe,
   readLiveState,
-  withDirLock,
-  writeLiveState,
 } from "./store.mjs";
 
 export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
@@ -170,7 +168,7 @@ function summarizeEntry(entry) {
     );
   }
   if (live?.deniedActions?.length) {
-    const desc = live.deniedActions.map((d) => d.command || d.display_name || d.action).join("; ");
+    const desc = live.deniedActions.map((d) => d.command || d.tool_input?.command || d.display_name || d.action || d.tool_name || d.reason).filter(Boolean).join("; ");
     lines.push(`⚠ 被权限模式拒绝的操作：${clip(desc, 400)}`);
   }
 
@@ -184,14 +182,8 @@ function summarizeEntry(entry) {
     if (q.question) lines.push(`询问：${clip(q.question, 800)}`);
     if (q.options?.length) lines.push(`选项：${q.options.map((o, i) => `${i + 1}. ${o}`).join(" / ")}`);
     if (live.status === "waiting_input" && !q.deliveredAtMs) {
-      withDirLock(livePath(id), () => {
-        const current = readLiveState(id);
-        if (current?.turnId !== live.turnId || current.status !== "waiting_input" || !current.questionInfo) return;
-        q.deliveredAtMs = current.questionInfo.deliveredAtMs || Date.now();
-        if (!current.questionInfo.deliveredAtMs) writeLiveState(id, {
-          ...current, questionInfo: { ...current.questionInfo, deliveredAtMs: q.deliveredAtMs },
-        }, { locked: true });
-      });
+      const delivered = markQuestionDelivered(id, live.turnId);
+      if (delivered) q.deliveredAtMs = delivered.deliveredAtMs;
     }
   }
 

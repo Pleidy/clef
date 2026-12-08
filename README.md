@@ -13,7 +13,7 @@ Choose these two independently:
 - **Execution driver**: the CLI that runs tools, manages context, and resumes the session.
 - **Model source**: that CLI's local account/configuration, or a custom API Key provider saved in Clef.
 
-For example, Claude Code can execute a task using DeepSeek's Anthropic-compatible API; OpenCode or pi can execute the same task using DeepSeek's OpenAI Chat-compatible API. A provider's **default driver** selects a compatible CLI. When several drivers match, the new-session form lets you choose; a local CLI source already identifies its driver.
+For example, Claude Code can execute a task using DeepSeek's Anthropic-compatible API; OpenCode or pi can execute the same task using DeepSeek's OpenAI Chat-compatible API. A provider's **driver CLI** (`defaultDriver`) selects a compatible CLI. The new-session picker lists each provider and enabled compatible driver as a separate choice; a local CLI source already identifies its driver.
 
 ### Supported Drivers
 
@@ -28,7 +28,11 @@ All six support new sessions, resume, Master orchestration, and the four Clef pe
 | pi | Yes | Yes | TUI | Token deltas | All four |
 | dsh · Developer Preview | No | Yes | Headless CLI | Completed blocks | All four |
 
-OpenCode, pi, and dsh appear after you enable **Settings → General → Experimental drivers** (`experimentalProviders`, default `false`). Their new-session entries, sidebar filters, settings/integration entries, and MCP provider enums follow this switch. Existing sessions remain available.
+Manage all six CLIs in **Settings → Drivers**. New installations start with every driver **off**. Turn on a driver to check its installation and version; missing or incompatible CLIs stay off, while an unconfirmed login only shows a notice. The list offers registered installation methods, an inline command confirmation, live logs and cancellation. One-click updates support npm installations; Homebrew and official scripts provide manual commands. CLI details open in a right-hand drawer; model, permission, authentication and other detailed changes still use **Save configuration**. Enable switches save immediately.
+
+Existing settings without any per-driver `enabled` fields migrate once: Codex, Claude Code and Antigravity remain enabled; OpenCode, pi and dsh retain the old experimental-switch intent. Existing model presets, permissions and API Key providers are preserved. Each driver now stores `settings.providers[id].enabled`; the old global switch is discarded.
+
+There is no global default execution driver. Explicit `provider` wins; a continuation keeps its original CLI, and a new task with no driver uses the first enabled driver in registry order. Custom API Key providers use only enabled compatible CLIs. With no candidate, Clef reports the existing enable-driver error; it never enables a driver or silently switches to Codex. Existing running sessions and managed resumes remain available when their driver is disabled. Old `defaultProvider` fields are ignored and disappear on the next settings save.
 
 dsh requires **Node.js ≥24.9** for its CLI. **Allow dsh to upload session logs** defaults to **off**; Clef explicitly disables its session-log upload and session telemetry until you opt in. It is labeled Developer Preview without an extra confirmation dialog.
 
@@ -36,11 +40,11 @@ dsh requires **Node.js ≥24.9** for its CLI. **Allow dsh to upload session logs
 
 In Settings, select **+ Add API Key provider → DeepSeek** to create a draft with:
 
-- Protocol `anthropic`, Base URL `https://api.deepseek.com/anthropic`, default driver `claude`.
+- Protocol `anthropic`, Base URL `https://api.deepseek.com/anthropic`, driver CLI `claude`.
 - Models `deepseek-v4-pro` / `deepseek-flash`.
 - An empty API Key field: enter your own Key locally and save.
 
-Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and OpenCode or pi as the default driver after enabling experimental drivers. Clef normalizes the OpenAI endpoint path. Model availability depends on your API provider/account.
+Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and OpenCode or pi as the driver CLI after enabling the chosen driver. Clef normalizes the OpenAI endpoint path. Model availability depends on your API provider/account.
 
 | Saved protocol | API | Compatible drivers |
 | --- | --- | --- |
@@ -48,11 +52,11 @@ Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and Op
 | `openai-responses` | OpenAI Responses | Codex, OpenCode, pi, dsh |
 | `openai-chat` | OpenAI Chat Completions | OpenCode, pi, dsh |
 
-A custom provider stores its protocol and `defaultDriver` separately; the selected driver must support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. Missing legacy defaults resolve to Codex for Responses and Claude for Anthropic; Chat uses the first compatible driver. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
+A custom provider stores its protocol and `defaultDriver` separately; the selected driver must be enabled and support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. An unspecified driver uses the first enabled compatible CLI; with none enabled, the provider can be saved with an empty driver and used after enabling a compatible CLI. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
 
 ## Permissions: Follow Your Configuration
 
-New drivers default to **Auto**, following your configured preference. **Standard / Worker** and **Deep Thinking** are independent model/effort presets; either can plan or build and neither selects execution permissions.
+New-session permissions start at **Auto** and can be changed independently of the model. **Standard / Worker** and **Deep Thinking** remain independent model/effort presets in the settings detail drawer and MCP; the new-session page uses the model catalog directly.
 
 | Mode | Behavior |
 | --- | --- |
@@ -84,13 +88,17 @@ Session details and hub cards offer **Merge back to <baseBranch>** and **Discard
 
 ## Hub, Split View & Settings
 
-The **hub** draws each collaboration round as a flow: numbered stages, fan-out/join connectors, parallel groups, driver colors, and running/queued/completed/confirmation states. **Needs your attention** aggregates user questions across rounds; ordinary Master confirmations use a small amber pill. Historical rounds expand into compact flows, narrow layouts stack vertically, and nested tasks appear beneath their Worker tree with budget information. Questions render as readable text and options.
+The **hub** puts workspace actions first, followed by **Needs your attention**, the current round, and expandable historical rounds. It uses a four-stage status line, parallel task cards and an acceptance row; missing stage data never becomes a fabricated completion or percentage. Questions from every round include their full options and impact, with answer and mark-handled actions. Nested tasks, dispatch budgets, dependencies and worktree actions remain available.
 
-The sidebar uses compact two-line Master cards. Its group count equals the number of visible cards. Driver filter buttons wrap onto multiple lines, and status counts occupy a separate row.
+The sidebar gives every master chain, active, waiting, historical, native and legacy session the same 64px two-line row. One filter button opens three groups: source, driver and status. Defaults are **Bridge / All drivers / All statuses**. Explicit URL filters take precedence over `clef.sidebarFilters` in localStorage; search text is never saved. Reset restores those three defaults and keeps the search.
+
+The **new master session** page has one writing surface with an optional title, a shared folder menu and a bottom bar ordered **permission → driver → model → effort → send**. Model choices follow the selected driver/API provider+CLI combination. Each model selection resets effort to that model's first catalog entry, including a raw empty value; models without effort options have no effort menu. Folder names and recent full paths share one menu with the desktop folder picker and manual path entry. Every session created here is a Master, including Read-only; read-only execution restrictions remain in force and saved orchestration-off preferences do not demote it.
+
+After a successful creation, `clef.newSession.lastUsed` stores the local driver/provider+CLI choice, directory and per-choice models. It restores only available choices, otherwise using the first enabled driver or first catalog model. The current workspace/session directory takes precedence over the remembered directory. Prompts, keys, Turbo and effort are not saved. MCP never reads this browser memory. With every driver off, the page keeps the draft and folder and links directly to driver settings.
 
 **Split view** has up to four independent live panes. Its label shows exactly the open-pane count; opening zero panes displays an empty state. Use **Split current round** or add/replace panes explicitly. Layout, maximize, and close operations preserve the other panes' content and scroll position.
 
-**Settings → General** contains the default driver, workspace conflict policy, experimental-driver switch, and nested dispatch settings. Driver tabs contain presets, permissions, authentication, and Guardrails; **MCP integrations** installs Clef into the chosen CLI. Existing Claude proxy preferences and Codex/Claude passive quota readings remain available; Antigravity also supports active quota refresh.
+**Settings → General** contains workspace conflict policy and nested dispatch settings. **Settings → Drivers** manages per-driver enable switches, installation and updates, with presets, permissions, authentication and Guardrails in the detail drawer; **MCP integrations** installs Clef into the chosen CLI. Existing Claude proxy preferences and Codex/Claude passive quota readings remain available; Antigravity also supports active quota refresh.
 
 ## Requirements & Installation
 
@@ -138,7 +146,7 @@ The monitor uses `http://127.0.0.1:43917` by default; restart targets only its l
 
 ## Adding a Driver
 
-Add one `.mjs` file under `adapters/` that exports a `descriptor`, `buildCommand`, and `parseStreamLine`. The registry discovers files automatically and drives settings, UI, MCP enums, and supported hooks—no central provider list to edit. The descriptor declares identity, `order` (new drivers follow 30), optional `shortLabel`, color, defaults, protocols, capabilities, success rule, interrupt signal, and auth/model/integration hooks. See [OpenCode](adapters/opencode.mjs), [pi](adapters/pi.mjs), [dsh](adapters/dsh.mjs), and [the registry test](tests/registry-selftest.mjs). A driver without `order` sorts last; optional `experimental: true` follows the General switch.
+Add one `.mjs` file under `adapters/` that exports a `descriptor`, `buildCommand`, and `parseStreamLine`. The registry discovers files automatically and drives settings, UI, MCP enums, and supported hooks—no central provider list to edit. The descriptor declares identity, `order` (new drivers follow 30), optional `shortLabel`, color, defaults, protocols, capabilities, success rule, interrupt signal, and auth/model/integration hooks. See [OpenCode](adapters/opencode.mjs), [pi](adapters/pi.mjs), [dsh](adapters/dsh.mjs), and [the registry test](tests/registry-selftest.mjs). A driver without `order` sorts last; optional `experimental: true` adds an experimental label, with enable state managed per driver.
 
 ## Tests & Manual Model Validation
 
@@ -146,7 +154,7 @@ Add one `.mjs` file under `adapters/` that exports a `descriptor`, `buildCommand
 node tests/run-regressions.mjs
 ```
 
-The runner discovers all selftests/smoke scripts and isolates HOME, Clef state, CLI configuration, and XDG directories. Its 13 scripts include 144 frozen legacy snapshots, 256 new-driver argv/config snapshots, protocol migration, nested dispatch, UI, and MCP progress. Regressions use fake CLIs; provider JSONL fixtures marked **synthetic, awaiting real replay** came from installed CLIs talking to a local synthetic API. They do not demonstrate real-model/account compatibility.
+The runner discovers all selftests/smoke scripts and isolates HOME, Clef state, CLI configuration, and XDG directories. The suite includes 144 frozen legacy snapshots, 256 new-driver argv/config snapshots, protocol migration, nested dispatch, UI, and MCP progress. Regressions use fake CLIs; provider JSONL fixtures marked **synthetic, awaiting real replay** came from installed CLIs talking to a local synthetic API. They do not demonstrate real-model/account compatibility.
 
 Browser smoke defaults to system Chrome. Optionally select a compatible Chrome/headless-shell binary and append a JSON array of arguments; no extra arguments are enabled by default:
 

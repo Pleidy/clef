@@ -79,12 +79,14 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     return clis;
   }
 
-  function startProbe() {
+  function startProbe(all = false) {
     if (cache && Date.now() - cache.at < TTL_MS) return;
     cache = { at: Date.now(), clis: discover() };
     const current = cache;
     // Version subprocesses never block the HTTP status path. They share one 60s cache.
-    refresh = Promise.all(visibleProviderIds(readSettings()).map((id) => current.clis[id]).map(async (cli) => {
+    const ids = all ? PROVIDER_IDS : visibleProviderIds(readSettings());
+    for (const id of PROVIDER_IDS) if (!ids.includes(id)) current.clis[id].versionPending = false;
+    refresh = Promise.all(ids.map((id) => current.clis[id]).map(async (cli) => {
       if (!cli.path) return;
       try {
         const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024, env: { ...cliEnvironment(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
@@ -92,11 +94,11 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
         cli.version = raw.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || raw.slice(0, 100) || null;
       } catch { cli.error = "无法读取版本"; }
       cli.versionPending = false;
-    })).then(() => { refresh = null; });
+    })).then(() => { if (cache === current) refresh = null; });
   }
 
   function state(all = false) {
-    startProbe();
+    startProbe(all);
     const errors = {};
     const read = (key) => { try { return readObject(files[key]); } catch (e) { errors[key] = e.message; return {}; } };
     const targets = Object.fromEntries((all ? PROVIDER_IDS : visibleProviderIds(readSettings())).filter((id) => getDescriptor(id).integration).map((id) => [id, {
@@ -139,10 +141,12 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     return work;
   }
   async function probeVersions() { startProbe(); if (refresh) await refresh; return state(); }
-  return { getState: state, toggle, probeVersions };
+  function resetCache() { cache = null; startProbe(true); }
+  return { getState: state, toggle, probeVersions, resetCache };
 }
 
 const integrations = createIntegrations();
 export const getIntegrations = () => integrations.getState();
 export const toggleIntegration = (target, enabled) => integrations.toggle(target, enabled);
 export const probeIntegrationVersions = () => integrations.probeVersions();
+export const resetIntegrationCache = () => integrations.resetCache();

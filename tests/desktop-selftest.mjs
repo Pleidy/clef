@@ -29,7 +29,7 @@ if (!process.env.CLEF_DESKTOP_TEST_BOOTSTRAPPED) {
   const fixtureState = mkdtempSync(join(tmpdir(), "clef-desktop-state-"));
   installFakeClis(fixtureState);
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: { ...process.env, CLEF_HOME: fixtureState, CLEF_CODEX_HOME: join(fixtureState, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureState, "codex-home"), CLEF_DESKTOP_TEST_BOOTSTRAPPED: "1" }, stdio: "inherit",
+    env: { ...process.env, CLEF_HOME: join(fixtureState, ".clef"), CLEF_CODEX_HOME: join(fixtureState, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureState, "codex-home"), CLEF_DESKTOP_TEST_BOOTSTRAPPED: "1" }, stdio: "inherit",
   });
   process.exit(result.status ?? 1);
 }
@@ -313,10 +313,11 @@ const { buildCommand: buildClaudeCmd } = await import("../adapters/claude.mjs");
 // Settings persistence & 0600 mode check in temp fixture
 const testSettingsFile = join(root, "settings.json");
 const defSettings = readSettings(testSettingsFile);
-assert.equal(defSettings.defaultProvider, "codex");
+assert(!Object.hasOwn(defSettings, "defaultProvider"));
 assert.equal(defSettings.providers.codex.allowMasterOrchestration, true);
-const savedSettings = writeSettings({ defaultProvider: "claude", providers: { codex: { effort: "ultra" }, claude: { model: "opus", effort: "xhigh" } } }, testSettingsFile);
-assert.equal(savedSettings.defaultProvider, "claude");
+defSettings.providers.codex.enabled = true;
+const savedSettings = writeSettings({ providers: { codex: { effort: "ultra" }, claude: { enabled: true, model: "opus", effort: "xhigh" } } }, testSettingsFile);
+assert(!Object.hasOwn(savedSettings, "defaultProvider"));
 assert.equal(savedSettings.providers.codex.standard.effort, "ultra");
 assert.equal(savedSettings.providers.claude.standard.model, "opus");
 assert.equal(statSync(testSettingsFile).mode & 0o777, 0o600);

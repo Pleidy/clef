@@ -72,7 +72,7 @@ export function ensureDirs() {
 export function withDirLock(targetFile, fn) {
   const lock = `${targetFile}.lock`;
   mkdirSync(dirname(targetFile), { recursive: true });
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 480; i++) {
     try {
       mkdirSync(lock);
     } catch (e) {

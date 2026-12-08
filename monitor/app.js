@@ -64,7 +64,7 @@
   const initialSessionId = urlParams.get("sessionId") || "";
 
   const DEFAULT_CATALOG = {};
-  const DEFAULT_SETTINGS = { defaultProvider: "", workspaceConflictPolicy: "queue", customProviders: [], providers: {} };
+  const DEFAULT_SETTINGS = { workspaceConflictPolicy: "queue", customProviders: [], providers: {} };
   function loadCollapsedChains() {
     try {
       const raw = globalThis.localStorage?.getItem("ab.collapsedChains");
@@ -83,12 +83,33 @@
     try { globalThis.localStorage?.setItem("clef.sidebarCollapsed", val ? "1" : "0"); } catch {}
   }
 
+  const SIDEBAR_FILTER_DEFAULTS = { source: "bridge", provider: "all", status: "all" };
+  function loadSidebarFilters() {
+    let stored = {};
+    try { stored = JSON.parse(globalThis.localStorage?.getItem("clef.sidebarFilters") || "{}") || {}; } catch {}
+    const values = { ...SIDEBAR_FILTER_DEFAULTS };
+    for (const key of Object.keys(values)) values[key] = urlParams.get(key) ?? stored[key] ?? values[key];
+    if (!["bridge", "native", "all"].includes(values.source)) values.source = "bridge";
+    if (!["all", "active", "history"].includes(values.status)) values.status = "all";
+    if (typeof values.provider !== "string" || !values.provider) values.provider = "all";
+    return values;
+  }
+  function saveSidebarFilters() {
+    try { globalThis.localStorage?.setItem("clef.sidebarFilters", JSON.stringify({ source: state.source, provider: state.provider, status: state.statusFilter })); } catch {}
+  }
+  function loadNewSessionLastUsed() {
+    try { return JSON.parse(globalThis.localStorage?.getItem("clef.newSession.lastUsed") || "{}") || {}; } catch { return {}; }
+  }
+  const initialFilters = loadSidebarFilters();
+  const newSessionLastUsed = loadNewSessionLastUsed();
+
   const state = {
     masterSessionId: initialMasterId,
     scope: initialMasterId ? "current" : "all",
-    statusFilter: "all",
-    provider: "all",
-    source: ["bridge", "native", "all"].includes(urlParams.get("source")) ? urlParams.get("source") : "bridge",
+    statusFilter: initialFilters.status,
+    provider: initialFilters.provider,
+    source: initialFilters.source,
+    filtersOpen: false,
     search: "",
     listEtag: "",
     snapshot: null,
@@ -109,13 +130,16 @@
     catalog: DEFAULT_CATALOG,
     modelCatalog: {},
     cliAuth: {},
+    cliAuthEpoch: {},
     cliVersions: {},
     updater: null,
     updaterChecking: false,
     updaterApplying: false,
     updaterError: "",
-    settingsTab: "",
-    providers: [], installProviders: [], installActivation: "", protocols: [], providerTemplates: [], newSource: "", newSessionStarting: false,
+    settingsTab: "providers", settingsDetail: "", cliPanel: null, cliTasks: [], cliLatest: {}, cliChecking: new Set(),
+    providers: [], installProviders: [], installActivation: "", protocols: [], providerTemplates: [], newChoice: "", newSessionStarting: false,
+    newSessionInitialized: false, newMenu: "", settingsReturnCanvas: "detail",
+    newLastUsed: newSessionLastUsed, newModelsByChoice: { ...newSessionLastUsed.modelsByChoice },
     settingsLoaded: false,
     metaMoreOpen: false,
     sidebarCollapsed: loadSidebarCollapsed(),
@@ -130,6 +154,8 @@
     timer: null,
     tickTimer: null,
     listInFlight: false,
+    listPendingForce: false,
+    confirmStop: null,
     detailInFlight: false,
     detailInFlightId: null,
     detailReqSeq: 0,
@@ -702,105 +728,76 @@
     pollList(false);
   }
 
+  function toggleSidebarFilters(open = !state.filtersOpen) {
+    state.filtersOpen = open;
+    $("sidebar-filter-menu").classList.toggle("hidden", !open);
+    $("btn-sidebar-filters").setAttribute("aria-expanded", String(open));
+    updateFilterUI();
+  }
+  function resetSidebarFilters() {
+    state.source = SIDEBAR_FILTER_DEFAULTS.source;
+    state.provider = SIDEBAR_FILTER_DEFAULTS.provider;
+    state.statusFilter = SIDEBAR_FILTER_DEFAULTS.status;
+    saveSidebarFilters();
+    state.listEtag = "";
+    updateFilterUI();
+    void pollList(true);
+  }
   function updateFilterUI() {
-    const hasCurrent = Boolean(state.masterSessionId);
-    $("scope-row").classList.toggle("hidden", !hasCurrent);
-    document.querySelector(".source-tabs")?.classList.toggle("hidden", state.scope === "current");
-    for (const btn of document.querySelectorAll(".scope-tab[data-scope]")) {
-      btn.classList.toggle("active", btn.dataset.scope === state.scope);
+    $("scope-row").classList.toggle("hidden", !state.masterSessionId);
+    for (const btn of document.querySelectorAll(".scope-tab[data-scope]")) btn.classList.toggle("active", btn.dataset.scope === state.scope);
+    for (const [selector, key, value] of [[".source-tab[data-source]", "source", state.source], [".status-tab[data-status]", "status", state.statusFilter], [".filter-chip", "provider", state.provider]]) {
+      for (const btn of document.querySelectorAll(selector)) {
+        const active = btn.dataset[key] === value;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      }
     }
-    for (const btn of document.querySelectorAll(".source-tab[data-source]")) {
-      btn.classList.toggle("active", btn.dataset.source === state.source);
-      btn.setAttribute("aria-selected", String(btn.dataset.source === state.source));
-    }
-    for (const btn of document.querySelectorAll(".status-tab[data-status]")) {
-      btn.classList.toggle("active", btn.dataset.status === state.statusFilter);
-    }
-    for (const chip of document.querySelectorAll(".filter-chip")) {
-      chip.classList.toggle("active", chip.dataset.provider === state.provider);
-    }
+    const count = Number(state.source !== "bridge") + Number(state.provider !== "all") + Number(state.statusFilter !== "all");
+    const button = $("btn-sidebar-filters"), badge = $("sidebar-filter-count");
+    badge.textContent = String(count); badge.classList.toggle("hidden", count === 0);
+    button.classList.toggle("filtered", count > 0); button.classList.toggle("open", state.filtersOpen);
+    button.setAttribute("aria-label", count ? `筛选会话，${count} 项已筛选` : "筛选会话");
+    const source = { bridge: "桥接", native: "原生", all: "全部" }[state.source];
+    $("sidebar-filter-summary-text").textContent = count
+      ? `${source} · ${state.provider === "all" ? "全部执行端" : providerInfo(state.provider)?.label || state.provider} · ${{ all: "全部状态", active: "当前", history: "历史" }[state.statusFilter]}`
+      : `${source}会话 · ${state.snapshot?.totalCount || 0}`;
+    $("sidebar-filter-summary").classList.toggle("active", count > 0);
+    $("btn-sidebar-filters-reset").classList.toggle("hidden", count === 0);
   }
 
   // ==================== LIST PANE ====================
 
-  function renderSessionRow(s, chainIndex = null) {
-    const isRunning = isBusySession(s);
-    const isHigh = s.status === "waiting_input" && s.questionInfo?.riskLevel === "high";
-    const isSelected = s.sessionId === state.selectedId;
-    const subText = formatSummaryStatus(s);
-    const rightTime =
-      isRunning && s.turnStartedAtMs
-        ? `<span class="live-elapsed" data-start="${s.turnStartedAtMs}">${formatDuration(Date.now() - s.turnStartedAtMs)}</span>`
-        : isHigh
-          ? "待确认"
-          : chainIndex !== null && s.lastDurationMs
-            ? esc(formatDuration(s.lastDurationMs))
-            : `${s.lastDurationMs ? `${esc(formatDuration(s.lastDurationMs))} · ` : ""}${esc(formatRelativeTime(s.updatedAtMs))}`;
-
-    const rowCls = [
-      "session-row",
-      chainIndex !== null ? "chain-step" : "",
-      isRunning ? "is-running-card" : "",
-      isHigh ? "is-high-alert" : "",
-      isSelected ? "is-selected" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-
-    const isMaster = isPlatformMaster(s);
-    const stepBadge = chainIndex !== null
-      ? (isMaster ? '<span class="master-tag">主</span>' : `<span class="chain-step-index">#${chainIndex + 1}</span>`)
-      : "";
-    return `
-      <div class="${rowCls}" role="listitem" tabindex="0" data-action="select" data-id="${esc(s.sessionId)}">
-        <div class="row-top">
-          <div class="row-title-wrap">
-            ${stepBadge}
-            <span class="status-dot ${esc(dotStatusClass(s))}"></span>
-            <span class="row-title" title="${esc(s.title)}">${esc(s.title)}</span>
-          </div>
-          <span class="row-time ${isRunning ? "is-running" : isHigh ? "is-alert" : ""}">${rightTime}</span>
-        </div>
-        <div class="row-bottom">
-          <div class="row-meta-line">
-            <span class="flow-tag provider-${esc(s.provider)}" style="${esc(providerStyle(s.provider))}">${s.readonlyNative ? `原生 ${esc(s.providerLabel)}` : chainIndex !== null ? esc(s.providerLabel) : isMaster ? esc(s.providerLabel) : `${esc(s.masterCallerLabel)} → ${esc(s.providerLabel)}`}</span>
-            ${chainIndex === null && isMaster ? '<span class="master-tag">主</span>' : ""}
-            ${s.legacy ? '<span class="legacy-tag">旧桥</span>' : s.readonlyNative ? '<span class="native-tag">只读</span>' : ""}
-            <span class="row-sub-text ${isHigh ? "is-alert" : ""}" title="${esc(subText)}">${esc(subText)}</span>
-          </div>
-          <div class="row-bottom-right">
-            ${renderUsageSummary(s.usage, "row-usage-inline")}
-            <div class="row-hover-actions">
-              ${s.takeoverCommand ? `<button type="button" class="row-mini-btn" data-action="copy" data-text="${esc(s.takeoverCommand)}" title="复制终端接管命令">复制</button>` : ""}
-              ${!isRunning ? `<button type="button" class="row-mini-btn danger" data-action="delete-session" data-id="${esc(s.sessionId)}" data-compact="1" title="${s.readonlyNative ? "隐藏原生会话（保留原文件）" : s.legacy ? "移除旧桥历史记录" : "删除此会话记录"}">删</button>` : ""}
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+  function compactSessionRow({ session, title, provider, providerLabel, meta, usage, selected, running, attributes, extraClass = "", actions = "" }) {
+    const waiting = session.status === "waiting_input";
+    const status = needsUserInput(session) ? "待确认" : waiting ? "待主会话确认" : session.status === "queued" ? "排队中" : running ? "进行中" : "";
+    const right = status ? `<span class="row-state ${waiting || session.status === "queued" ? "is-waiting" : ""}">${status}</span>` : `<time class="row-time">${esc(formatRelativeTime(session.updatedAtMs))}</time>`;
+    return `<div class="session-row compact-session-row ${extraClass} ${selected ? "is-selected" : ""} ${running ? "is-running-card" : ""} ${waiting ? "is-high-alert" : ""}" role="listitem" tabindex="0" ${attributes}>
+      <div class="row-top"><div class="row-title-wrap"><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="row-title ${extraClass ? "chain-title" : ""}" title="${esc(title)}">${esc(title)}</span></div>${right}</div>
+      <div class="row-bottom"><div class="row-meta-line"><span class="chain-provider row-provider" style="${esc(providerStyle(provider))}" title="${esc(providerLabel)}">${providerMark(provider, "tiny")}<span>${esc(providerLabel)}</span></span><span>·</span><span class="row-meta-text" title="${esc(usage ? usageTitle(usage) : meta)}">${esc(meta)}</span></div>${actions ? `<div class="row-hover-actions">${actions}</div>` : ""}</div>
+    </div>`;
   }
-
+  function renderSessionRow(s, chainIndex = null) {
+    const running = isBusySession(s), isMaster = isPlatformMaster(s);
+    const providerLabel = s.readonlyNative ? s.providerLabel : chainIndex !== null || isMaster ? s.providerLabel : `${s.masterCallerLabel} → ${s.providerLabel}`;
+    const meta = [s.readonlyNative ? "原生" : s.legacy ? "旧桥" : isMaster ? "主会话" : "", s.project && s.project !== "无" ? s.project : "", chainIndex !== null ? `#${chainIndex + 1}` : "", s.totalTurns ? `${s.totalTurns} 轮` : "",
+      s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)}` : "", s.usage?.input > 0 && !s.usage.estimatedOnly ? `缓存 ${usagePercent(s.usage.cacheRead, s.usage.input).toFixed(0)}%` : "", s.lastDurationMs ? formatDuration(s.lastDurationMs) : ""].filter(Boolean).join(" · ");
+    const actions = `${s.takeoverCommand ? `<button type="button" class="row-mini-btn" data-action="copy" data-text="${esc(s.takeoverCommand)}" title="复制终端接管命令">复制</button>` : ""}${!running ? `<button type="button" class="row-mini-btn danger" data-action="delete-session" data-id="${esc(s.sessionId)}" data-compact="1" title="${s.readonlyNative ? "隐藏原生会话（保留原文件）" : s.legacy ? "移除旧桥历史记录" : "删除此会话记录"}">删</button>` : ""}`;
+    return compactSessionRow({ session: s, title: s.title, provider: s.provider, providerLabel, meta, usage: s.usage, selected: s.sessionId === state.selectedId, running,
+      attributes: `data-action="select" data-id="${esc(s.sessionId)}"`, actions });
+  }
   function renderSessionGroup(group) {
     if (!group.isChain) return renderSessionRow(group.latest);
     const latest = group.latest, priority = hubPrimarySession(group.sessions);
-    const root = group.sessions.find((s) => s.sessionId === group.masterSessionId);
-    const master = root || latest;
+    const root = group.sessions.find((session) => session.sessionId === group.masterSessionId), master = root || latest;
     const provider = root?.provider || (providerInfo(master.masterCaller) ? master.masterCaller : master.provider);
-    const running = group.sessions.filter((s) => isBusySession(s) && s.status !== "queued").length;
-    const queued = group.sessions.filter((s) => s.status === "queued").length;
-    const selected = group.sessions.some((s) => s.sessionId === state.selectedId);
+    const running = group.sessions.some(isBusySession);
     const title = cleanHubTitle(master.masterTitle || master.title || "主会话调用链");
-    const meta = [`<span class="chain-provider" style="${esc(providerStyle(provider))}" title="${esc(providerInfo(provider)?.label || provider)}">${esc(providerInfo(provider)?.shortLabel || providerInfo(provider)?.label || provider)}</span>`, `${group.sessions.length} 步`];
-    if (running) meta.push(`<span class="hub-text-running">${running} 运行</span>`);
-    if (queued) meta.push(`<span class="hub-text-queued">${queued} 排队</span>`);
-    if (group.usage) meta.push(`<span class="chain-token-total" title="${esc(usageTitle(group.usage))}">${group.usage.estimatedOnly ? "约 " : ""}${esc(formatTokens(group.usage.total))}</span>`);
-    if (!running && !queued && group.usage?.input > 0) meta.push(`缓存 ${usagePercent(group.usage.cacheRead, group.usage.input).toFixed(0)}%`);
-    return `<div class="chain-card master-row ${selected ? "is-selected" : ""} ${needsUserInput(priority) ? "is-high-alert" : ""}" role="listitem" data-master-id="${esc(group.masterSessionId)}" title="${esc(priority.status === "waiting_input" ? questionDetails(priority).question : title)}">
-      <div class="chain-head-main" role="button" tabindex="0" data-action="select-chain" data-master-id="${esc(group.masterSessionId)}" data-latest-id="${esc(latest.sessionId)}">
-        <div class="row-top"><div class="row-title-wrap"><span class="status-dot ${esc(dotStatusClass(priority))}"></span><span class="chain-title">${esc(title)}</span></div><span class="row-time ${needsUserInput(priority) ? "hub-text-danger" : running ? "hub-text-running" : queued || priority.status === "waiting_input" ? "hub-text-queued" : ""}">${esc(needsUserInput(priority) ? "待你确认" : running ? "进行中" : queued ? "排队中" : priority.status === "waiting_input" ? "待主会话确认" : formatRelativeTime(group.updatedAtMs))}</span></div>
-        <div class="chain-meta">${meta.join('<span class="chain-sep">·</span>')}</div>
-      </div>
-    </div>`;
+    const meta = [`${group.sessions.length} 步`, group.usage ? `${group.usage.estimatedOnly ? "约 " : ""}${formatTokens(group.usage.total)}` : "",
+      group.usage?.input > 0 && !group.usage.estimatedOnly ? `缓存 ${usagePercent(group.usage.cacheRead, group.usage.input).toFixed(0)}%` : "", running && priority.turnStartedAtMs ? formatDuration(Date.now() - priority.turnStartedAtMs) : ""].filter(Boolean).join(" · ");
+    return compactSessionRow({ session: { ...priority, updatedAtMs: group.updatedAtMs }, title, provider, providerLabel: providerInfo(provider)?.shortLabel || providerInfo(provider)?.label || provider, meta, usage: group.usage,
+      selected: group.sessions.some((session) => session.sessionId === state.selectedId), running, extraClass: "chain-card master-row",
+      attributes: `data-action="select-chain" data-master-id="${esc(group.masterSessionId)}" data-latest-id="${esc(latest.sessionId)}"` });
   }
 
   function renderListView() {
@@ -866,12 +863,12 @@
 
       const parts = [];
       if (activeList.length) {
-        parts.push(`<div class="list-section-head"><span>进行中 / 待确认（${activeList.length}）</span></div>`);
+        parts.push(`<div class="list-section-head"><span>当前 · ${activeList.length}</span></div>`);
         parts.push(...activeList.map(renderSessionGroup));
       }
       if (historyList.length) {
         parts.push(
-          `<div class="list-section-head"><span>历史会话（${historyList.length}）</span>${clearableCount ? `<button type="button" class="clear-hist-btn" data-action="clear-history" data-count="${clearableCount}" title="清理已结束桥接与旧桥记录">清理已完成</button>` : ""}</div>`
+          `<div class="list-section-head"><span>历史会话 · ${historyList.length}</span>${clearableCount ? `<button type="button" class="clear-hist-btn" data-action="clear-history" data-count="${clearableCount}" title="清理已结束桥接与旧桥记录">清理已完成</button>` : ""}</div>`
         );
         parts.push(...historyList.map(renderSessionGroup));
       }
@@ -882,7 +879,7 @@
     for (const row of listEl.querySelectorAll(".session-row[data-id]")) {
       row.classList.toggle("is-selected", row.dataset.id === state.selectedId);
     }
-    const selMaster = getSelectedSession()?.masterSessionId || "";
+    const selMaster = getSelectedSession()?.masterSessionId || getSelectedSession()?.rootSessionId || getSelectedSession()?.sessionId || "";
     for (const card of listEl.querySelectorAll(".chain-card[data-master-id]")) {
       card.classList.toggle("is-selected", Boolean(selMaster && card.dataset.masterId === selMaster));
     }
@@ -1360,7 +1357,7 @@
               <span style="display:inline-flex;align-items:center;gap:7px;min-width:0">
                 <span class="status-dot ${stCls}"></span>
                 <strong>${esc(t.label || `任务 #${t.index + 1}`)}</strong>
-                <span class="flow-tag provider-${esc(t.provider || DEFAULT_SETTINGS.defaultProvider)}" style="${esc(providerStyle(t.provider || DEFAULT_SETTINGS.defaultProvider))}">${esc(t.provider || DEFAULT_SETTINGS.defaultProvider)}</span>
+                <span class="flow-tag provider-${esc(t.provider || "")}" style="${esc(providerStyle(t.provider || ""))}">${esc(t.provider || "")}</span>
               </span>
               <span style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-size:11.5px;color:var(--fg-muted)">
                 <span>${esc(statText)}</span>
@@ -1575,11 +1572,8 @@
     const isRunning = isBusySession(session);
     $("btn-interrupt").classList.toggle("hidden", !isRunning || Boolean(session.legacy));
     $("btn-interrupt").disabled = session.status === "interrupting";
-    if ($("btn-interrupt").dataset.id !== session.sessionId) {
-      $("btn-interrupt").dataset.id = session.sessionId;
-      delete $("btn-interrupt").dataset.confirm;
-      $("btn-interrupt").textContent = "中断";
-    }
+    $("btn-interrupt").dataset.id = session.sessionId;
+    $("btn-interrupt").textContent = stopConfirmation(session.sessionId)?.message || "中断";
     const budgetEl = $("detail-dispatch-budget"), budget = session.dispatchBudget;
     budgetEl.classList.toggle("hidden", !budget || budget.used < budget.limit);
     budgetEl.innerHTML = budget && budget.used >= budget.limit ? `顶层会话的派发额度已用完（${budget.used}/${budget.limit}） <button class="copy-btn" data-hub-action="add-budget" data-id="${esc(session.sessionId)}">追加 8 个额度</button>` : "";
@@ -1857,7 +1851,7 @@
   }
 
   function renderWorkspaceToolbar(session) {
-    $("workspace-title").textContent = cleanHubTitle(session.masterTitle || session.title);
+    $("workspace-title").textContent = `${(session.worktreeRoot || session.cwd || "").split("/").filter(Boolean).at(-1) || "Clef"} / 协作工作区`;
     $("split-view-label").textContent = state.panes.length ? `分屏 · ${state.panes.length}` : "分屏";
     $("split-controls").classList.toggle("hidden", state.viewMode !== "split" || !state.panes.length);
     for (const button of document.querySelectorAll('[data-hub-action="auto-split"]')) {
@@ -1892,6 +1886,23 @@
     return feedback && feedback.atMs >= (session.isolation?.recreatedAtMs || 0) ? feedback.text : "";
   }
 
+  function summarizeWorktreeList(items = []) {
+    return items.slice(0, 12).join("\n") + (items.length > 12 ? `\n…另有 ${items.length - 12} 项` : "");
+  }
+  function invalidatePanes() {
+    for (const pane of state.panes) pane.renderedEtag = null;
+  }
+  function stopConfirmation(id) {
+    if (state.confirmStop && state.confirmStop.expiresAt <= Date.now()) state.confirmStop = null;
+    return state.confirmStop?.id === id ? state.confirmStop : null;
+  }
+  function rememberStopConfirmation(id, message) {
+    state.confirmStop = { id, message, expiresAt: Date.now() + 10_000 };
+    invalidatePanes();
+    render();
+  }
+  const stopButtonText = (id, fallback) => esc(stopConfirmation(id)?.message || fallback);
+
   async function handleWorktreeAction(button, action) {
     const id = button.dataset.id || state.selectedId;
     const batch = button.dataset.batchId;
@@ -1902,17 +1913,17 @@
       let data = await (await apiPost(url, payload)).json();
       if (!data.ok) throw new Error(data.error || "工作树操作失败");
       if (data.needsConfirm) {
-        const summary = data.summary;
+        const summary = data.summary || {};
         const message = [action === "merge" ? `确认合并 ${summary.branch} 回 ${summary.baseBranch}？` : `确认放弃 ${summary.branch || "此工作树"}？`,
-          `${summary.commitCount ?? summary.unmergedCommits.length} 个未合并提交，${summary.changedFiles.length} 项未提交改动。`,
-          summary.shortstat || "无已跟踪差异", (summary.files || []).join("\n"),
-          summary.unmergedCommits.join("\n"), summary.changedFiles.join("\n"),
+          `${summary.commitCount ?? summary.unmergedCommits?.length ?? 0} 个未合并提交，${summary.changedFiles?.length || 0} 项未提交改动。`,
+          summary.shortstat || "无已跟踪差异", summarizeWorktreeList(summary.files),
+          summarizeWorktreeList(summary.unmergedCommits), summarizeWorktreeList(summary.changedFiles),
           action === "merge" ? "工作树改动将先自动提交，合并成功后删除工作树和分支。" : "未提交变更将丢失，以上未合并提交及分支将被删除。"].filter(Boolean).join("\n");
         if (!window.confirm(message)) return;
         data = await (await apiPost(url, { ...payload, ...(action === "merge" ? { confirm: true } : { force: true }) })).json();
         if (!data.ok) throw new Error(data.error || "工作树操作失败");
       }
-      state.worktreeFeedback[id] = { atMs: Date.now(), text: data.merged ? "已合并并删除工作树及分支" : "已放弃并删除工作树及分支" };
+      state.worktreeFeedback[id] = { atMs: Date.now(), text: data.merged ? data.cleaned === false ? `已合并，清理未完成：${data.cleanupWarning || "请稍后重试清理"}` : "已合并并删除工作树及分支" : "已放弃并删除工作树及分支" };
       state.listEtag = state.detailEtag = "";
       await pollList(true); await pollDetail(true);
       if (state.viewMode === "split") await pollPanes(true);
@@ -1924,8 +1935,8 @@
 
   function hubSessionActions(s) {
     const id = esc(s.sessionId), queued = s.status === "queued";
-    const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">终止</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
-    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button>${queued ? `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">取消排队</button>` : `<details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${extra}</div></details>`}</div>`;
+    const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "终止")}</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
+    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button>${queued ? `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "取消排队")}</button>` : `<details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${extra}</div></details>`}</div>`;
   }
   function hubNestedSessions(s, sessions, level = 0) {
     const children = sessions.filter((child) => child.parentSessionId === s.sessionId && child.rootSessionId === s.rootSessionId && child.depth > 1).sort(chronological);
@@ -1940,14 +1951,14 @@
       return `<button class="hub-dependency" data-hub-action="highlight" data-id="${esc(id)}">等 ${index >= 0 ? `B${index + 1}` : esc(cleanHubTitle(sessions.find((item) => item.sessionId === id)?.roleLabel || id.slice(0, 8)))}</button>`;
     }).join("、") : "等待批次并发名额" : "";
     const badge = formatPermissionBadge(s);
-    const label = taskNumber ? cleanHubTitle(s.roleLabel || s.title).replace(/^B\d+\s*[·.、:：-]?\s*/, "") : stageLabel(stage);
+    const label = cleanHubTitle(s.roleLabel || s.title).replace(/^B\d+\s*[·.、:：-]?\s*/, "");
     const preview = needsUserInput(s) ? "需要你的决定，点击查看上方问题" : s.status === "waiting_input" ? "由主会话继续处理" : s.status === "queued" ? "等待工作区释放" : cleanHubTitle(isBusySession(s) ? formatSummaryStatus(s) : s.lastPreview || s.roleLabel || s.title);
-    return `<article class="hub-flow-card hub-task-card ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}"${needsUserInput(s) ? ` data-hub-action="attention" data-id="${esc(s.sessionId)}" tabindex="0" role="button"` : ""}>
-      <div class="hub-card-title"><strong>${taskNumber ? `<span class="hub-task-number">${esc(taskNumber)}</span><span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span> ` : `<span class="hub-stage-number">${stageNumber(stage)}</span> `}${esc(label)}</strong></div>
-      <div class="hub-card-tags">${!taskNumber ? `<span class="hub-card-provider">${esc(providerInfo(s.provider)?.label || s.provider)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</span>` : badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${hubStatus(s)}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
+    return `<article class="hub-task-card ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}"${needsUserInput(s) ? ` data-hub-action="attention" data-id="${esc(s.sessionId)}" tabindex="0" role="button"` : ""}>
+      <div class="hub-card-title"><strong>${taskNumber ? `<span class="hub-task-number">${esc(taskNumber)}</span> ` : `<span class="hub-stage-number">${stageNumber(stage)}</span> `}${esc(label)}</strong></div>
+      <div class="hub-card-tags"><span class="hub-card-provider">${providerMark(s.provider, "tiny")}${esc(providerInfo(s.provider)?.label || s.provider)}</span>${badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</span>` : ""}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
       ${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}
-      <p class="hub-card-preview">${esc(formatCompactActionLabel(preview, 90))}</p>
-      <div class="hub-card-foot"><span>${s.totalCommands ? `${s.totalCommands} 命令 · ` : ""}${s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)} tokens` : ""}</span>${hubSessionActions(s)}</div>${s.depth === 1 && s.rootSessionId === s.sessionId && s.dispatchBudget ? `<div class="hub-node-budget"><span class="hub-pill" title="此会话后代的派发额度，当前会话不计入">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${esc(s.sessionId)}">追加 8 个额度</button>` : ""}</div>` : ""}${hubNestedSessions(s, sessions)}
+      <p class="hub-card-preview">${esc(preview)}</p>
+      <div class="hub-card-foot"><span>${s.totalCommands ? `${s.totalCommands} 命令 · ` : ""}${s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)} tokens` : ""}</span>${hubStatus(s)}${hubSessionActions(s)}</div>${s.depth === 1 && s.rootSessionId === s.sessionId && s.dispatchBudget ? `<div class="hub-node-budget"><span class="hub-pill" title="此会话后代的派发额度，当前会话不计入">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${esc(s.sessionId)}">追加 8 个额度</button>` : ""}</div>` : ""}${hubNestedSessions(s, sessions)}
     </article>`;
   }
   function collaborationRuns(sessions) {
@@ -1986,20 +1997,25 @@
   }
   function renderHubRun(run, sessions, master = null) {
     const members = run.sessions.slice();
-    if (master?.workflowStage && (!master.runId || master.runId === run.id) && !members.some((s) => sessionStage(s) === master.workflowStage)) members.unshift(master);
-    const stages = HUB_STAGES.filter((stage) => members.some((s) => sessionStage(s) === stage));
-    const lastStage = HUB_STAGES.indexOf(stages.at(-1));
-    if (lastStage < 3) stages.push(HUB_STAGES[lastStage + 1]);
-    const columns = stages.map((stage) => {
-      const items = members.filter((s) => sessionStage(s) === stage).sort(chronological);
-      if (!items.length) return `<div class="hub-flow-stage"><article class="hub-flow-card is-future"><strong><span class="hub-stage-number">${stageNumber(stage)}</span> ${stageLabel(stage)}</strong><p>等待${stageLabel(HUB_STAGES[lastStage])}完成 · 主控</p><span>未开始</span></article></div>`;
-      if (stage === "execute" && items.length > 1) {
-        const task = (s, i) => `<div class="hub-execution-task">${hubTaskCard(s, { stage, taskNumber: `B${i + 1}`, sessions, tasks: items })}</div>`;
-        return `<section class="hub-flow-group"><header><strong>③ 并行执行与队列</strong><span>${hubCounts(items)}</span></header><div class="hub-execution-tasks">${items.slice(0, 8).map(task).join("")}</div>${items.length > 8 ? `<details class="hub-overflow-tasks" data-preserve="more-${esc(run.id)}"><summary>+${items.length - 8} 个任务</summary><div class="hub-execution-tasks">${items.slice(8).map((s, i) => task(s, i + 8)).join("")}</div></details>` : ""}</section>`;
-      }
-      return `<div class="hub-flow-stage">${items.map((s) => hubTaskCard(s, { stage, taskNumber: stage === "execute" ? "B1" : "", sessions, tasks: items })).join("")}</div>`;
-    });
-    return `<div class="hub-flow-diagram" data-flow="${esc(run.id)}" style="--flow-columns:${stages.map((stage) => stages.length <= 2 ? `minmax(0,${stage === "verify" ? 280 : 340}px)` : stage === "execute" && members.filter((s) => sessionStage(s) === stage).length > 1 ? "minmax(270px,1.5fr)" : "minmax(170px,1fr)").join(" ")}"><svg class="hub-flow-lines" aria-hidden="true"></svg>${columns.join("")}</div>`;
+    if (master?.workflowStage && master.runId === run.id && !members.some((session) => sessionStage(session) === master.workflowStage)) members.unshift(master);
+    const tasks = members.filter((session) => sessionStage(session) === "execute").sort(chronological);
+    const stepper = HUB_STAGES.map((stage, index) => {
+      const items = members.filter((session) => sessionStage(session) === stage);
+      const done = items.length > 0 && items.every((session) => session.status === "completed");
+      const current = items.some((session) => isBusySession(session) || session.status === "waiting_input");
+      const status = done ? "done" : current ? "current" : "future";
+      const completeCount = items.filter((session) => session.status === "completed").length;
+      const providers = [...new Set(items.map((session) => providerInfo(session.provider)?.label || session.provider))].join(" / ");
+      const detail = !items.length ? stage === "verify" && tasks.length ? "等待执行完成" : "暂无阶段记录" : done ? `${providers} · 已完成` : `${completeCount} / ${items.length} 完成${items.some((session) => session.status === "waiting_input") ? " · 等待确认" : current ? " · 进行中" : ""}`;
+      return `<div class="hub-stage-step ${status}" data-stage="${stage}"><span class="hub-step-number">${done ? "✓" : index + 1}</span><strong>${stage === "execute" && tasks.length > 1 ? "并行执行" : stageLabel(stage)}</strong><span class="hub-step-detail">${esc(detail)}</span></div>`;
+    }).join("");
+    const preliminary = members.filter((session) => ["design", "review"].includes(sessionStage(session)));
+    const acceptance = members.filter((session) => sessionStage(session) === "verify");
+    return `<div class="hub-run-content" data-run="${esc(run.id)}"><div class="hub-stage-progress" aria-label="本轮阶段">${stepper}</div>
+      ${preliminary.length ? `<details class="hub-stage-records" data-preserve="stages-${esc(run.id)}" ${!tasks.length ? "open" : ""}><summary>方案与审核 · ${preliminary.length} 个会话</summary><div class="hub-task-grid">${preliminary.map((session) => hubTaskCard(session, { sessions })).join("")}</div></details>` : ""}
+      ${tasks.length ? `<div class="hub-task-summary"><strong>${tasks.length > 1 ? "并行任务" : "执行任务"}</strong><span>${tasks.filter((session) => session.status === "completed").length} 已完成</span>${hubCounts(tasks)}</div><div class="hub-task-grid">${tasks.slice(0, 8).map((session, i) => hubTaskCard(session, { taskNumber: `B${i + 1}`, sessions, tasks })).join("")}</div>${tasks.length > 8 ? `<details class="hub-overflow-tasks" data-preserve="more-${esc(run.id)}"><summary>+${tasks.length - 8} 个任务</summary><div class="hub-task-grid">${tasks.slice(8).map((session, i) => hubTaskCard(session, { taskNumber: `B${i + 9}`, sessions, tasks })).join("")}</div></details>` : ""}` : ""}
+      ${acceptance.length ? acceptance.map((session) => `<div class="hub-acceptance" style="${esc(providerStyle(session.provider))}" data-flow-session="${esc(session.sessionId)}"><span class="hub-acceptance-icon">✓</span><div><strong>${esc(stageLabel("verify"))}</strong><p>${providerMark(session.provider, "tiny")}${esc(providerInfo(session.provider)?.label || session.provider)} · ${esc(cleanHubTitle(session.roleLabel || session.title))}${session.usage ? ` · ${formatTokens(session.usage.total)} tokens` : ""} · ${esc(sessionTime(session))}</p>${[session.workspaceWarning, session.workspaceNotice, worktreeFeedback(session)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}${hubNestedSessions(session, sessions)}</div>${hubStatus(session)}${hubSessionActions(session)}</div>`).join("") : tasks.length ? `<div class="hub-acceptance is-future"><span class="hub-acceptance-icon">✓</span><div><strong>验收与整合</strong><p>等待执行完成后开始。</p></div><span>未开始</span></div>` : ""}
+    </div>`;
   }
   function hubRunDuration(run) {
     const start = Math.min(...run.sessions.map((s) => s.createdAtMs || s.turnStartedAtMs || 0));
@@ -2011,55 +2027,23 @@
     const sessions = workspaceSessions(session), masterId = session.masterSessionId || session.rootSessionId || session.sessionId;
     const master = sessions.find((s) => s.sessionId === masterId);
     const provider = master?.provider || session.masterCaller || session.provider;
-    const runs = collaborationRuns(sessions), current = runs.at(-1), attention = sessions.filter(needsUserInput);
-    const html = `<header class="hub-summary"><div class="hub-summary-top"><div><h1><span class="status-dot ${esc(dotStatusClass(hubPrimarySession(sessions) || session))}"></span>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="hub-summary-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">主控 · ${esc(providerInfo(provider)?.label || provider)}</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code>${!master ? '<span class="hub-external-master">外部主会话</span>' : ""}</div></div><div class="hub-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button><button class="copy-btn" data-hub-action="diff">查看 diff</button><details class="hub-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></div><div class="hub-summary-bottom"><div class="hub-status-counts">${hubCounts(sessions)}</div><div class="hub-usage">${hubUsage(sessions)}</div></div></header>
+    const runs = collaborationRuns(sessions), current = runs.at(-1), attention = sessions.filter(needsUserInput).sort(compareSessions);
+    const html = `<header class="hub-summary"><div class="hub-summary-top"><div><h1><span class="status-dot ${esc(dotStatusClass(hubPrimarySession(sessions) || session))}"></span>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="hub-summary-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(providerInfo(provider)?.label || provider)} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code>${!master ? '<span class="hub-external-master">外部主会话</span>' : ""}</div></div><div class="hub-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button><button class="copy-btn" data-hub-action="diff">查看 diff</button><details class="hub-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></div><div class="hub-summary-bottom"><div class="hub-usage">${hubUsage(sessions)}<span class="hub-total-duration">累计耗时 <strong>${esc(formatDuration(sessions.reduce((total, item) => total + (isBusySession(item) && item.turnStartedAtMs ? Date.now() - item.turnStartedAtMs : item.lastDurationMs || 0), 0)))}</strong></span></div></div></header>
       ${attention.length ? `<section class="hub-attention" aria-label="需要你处理"><header><h2>需要你处理 <span>${attention.length}</span></h2><span>汇总主会话与所有轮次中的待确认事项</span></header>${attention.map((s) => {
         const q = questionDetails(s), run = runs.find((r) => r.sessions.some((item) => item.sessionId === s.sessionId));
-        return `<article class="hub-attention-item" id="hub-attention-${esc(s.sessionId)}"><div class="hub-attention-meta"><span class="chain-provider" style="${esc(providerStyle(s.provider))}">${esc(providerInfo(s.provider)?.label || s.provider)}</span><strong>${esc(cleanHubTitle(s.roleLabel || s.title))}</strong><span>${run ? `第 ${run.number} 轮` : "主会话"}</span><span class="hub-pill is-danger">待你确认</span></div><p>${esc(q.question || "等待你的确认")}</p>${q.options?.length ? `<ol>${q.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ol>` : ""}${q.impact ? `<p class="hub-question-impact">${esc(q.impact)}</p>` : ""}<div class="hub-actions"><button class="copy-btn primary" data-action="select" data-id="${esc(s.sessionId)}">进入会话回答</button>${!s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${esc(s.sessionId)}">标为已处理</button>` : ""}</div></article>`;
+        return `<article class="hub-attention-item" id="hub-attention-${esc(s.sessionId)}"><div class="hub-attention-meta"><span class="chain-provider" style="${esc(providerStyle(s.provider))}">${esc(providerInfo(s.provider)?.label || s.provider)}</span><strong>${esc(cleanHubTitle(s.roleLabel || s.title))}</strong><span>${run ? `第 ${run.number} 轮` : "主会话"}</span></div><p class="hub-attention-question">${esc(q.question || "等待你的确认")}</p>${q.options?.length ? `<ol>${q.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ol>` : ""}${q.impact ? `<p class="hub-question-impact">${esc(q.impact)}</p>` : ""}<div class="hub-actions"><button class="copy-btn primary" data-action="select" data-id="${esc(s.sessionId)}">进入会话回答</button>${!s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${esc(s.sessionId)}">标为已处理</button>` : ""}</div></article>`;
       }).join("")}</section>` : ""}
-      ${current ? `<section class="hub-current-run"><header class="hub-run-heading"><h2>${esc(hubRunTitle(current))}</h2><span>${current.sessions.length} 个会话${hubRunDuration(current) ? ` · ${hubRunDuration(current)}` : ""}${current.sessions.some((s) => isBusySession(s)) ? " · 执行中" : ""}</span><div class="hub-usage">${hubUsage(current.sessions)}</div></header>${renderHubRun(current, sessions, master)}</section>` : '<p class="hub-empty">此主会话尚无子任务</p>'}
-      ${runs.length > 1 ? `<section class="hub-history"><h2>历史轮次 <span>${runs.length - 1}</span></h2>${runs.slice(0, -1).reverse().map((run) => `<details class="hub-history-run" data-preserve="history-${esc(run.id)}"><summary><strong>${esc(hubRunTitle(run))}</strong><span>${run.sessions.length} 个会话${hubRunDuration(run) ? ` · ${hubRunDuration(run)}` : ""}</span>${hubCounts(run.sessions)}<span>${sumUsage(run.sessions) ? formatTokens(sumUsage(run.sessions).total) + " tokens" : ""}</span></summary><div class="hub-history-graph">${renderHubRun(run, sessions)}</div></details>`).join("")}</section>` : ""}`;
+      ${current ? `<section class="hub-current-run"><div class="hub-section-kicker">当前轮</div><header class="hub-run-heading"><h2>${esc(hubRunTitle(current))}</h2><span>${current.sessions.length} 个会话${hubRunDuration(current) ? ` · ${hubRunDuration(current)}` : ""}${current.sessions.some((s) => isBusySession(s)) ? " · 执行中" : ""}</span><div class="hub-usage">${hubUsage(current.sessions)}</div></header>${renderHubRun(current, sessions, master)}</section>` : '<p class="hub-empty">此主会话尚无子任务</p>'}
+      ${runs.length > 1 ? `<section class="hub-history"><h2>历史轮次 <span>${runs.length - 1}</span></h2>${runs.slice(0, -1).reverse().map((run) => `<details class="hub-history-run" data-preserve="history-${esc(run.id)}"><summary><strong>${esc(hubRunTitle(run))}</strong><span>${run.sessions.length} 个会话${hubRunDuration(run) ? ` · ${hubRunDuration(run)}` : ""}</span>${hubCounts(run.sessions)}<span>${sumUsage(run.sessions) ? formatTokens(sumUsage(run.sessions).total) + " tokens" : ""}</span></summary><div class="hub-history-content">${renderHubRun(run, sessions)}</div></details>`).join("")}</section>` : ""}`;
     const board = $("hub-board");
     const signature = JSON.stringify([sessions, state.providers, state.settings.workspaceConflictPolicy]);
     if (board.dataset.sig !== signature) {
       const opened = new Set(board.dataset.master === masterId ? [...board.querySelectorAll("details[data-preserve]")].filter((node) => node.open).map((node) => node.dataset.preserve) : []);
       board.innerHTML = html;
-      for (const node of board.querySelectorAll("details[data-preserve]")) node.open = opened.has(node.dataset.preserve);
+      if (board.dataset.master === masterId) for (const node of board.querySelectorAll("details[data-preserve]")) node.open = opened.has(node.dataset.preserve);
       board.dataset.sig = signature; board.dataset.master = masterId;
     }
-    requestAnimationFrame(drawHubFlows);
   }
-  function drawHubFlows() {
-    for (const graph of $("hub-board").querySelectorAll(".hub-flow-diagram")) {
-      if (!graph.offsetWidth || !graph.getBoundingClientRect().width) continue;
-      const svg = graph.querySelector(".hub-flow-lines"), bounds = graph.getBoundingClientRect();
-      const scale = bounds.width / graph.offsetWidth;
-      const box = (node) => { const b = node.getBoundingClientRect(); return { x: (b.left - bounds.left) / scale, y: (b.top - bounds.top) / scale, w: b.width / scale, h: b.height / scale }; };
-      const vertical = getComputedStyle(graph).getPropertyValue("--flow-direction").trim() === "vertical";
-      const shapes = [...graph.children].filter((node) => node.matches(".hub-flow-stage,.hub-flow-group")).map((node) => ({ node, group: node.classList.contains("hub-flow-group"), b: box(node.querySelector(":scope > .hub-flow-card") || node) }));
-      const marker = `hub-arrow-${[...$("hub-board").querySelectorAll(".hub-flow-diagram")].indexOf(graph)}`, paths = [];
-      const line = (points, arrow = false) => paths.push(`<path d="${points.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ")}"${arrow ? ` marker-end="url(#${marker})"` : ""}/>`);
-      for (let i = 1; i < shapes.length; i++) {
-        const a = shapes[i - 1], b = shapes[i];
-        if (vertical) {
-          const x1 = a.b.x + a.b.w / 2, x2 = b.b.x + b.b.w / 2, y1 = a.b.y + a.b.h, y2 = b.b.y - 2;
-          line([[x1, y1], [x1, (y1 + y2) / 2], [x2, (y1 + y2) / 2], [x2, y2]], true);
-        } else {
-          const x1 = a.b.x + a.b.w - (a.group ? 8 : 0), x2 = b.b.x + (b.group ? 8 : -2), y1 = a.b.y + a.b.h / 2, y2 = b.b.y + b.b.h / 2;
-          line([[x1, y1], [(x1 + x2) / 2, y1], [(x1 + x2) / 2, y2], [x2, y2]], !b.group);
-        }
-      }
-      if (!vertical) for (const group of shapes.filter((item) => item.group)) {
-        const cards = [...group.node.querySelectorAll(".hub-execution-task > .hub-flow-card")].filter((node) => node.getBoundingClientRect().height).map(box);
-        const left = group.b.x + 8, right = group.b.x + group.b.w - 8, ys = cards.map((b) => b.y + b.h / 2).concat(group.b.y + group.b.h / 2);
-        line([[left, Math.min(...ys)], [left, Math.max(...ys)]]); line([[right, Math.min(...ys)], [right, Math.max(...ys)]]);
-        for (const b of cards) { line([[left, b.y + b.h / 2], [b.x - 2, b.y + b.h / 2]], true); line([[b.x + b.w, b.y + b.h / 2], [right, b.y + b.h / 2]]); }
-      }
-      svg.setAttribute("viewBox", `0 0 ${graph.offsetWidth} ${graph.offsetHeight}`);
-      svg.innerHTML = `<defs><marker id="${marker}" markerWidth="5" markerHeight="5" refX="4.3" refY="2.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L5,2.5 L0,5" fill="none" stroke="#c9d2df" stroke-width="1.2"/></marker></defs><g fill="none" stroke="#c9d2df" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${paths.join("")}</g>`;
-    }
-  }
-
   function makePane(sessionId) {
     return { key: `pane-${++state.paneCounter}`, sessionId, etag: "", inFlight: false, seq: 0, autoFollow: true, session: null, element: null, renderedEtag: null };
   }
@@ -2122,12 +2106,12 @@
     const article = pane.element, scroll = article.querySelector(".live-pane-scroll"), stream = article.querySelector(".live-pane-stream");
     article.classList.toggle("is-queued", session.status === "queued");
     const provider = providerInfo(session.provider)?.label || session.providerLabel || session.provider;
-    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")} → ${esc(session.isolation.baseBranch || "原分支")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">■</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
+    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")} → ${esc(session.isolation.baseBranch || "原分支")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn ${stopConfirmation(session.sessionId) ? "is-confirming" : ""}" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">${stopButtonText(session.sessionId, "■")}</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
     if (pane.renderedEtag === pane.etag) return;
     pane.renderedEtag = pane.etag;
     const turns = session.turns || [], last = turns.at(-1), hasActive = last?.status === "running";
     const descriptors = (hasActive ? turns.slice(0, -1) : turns).map((turn) => buildCompletedTurnDescriptor(session, turn));
-    if (session.status === "queued") descriptors.push({ key: "queued", type: "static", sig: JSON.stringify(session.queueInfo), renderHtml: () => `<div class="pane-queued-message" data-block-key="queued" data-sig="${esc(JSON.stringify(session.queueInfo))}"><div class="queue-hourglass">⌛</div><h3>${session.queueInfo?.reason === "dispatch" ? "排队等待树内并发名额" : "排队等待主工作区释放"}</h3><p>前序任务到达终态后自动 FIFO 拉起，全程 0-token 等待</p><div class="hub-actions">${session.mode === "new" && session.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${esc(session.sessionId)}">↳ 切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}">取消排队</button></div></div>` });
+    if (session.status === "queued") descriptors.push({ key: "queued", type: "static", sig: JSON.stringify([session.queueInfo, stopConfirmation(session.sessionId)?.message]), renderHtml: () => `<div class="pane-queued-message" data-block-key="queued" data-sig="${esc(JSON.stringify([session.queueInfo, stopConfirmation(session.sessionId)?.message]))}"><div class="queue-hourglass">⌛</div><h3>${session.queueInfo?.reason === "dispatch" ? "排队等待树内并发名额" : "排队等待主工作区释放"}</h3><p>前序任务到达终态后自动 FIFO 拉起，全程 0-token 等待</p><div class="hub-actions">${session.mode === "new" && session.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${esc(session.sessionId)}">↳ 切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}">${stopButtonText(session.sessionId, "取消排队")}</button></div></div>` });
     else if (isBusySession(session) || hasActive) descriptors.push(buildActiveTurnDescriptor(session, hasActive ? last : null));
     else if (session.error) descriptors.push({ key: "error", type: "static", sig: session.error, renderHtml: () => `<p class="error-line" data-block-key="error" data-sig="${esc(session.error)}">${esc(session.error)}</p>` });
     if (reconcileBlocks(stream, session.sessionId, descriptors) && pane.autoFollow) scroll.scrollTop = scroll.scrollHeight;
@@ -2195,20 +2179,29 @@
       return;
     }
     if (action === "diff") {
-      const sessions = workspaceSessions().filter((s) => s.isolation?.worktree);
-      const results = await Promise.all(sessions.map(async (s) => (await (await fetch(`/api/session?id=${encodeURIComponent(s.sessionId)}`)).json()).session));
+      const sessions = [...new Map(workspaceSessions().filter((s) => s.isolation?.worktree).map((s) => [s.isolation.worktree, s])).values()];
+      const results = (await Promise.all(sessions.map(async (s) => {
+        const response = await fetch(`/api/session?id=${encodeURIComponent(s.sessionId)}`);
+        return response.ok ? (await response.json()).session : null;
+      }))).filter(Boolean);
       const node = document.createElement("details"); node.open = true; node.className = "hub-diff";
       node.innerHTML = `<summary>工作区 diff · ${results.length} 个独立分支</summary>${results.length ? results.map((s) => `<h4>${esc(s.roleLabel || s.title)}</h4><pre>${esc(s.isolation?.diff?.shortstat || "无已跟踪改动")}\n${esc((s.isolation?.diff?.files || []).join("\n"))}</pre>`).join("") : "暂无独立 worktree"}`;
+      $("hub-board").querySelector(".hub-diff")?.remove();
       $("hub-board").appendChild(node); return;
     }
     if (["merge", "cleanup"].includes(action)) { await handleWorktreeAction(button, action === "merge" ? "merge" : "discard"); return; }
     if (["stop", "promote"].includes(action)) {
       button.disabled = true;
       try {
-        const url = action === "stop" ? `/api/interrupt?id=${encodeURIComponent(button.dataset.id)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}` : "/api/session/promote-worktree";
+        const url = action === "stop" ? `/api/interrupt?id=${encodeURIComponent(button.dataset.id)}${stopConfirmation(button.dataset.id) ? "&confirm=1" : ""}` : "/api/session/promote-worktree";
         const response = await apiPost(url, action === "stop" ? undefined : { sessionId: button.dataset.id });
         const data = await response.json(); if (!data.ok) throw new Error(data.error || "操作失败");
-        if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = data.message; button.title = data.message; return; }
+        if (data.needsConfirm) {
+          // Mirror for existing callers; only state.confirmStop authorizes the second click.
+          button.dataset.confirm = "1"; button.textContent = data.message;
+          rememberStopConfirmation(button.dataset.id, data.message); return;
+        }
+        if (action === "stop") { state.confirmStop = null; invalidatePanes(); }
         state.listEtag = ""; await pollList(true); if (state.viewMode === "split") await pollPanes(true);
       } catch (error) { button.textContent = String(error.message || error); }
       finally { button.disabled = false; }
@@ -2250,6 +2243,7 @@
     }
 
     $("app").classList.toggle("has-selection", showNew || showSettings || showWorkspace);
+    $("app").classList.toggle("settings-open", showSettings);
     $("app").classList.toggle("sidebar-collapsed", Boolean(state.sidebarCollapsed));
     $("btn-new-session").classList.toggle("active", showNew);
     $("btn-bridge-info").classList.toggle("active", showSettings);
@@ -2304,14 +2298,14 @@
     }
   }
 
-  const providerIds = () => state.providers.map((provider) => provider.id);
+  const providerIds = () => state.providers.filter((provider) => state.settingsLoaded ? state.settings.providers[provider.id]?.enabled : provider.enabled).map((provider) => provider.id);
   const settingsProviderIds = () => (state.installProviders.length ? state.installProviders : state.providers).map((provider) => provider.id);
   const providerInfo = (id) => state.providers.find((provider) => provider.id === id) || state.installProviders.find((provider) => provider.id === id);
-  const compatibleDrivers = (protocol) => state.providers.filter((provider) => provider.customProtocols.includes(protocol)).map((provider) => provider.id);
+  const compatibleDrivers = (protocol) => state.providers.filter((provider) => providerIds().includes(provider.id) && provider.customProtocols.includes(protocol)).map((provider) => provider.id);
   const protocolLabel = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.label || protocol;
-  const driverUnavailable = (protocol) => state.protocols.find((entry) => entry.id === protocol)?.requiresExperimental ? "请在常规中开启实验性执行端" : "暂无兼容执行端";
+  const driverUnavailable = () => "暂无已启用的兼容执行端；请在 Clef 设置 → 执行端中开启";
   const providerOptions = (ids, selected = "") => ids.map((id) => `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(providerInfo(id)?.label || id)}</option>`).join("");
-  const providerStyle = (id) => `--provider-color:${providerInfo(id)?.color || "#64748b"}`;
+  const providerStyle = (id) => `--provider-color:var(--provider-${id}, ${providerInfo(id)?.color || "#64748b"})`;
   let registryRequest = null;
   function loadProviderRegistry(force = false) {
     if (force) registryRequest = null;
@@ -2327,17 +2321,16 @@
       state.installActivation = data.installActivation || "安装到现有搜索目录后点击「重新检测」；修改 PATH、nvm 或 CLEF_*_BIN 后重启 Clef 及监听服务。";
       state.protocols = data.protocols;
       state.providerTemplates = data.templates || [];
-      if (state.provider !== "all" && !providerIds().includes(state.provider)) state.provider = "all";
+      if (state.provider !== "all" && !settingsProviderIds().includes(state.provider)) state.provider = "all";
       $("custom-provider-templates").innerHTML = '<button type="button" class="custom-template-option" data-custom-template="">空白服务商</button>' + state.providerTemplates.map((template) => `<button type="button" class="custom-template-option" data-custom-template="${esc(template.id)}">${esc(template.name)}</button>`).join("");
       Object.assign(DEFAULT_CATALOG, Object.fromEntries(state.installProviders.map((provider) => [provider.id, { label: provider.label, ...provider.catalog }])));
-      Object.assign(DEFAULT_SETTINGS, { defaultProvider: data.defaultProvider, providers: Object.fromEntries(state.installProviders.map((provider) => [provider.id, {
-        deep: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
+      Object.assign(DEFAULT_SETTINGS, { providers: Object.fromEntries(state.installProviders.map((provider) => [provider.id, {
+        enabled: false, deep: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
         standard: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
         guardrails: provider.defaults.guardrails, permissionMode: provider.defaults.permissionMode,
         defaultCwd: "", allowMasterOrchestration: true, ...provider.defaults.extraProfileFields,
       }])) });
-      $("settings-default-provider").innerHTML = providerOptions(providerIds(), state.settings.defaultProvider || data.defaultProvider);
-      $("provider-filters").innerHTML = '<button class="filter-chip active" data-provider="all">全部</button>' + state.providers.map((provider) => `<button class="filter-chip" data-provider="${esc(provider.id)}" title="${esc(provider.label)}">${esc(provider.shortLabel || provider.label)}</button>`).join("");
+      $("provider-filters").innerHTML = '<button class="filter-chip active" data-provider="all">全部</button>' + state.installProviders.map((provider) => `<button type="button" class="filter-chip" data-provider="${esc(provider.id)}" title="${esc(provider.label)}">${esc(provider.label)}</button>`).join("");
       updateFilterUI();
       return data;
     })().catch((error) => {
@@ -2374,66 +2367,28 @@
   }
 
   function formatEffortLabel(val) { return val ? `思考：${val}` : "思考强度：跟随默认"; }
-  function providerChoice(value) {
-    const id = value?.startsWith("custom:") ? value.slice(7) : "";
-    const custom = id ? state.settings?.customProviders?.find((provider) => provider.id === id) : null;
-    const drivers = custom ? compatibleDrivers(custom.protocol) : providerIds();
-    const selected = $("new-driver").value;
-    const provider = custom
-      ? (drivers.includes(selected) ? selected : drivers.includes(custom.defaultDriver) ? custom.defaultDriver : drivers[0] || "")
-      : value || state.settings.defaultProvider;
-    return { provider, customProviderId: id, key: id || provider, profile: custom ? { ...state.settings?.providers?.[provider], ...custom } : state.settings?.providers?.[provider] || DEFAULT_SETTINGS.providers[provider] || {} };
+  function newProviderChoices() {
+    return providerIds().map((provider) => ({ value: provider, provider, customProviderId: "", label: providerInfo(provider)?.label || provider }))
+      .concat((state.settings.customProviders || []).flatMap((custom) => compatibleDrivers(custom.protocol).map((driver) => ({
+        value: `custom:${custom.id}:${driver}`, provider: driver, customProviderId: custom.id,
+        label: `${custom.name} · ${providerInfo(driver)?.label || driver}`,
+        description: `${protocolLabel(custom.protocol)} · 由 ${providerInfo(driver)?.label || driver} 驱动`,
+      }))));
   }
-  function populateDriverChoices(value) {
-    const custom = value?.startsWith("custom:") ? state.settings.customProviders.find((provider) => provider.id === value.slice(7)) : null;
-    const ids = custom ? compatibleDrivers(custom.protocol) : [];
-    const select = $("new-driver");
-    const desired = custom ? state.newSource !== value ? custom.defaultDriver : select.value : value;
-    select.innerHTML = custom ? ids.length ? providerOptions(ids, desired) : `<option value="">${esc(driverUnavailable(custom.protocol))}</option>` : "";
-    select.value = ids.includes(desired) ? desired : ids[0] || "";
-    select.disabled = !ids.length;
-    $("new-driver-field").classList.toggle("hidden", !custom || ids.length < 2);
-    const summary = $("new-driver-summary");
-    summary.classList.toggle("hidden", !custom || ids.length >= 2);
-    summary.textContent = custom && ids.length === 1 ? `执行端：${providerInfo(ids[0]).label}` : custom && !ids.length ? driverUnavailable(custom.protocol) : "";
-    state.newSource = value;
+  function providerChoice(value) {
+    const choice = newProviderChoices().find((entry) => entry.value === value);
+    const provider = choice?.provider || "", id = choice?.customProviderId || "";
+    const custom = id ? state.settings.customProviders.find((entry) => entry.id === id) : null;
+    return { ...choice, provider, customProviderId: id, key: id || provider,
+      profile: custom ? { ...state.settings.providers[provider], ...custom } : state.settings.providers[provider] || {} };
   }
   function populateProviderChoices() {
-    const select = $("new-provider"), previous = select.value;
-    select.innerHTML = providerIds().map((key) => `<option value="${key}">${esc(DEFAULT_CATALOG[key].label)}</option>`).join("") +
-      (state.settings?.customProviders || []).map((p) => `<option value="custom:${esc(p.id)}">${esc(p.name)} · ${esc(protocolLabel(p.protocol))}</option>`).join("");
-    const preferred = previous || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
-    select.value = [...providerIds(), ...(state.settings?.customProviders || []).map((p) => `custom:${p.id}`)].includes(preferred) ? preferred : providerIds()[0];
-    renderNewProviderTabs();
-  }
-  function authDotClass(provider) {
-    const a = state.cliAuth?.[provider];
-    if (!a) return "";
-    if (a.status === "ok") return "is-ok";
-    if (a.status === "warn") return "is-warn";
-    return "is-off";
-  }
-  function renderNewProviderTabs() {
-    const wrap = $("new-provider-tabs");
-    if (!wrap) return;
-    const current = $("new-provider").value || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
-    const customs = state.settings?.customProviders || [];
-    const builtIns = providerIds().map((key) =>
-      `<button type="button" class="prov-tab ${current === key ? "active" : ""}" data-new-provider="${key}"><span class="pdot ${authDotClass(key)}"></span>${esc(DEFAULT_CATALOG[key].label)}${providerInfo(key)?.preview ? `<small class="provider-preview">${esc(providerInfo(key).preview)}</small>` : ""}</button>`
-    ).join("");
-    const customBtns = customs.map((p) => {
-      const val = `custom:${p.id}`;
-      return `<button type="button" class="prov-tab ${current === val ? "active" : ""}" data-new-provider="${esc(val)}"><span class="pdot is-ok"></span>${esc(p.name || "自定义")}</button>`;
-    }).join("");
-    wrap.innerHTML = builtIns + customBtns;
-  }
-  function renderNewModeTabs() {
-    const wrap = $("new-mode-tabs");
-    if (!wrap) return;
-    const mode = $("new-task-mode").value || "standard";
-    for (const btn of wrap.querySelectorAll(".mode-tab[data-new-mode]")) {
-      btn.classList.toggle("active", btn.dataset.newMode === mode);
-    }
+    const select = $("new-provider"), choices = newProviderChoices(), previous = select.value;
+    const last = state.newLastUsed;
+    const remembered = last.customProviderId ? `custom:${last.customProviderId}:${last.driver || last.provider}` : last.provider;
+    select.innerHTML = choices.map((entry) => `<option value="${esc(entry.value)}">${esc(entry.label)}</option>`).join("");
+    select.value = choices.some((entry) => entry.value === previous) ? previous : choices.some((entry) => entry.value === remembered) ? remembered : choices[0]?.value || "";
+    populateNewChatControlsForProvider(select.value, { preserveModel: state.newChoice === select.value });
   }
   function renderInstallGuideHtml(provider, inline = false) {
     const info = providerInfo(provider), install = info?.install, auth = state.cliAuth?.[provider];
@@ -2449,55 +2404,33 @@
       <div class="install-actions"><a href="${esc(install.docsUrl)}" target="_blank" rel="noopener noreferrer">官方文档</a><button type="button" class="copy-btn" data-action="refresh-cli-auth" data-provider="${esc(provider)}">重新检测</button></div>`;
     return inline ? `<section class="cli-install-guide">${body}</section>` : `<details class="cli-install-guide" ${["missing", "version-unmet", "unauthenticated"].includes(auth?.status) ? "open" : ""}><summary>安装、要求与生效说明</summary>${body}</details>`;
   }
-  function renderNewAuthHint() {
-    const bar = $("new-auth-hint");
-    if (!bar) return;
-    const choice = providerChoice($("new-provider").value);
-    const auth = state.cliAuth?.[choice.provider];
-    const custom = choice.customProviderId ? state.settings?.customProviders?.find((p) => p.id === choice.customProviderId) : null;
-    // Only a CLI that cannot run blocks starting; login detection can miss API keys or proxies, so it only warns.
-    const unavailable = ["missing", "version-unmet"].includes(auth?.status);
-    const unauthenticated = auth?.status === "unauthenticated" && !custom?.hasApiKey;
-    $("btn-start-session").disabled = state.newSessionStarting || unavailable;
-    if (unavailable || unauthenticated) {
-      bar.className = "new-auth-hint is-warn-bar install-hint";
-      bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-warn">${esc(auth.summary)}</span><span>${esc(auth.detail || "")}</span></div>${renderInstallGuideHtml(choice.provider, true)}`;
-      return;
-    }
-    if (choice.customProviderId) {
-      bar.className = "new-auth-hint";
-      bar.innerHTML = `<div class="hint-left"><span class="hint-badge is-ok">● API Key 服务商</span><span>${esc(custom?.name || "")} · ${esc(protocolLabel(custom?.protocol))}${choice.provider ? ` · ${esc(providerInfo(choice.provider)?.label || choice.provider)}` : ` · ${esc(driverUnavailable(custom?.protocol))}`}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.customProviderId)}">调整配置 →</button>`;
-      return;
-    }
-    const tierLabel = $("new-task-mode").value === "deep" ? "烧脑模式" : "劳工模式";
-    const model = currentNewModel() || "跟随默认";
-    const effort = $("new-effort").value;
-    const permMap = { auto: "自动 Auto", "read-only": "只读", "accept-edits": "允许编辑", turbo: "Turbo" };
-    const perm = permMap[$("new-permission").value] || "自动 Auto";
-    if (!auth) {
-      bar.className = "new-auth-hint";
-      bar.innerHTML = `<div class="hint-left"><span class="hint-badge">正在检测 ${esc(DEFAULT_CATALOG[choice.provider]?.label || choice.provider)} 授权状态…</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.provider)}">调整默认预设 →</button>`;
-      return;
-    }
-    const ok = auth.status === "ok";
-    const cls = ok ? "is-ok" : "is-warn";
-    bar.className = `new-auth-hint ${ok ? "" : "is-warn-bar"}`;
-    bar.innerHTML = `<div class="hint-left"><span class="hint-badge ${cls}">● ${esc(auth.summary)}</span><span>${ok ? `当前模型档位（${tierLabel}）：${esc(model)}${effort ? ` · ${esc(effort)}` : ""} · 权限：${esc(perm)}` : esc(auth.detail || "")}</span></div><button type="button" class="hint-link" data-action="open-settings-tab" data-tab="${esc(choice.provider)}">${ok ? "调整默认预设 →" : "前往设置授权 →"}</button>`;
+  function syncNewSessionAvailability() {
+    const choice = providerChoice($("new-provider").value), auth = state.cliAuth[choice.provider];
+    const noEnabled = !choice.provider;
+    $("btn-start-session").disabled = state.newSessionStarting || noEnabled || ["missing", "version-unmet"].includes(auth?.status);
+    $("btn-start-session").setAttribute("aria-label", state.newSessionStarting ? "启动中…" : "发起主会话");
+    $("new-provider-empty").classList.toggle("hidden", !noEnabled);
+    $("new-provider").disabled = $("new-provider-button").disabled = noEnabled;
+    $("new-model").disabled = $("new-model-button").disabled = noEnabled;
+    $("new-effort-button").disabled = noEnabled || newModelEfforts().length === 0;
   }
-  async function loadCliAuth({ force = false, provider = "" } = {}) {
+  async function loadCliAuth({ force = false, provider = "", all = false } = {}) {
+    const ids = provider ? [provider] : all ? settingsProviderIds() : providerIds();
+    const epoch = Object.fromEntries(ids.map((id) => [id, state.cliAuthEpoch[id] = (state.cliAuthEpoch[id] || 0) + 1]));
     try {
       const p = new URLSearchParams();
       if (force) p.set("force", "1");
       if (provider) p.set("provider", provider);
+      if (all) p.set("all", "1");
       const q = p.toString();
       const res = await fetch(`/api/cli-auth${q ? `?${q}` : ""}`);
       if (!res.ok) return state.cliAuth;
       const data = await res.json();
-      if (data.auth) Object.assign(state.cliAuth, data.auth);
+      for (const [id, status] of Object.entries(data.auth || {})) if (state.cliAuthEpoch[id] === epoch[id]) state.cliAuth[id] = status;
       renderSettingsNav();
       syncSettingsAuthBanners();
-      renderNewProviderTabs();
-      renderNewAuthHint();
+      renderCliOverview();
+      syncNewSessionAvailability();
     } catch {}
     return state.cliAuth;
   }
@@ -2576,7 +2509,7 @@
   let modelRefreshAttempts = 0;
   function syncModelDropdownsFromCatalog() {
     if (state.canvas === "new") {
-      populateNewChatControlsForProvider($("new-provider").value, { useProfileDefaults: false, applyAdvanced: false });
+      populateNewChatControlsForProvider($("new-provider").value, { preserveModel: true });
     } else if (state.canvas === "settings") {
       for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) {
         const key = card.dataset.zone, provider = card.dataset.driver || key;
@@ -2625,63 +2558,108 @@
     return data;
   }
   function currentNewModel() { return $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value; }
-  function syncNewEfforts(desired) {
+  function newModelEfforts() {
     const choice = providerChoice($("new-provider").value);
-    fillEfforts($("new-effort"), choice.key, choice.provider, currentNewModel(), desired);
+    const selected = modelList(choice.key, choice.provider).find((model) => model.id === currentNewModel());
+    return Array.isArray(selected?.efforts) ? selected.efforts : choice.customProviderId ? [] : state.catalog[choice.provider]?.efforts || DEFAULT_CATALOG[choice.provider]?.efforts || [];
   }
-  function populateNewChatControlsForProvider(value, { useProfileDefaults = false, applyAdvanced = useProfileDefaults } = {}) {
-    populateDriverChoices(value);
-    const choice = providerChoice(value), profile = choice.profile;
-    const preset = profile[$("new-task-mode").value || "standard"] || profile;
-    const modelSel = $("new-model"), customInput = $("new-model-custom");
-    const oldModel = currentNewModel();
-    const rawDesiredModel = useProfileDefaults ? preset.model ?? "" : oldModel;
-    const rawDesiredEffort = useProfileDefaults ? preset.effort ?? "" : $("new-effort").value;
-    const norm = normalizeModelPreset(choice.key, choice.provider, rawDesiredModel, rawDesiredEffort);
-    const desiredModel = norm.model;
-    const desiredEffort = norm.effort;
-    const known = desiredModel === "" || modelList(choice.key, choice.provider).some((m) => m.id === desiredModel);
-    modelSel.innerHTML = modelOptions(choice.key, choice.provider, desiredModel);
-    modelSel.value = known ? desiredModel : "__custom__";
-    customInput.classList.toggle("hidden", known);
-    customInput.value = known ? "" : desiredModel;
-    syncNewEfforts(desiredEffort);
-    if (applyAdvanced) {
-      $("new-permission").value = profile.permissionMode || (profile.readOnly ? "read-only" : "auto");
-      $("new-as-master").checked = profile.allowMasterOrchestration !== false;
-      if (profile.defaultCwd || !$("new-cwd").value) $("new-cwd").value = profile.defaultCwd || getSelectedSession()?.cwd || "";
+  const newEffortLabel = (effort) => effort ? effort[0].toUpperCase() + effort.slice(1) : "跟随模型";
+  function syncNewEfforts() {
+    const efforts = newModelEfforts(), select = $("new-effort");
+    select.innerHTML = efforts.map((effort) => `<option value="${esc(effort)}">${esc(newEffortLabel(effort))}</option>`).join("");
+    select.value = efforts[0] ?? "";
+    select.disabled = !efforts.length;
+  }
+  function rememberNewModelChoice() {
+    if (state.newChoice) state.newModelsByChoice[state.newChoice] = currentNewModel();
+  }
+  function populateNewChatControlsForProvider(value, { preserveModel = false } = {}) {
+    const choice = providerChoice(value), models = modelList(choice.key, choice.provider);
+    const model = preserveModel ? currentNewModel() : state.newModelsByChoice[value];
+    const custom = preserveModel && $("new-model").value === "__custom__";
+    const desired = custom || models.some((entry) => entry.id === model) ? model : models[0]?.id ?? "";
+    const oldModel = currentNewModel(), oldEffort = $("new-effort").value;
+    $("new-model").innerHTML = models.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.label || entry.id || "跟随 CLI 默认")}</option>`).join("") + '<option value="__custom__">自定义模型…</option>';
+    $("new-model").value = custom ? "__custom__" : desired;
+    $("new-model-custom").value = custom ? desired : "";
+    state.newChoice = value;
+    syncNewEfforts();
+    if (preserveModel && desired === oldModel && newModelEfforts().includes(oldEffort)) $("new-effort").value = oldEffort;
+    renderNewControls();
+  }
+  function newOption(value, label, { selected = false, icon = "", description = "", kind = "", tone = "" } = {}) {
+    return `<button type="button" class="new-menu-item ${selected ? "selected" : ""} ${tone}" role="option" aria-selected="${selected}" data-new-option="${kind}" data-value="${esc(value)}">${icon}<span class="new-menu-text"><strong>${esc(label)}</strong>${description ? `<span>${esc(description)}</span>` : ""}</span>${selected ? '<span class="new-menu-check" aria-hidden="true">✓</span>' : ""}</button>`;
+  }
+  function renderNewModelOptions() {
+    const choice = providerChoice($("new-provider").value), query = $("new-model-search").value.trim().toLowerCase();
+    $("new-model-options").innerHTML = modelList(choice.key, choice.provider).filter((model) => `${model.label || ""} ${model.id}`.toLowerCase().includes(query)).map((model) => newOption(model.id, model.label || model.id || "跟随 CLI 默认", { selected: $("new-model").value !== "__custom__" && model.id === currentNewModel(), kind: "model" })).join("");
+  }
+  function renderNewControls() {
+    const choice = providerChoice($("new-provider").value), choices = newProviderChoices();
+    const chevron = '<span class="new-chevron" aria-hidden="true">⌄</span>';
+    $("new-provider-button").innerHTML = `${choice.provider ? providerMark(choice.provider, "tiny") : ""}<span>${esc(choice.label || "执行端")}</span>${chevron}`;
+    const native = choices.filter((entry) => !entry.customProviderId), custom = choices.filter((entry) => entry.customProviderId);
+    const option = (entry) => newOption(entry.value, entry.label, { selected: entry.value === $("new-provider").value, icon: providerMark(entry.customProviderId ? "" : entry.provider, "mini"), description: entry.description, kind: "provider" });
+    $("new-provider-menu").innerHTML = `<div class="new-menu-label">已启用的执行端 <span>${native.length}</span></div>${native.map(option).join("")}${custom.length ? `<div class="new-menu-divider"></div><div class="new-menu-label">自定义 API Key 服务商</div>${custom.map(option).join("")}` : ""}`;
+    const model = modelList(choice.key, choice.provider).find((entry) => entry.id === currentNewModel());
+    $("new-model-button").innerHTML = `<span>${esc(choice.provider ? model?.label || currentNewModel() || "跟随 CLI 默认" : "模型")}</span>${chevron}`;
+    $("new-model-menu-label").textContent = `${choice.label || "执行端"} 模型`;
+    $("new-effort-button").innerHTML = `<span>${esc(choice.provider ? newEffortLabel($("new-effort").value) : "思考强度")}</span>${newModelEfforts().length ? chevron : ""}`;
+    $("new-effort-menu").innerHTML = `<div class="new-menu-label">${esc(model?.label || currentNewModel())} · 思考强度</div>${newModelEfforts().map((effort) => newOption(effort, newEffortLabel(effort), { selected: effort === $("new-effort").value, kind: "effort" })).join("")}`;
+    const permissions = [
+      ["read-only", "只读", "查看与分析，不修改文件", "eye"], ["accept-edits", "允许编辑", "允许修改文件，命令按需确认", "edit"],
+      ["auto", "自动", "由执行端按任务决定是否询问", "shield"], ["turbo", "Turbo", "绕过审批与沙箱", "bolt"],
+    ];
+    const permission = $("new-permission").value;
+    $("new-permission-button").innerHTML = `${newUiIcon(permissions.find((entry) => entry[0] === permission)?.[3] || "shield")}<span>${permissions.find((entry) => entry[0] === permission)?.[1] || "自动"}</span>${chevron}`;
+    $("new-permission-button").classList.toggle("turbo", permission === "turbo");
+    $("new-permission-menu").innerHTML = '<div class="new-menu-label">执行权限</div>' + permissions.map(([value, label, description, icon]) => newOption(value, label, { selected: value === permission, icon: newUiIcon(icon), description, kind: "permission", tone: value === "turbo" ? "turbo" : "" })).join("");
+    renderNewModelOptions();
+    syncNewSessionAvailability();
+  }
+  function setNewMenu(name = "") {
+    state.newMenu = name;
+    for (const key of ["folder", "permission", "provider", "model", "effort"]) {
+      $(key === "folder" ? "new-folder-menu" : `new-${key}-menu`).classList.toggle("hidden", key !== name);
+      const button = $(key === "folder" ? "new-folder-button" : `new-${key}-button`);
+      button.setAttribute("aria-expanded", String(key === name));
+      button.classList.toggle("is-open", key === name);
     }
-    syncNewChatPermissionMasterState();
-    renderNewProviderTabs();
-    renderNewModeTabs();
-    renderNewAuthHint();
+    $("new-project-name").setAttribute("aria-expanded", String(name === "folder"));
+    if (name === "model") { $("new-model-search").value = ""; renderNewModelOptions(); $("new-model-search").focus(); }
+    if (name === "folder") renderRecentCwds();
+  }
+  function updateNewDirectory() {
+    const cwd = $("new-cwd").value.trim(), name = cwd.split("/").filter(Boolean).at(-1) || (cwd === "/" ? "/" : "此项目");
+    $("new-project-name").textContent = name;
+    $("new-project-name").title = cwd || "切换工作目录";
+    $("new-folder-name").textContent = cwd ? name : "选择文件夹";
+    $("new-folder-button").title = cwd;
+  }
+  function renderRecentCwds() {
+    const current = $("new-cwd").value.trim();
+    const sessions = (state.snapshot?.sessions || []).slice().sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    const dirs = [...new Set([current, state.newLastUsed.cwd, ...sessions.map((session) => session.cwd)].filter(Boolean))].slice(0, 6);
+    $("new-recent-cwds").innerHTML = dirs.map((dir) => `<button type="button" class="new-menu-item ${dir === current ? "selected" : ""}" data-action="pick-recent-cwd" data-cwd="${esc(dir)}" title="${esc(dir)}">${newUiIcon("folder")}<span class="new-menu-text"><strong>${esc(dir.split("/").filter(Boolean).at(-1) || dir)}</strong><span class="new-folder-path">${esc(dir)}</span></span>${dir === current ? '<span class="new-menu-check">✓</span>' : ""}</button>`).join("");
+  }
+  function saveNewSessionLastUsed(choice, cwd, model) {
+    state.newModelsByChoice[choice.value] = model;
+    state.newLastUsed = { provider: choice.provider, customProviderId: choice.customProviderId, driver: choice.provider, cwd, modelsByChoice: { ...state.newModelsByChoice } };
+    try { globalThis.localStorage?.setItem("clef.newSession.lastUsed", JSON.stringify(state.newLastUsed)); } catch {}
+  }
+  function newUiIcon(name) {
+    const paths = {
+      folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10H3Z"/>',
+      eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+      edit: '<path d="m4 16-1 5 5-1L20 8l-4-4Z"/><path d="m13 7 4 4"/>',
+      shield: '<path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6Z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/>',
+      bolt: '<path d="m13 2-9 12h7l-1 8 10-13h-7Z"/>',
+    };
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ""}</svg>`;
   }
   function permissionNotice(provider, permission) {
     if (permission === "turbo") return "⚠ Turbo 将绕过审批与沙箱，命令可访问工作区外文件。请仅在可信目录使用。";
     return provider === "antigravity" && permission === "auto" ? "本账号暂不支持 auto，已自动回落 accept-edits（保留沙箱）。" : "";
-  }
-  function syncNewChatPermissionMasterState() {
-    const permission = $("new-permission").value;
-    const isRead = permission === "read-only", chk = $("new-as-master");
-    const noMaster = providerInfo(providerChoice($("new-provider").value).provider)?.capabilities.master === false;
-    chk.disabled = isRead || noMaster;
-    if (isRead || noMaster) chk.checked = false;
-    chk.closest(".master-check")?.classList.toggle("is-disabled", isRead);
-    const note = $("new-permission-warning");
-    note.textContent = permissionNotice(providerChoice($("new-provider").value).provider, permission);
-    note.className = `permission-notice ${permission === "turbo" ? "permission-danger" : ""} ${note.textContent ? "" : "hidden"}`;
-  }
-
-  function renderRecentCwds() {
-    const wrap = $("new-recent-cwds");
-    const dirs = [...new Set((state.snapshot?.sessions || []).map((s) => s.cwd).filter(Boolean))].slice(0, 6);
-    wrap.classList.toggle("hidden", !dirs.length);
-    wrap.innerHTML = dirs
-      .map((dir) => {
-        const short = dir.split("/").filter(Boolean).slice(-2).join("/") || dir;
-        return `<button type="button" class="cwd-chip" data-action="pick-recent-cwd" data-cwd="${esc(dir)}" title="${esc(dir)}">${esc(short)}</button>`;
-      })
-      .join("");
   }
 
   function permissionOptions(permission, inherit = false) {
@@ -2815,7 +2793,7 @@
         <div class="custom-fields-grid">
           <label class="zone-field"><span class="field-lbl">名称</span><input data-custom-field="name" maxlength="80" value="${esc(cfg.name || "")}" placeholder="如 DeepSeek / 自建中转" /></label>
           <label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label>
-          <label class="zone-field"><span class="field-lbl">默认执行端</span><select data-custom-field="defaultDriver" ${drivers.length ? "" : "disabled"}>${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><span data-driver-hint class="form-hint">${drivers.length ? "" : esc(driverUnavailable(protocol))}</span></label>
+          <label class="zone-field"><span class="field-lbl">驱动 CLI</span><select data-custom-field="defaultDriver" ${drivers.length ? "" : "disabled"}>${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><span data-driver-hint class="form-hint">${drivers.length ? "" : esc(driverUnavailable(protocol))}</span></label>
           <label class="zone-field"><span class="field-lbl">Base URL</span><input class="mono" data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com" /></label>
           <label class="zone-field"><span class="field-lbl">API Key</span><input type="password" autocomplete="new-password" data-custom-field="apiKey" value="" placeholder="${cfg.hasApiKey ? "已保存 · 留空保留原密钥" : "输入 API Key"}" /></label>
         </div>
@@ -2830,80 +2808,229 @@
       <details class="zone-advanced"><summary>高级配置（默认继承服务商配置）</summary><div class="advanced-inner">${advancedFields(key, provider, cfg, true)}</div></details>${guardrailsFields(cfg)}
     </div>`;
   }
-  function renderSettingsNav() {
-    const builtEl = $("settings-nav-builtin");
-    const customEl = $("settings-nav-custom");
-    if (!builtEl || !customEl) return;
-    const defProv = $("settings-default-provider")?.value || state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
-    builtEl.innerHTML = settingsProviderIds().map((key) => {
-      const auth = state.cliAuth?.[key];
-      const dot = authDotClass(key);
-      const isDef = defProv === key;
-      const badge = isDef
-        ? '<span class="snav-badge is-default">默认</span>'
-        : auth && auth.status !== "ok"
-          ? `<span class="snav-badge is-warn">${({ missing: "未安装", "version-unmet": "需升级", unauthenticated: "待授权", warn: "待检测" })[auth.status] || "待检测"}</span>`
-          : "";
-      return `<button type="button" class="snav-item ${state.settingsTab === key ? "active" : ""}" data-settings-tab="${key}">
-        <span class="snav-left"><span class="pdot ${dot}"></span>${esc(DEFAULT_CATALOG[key].label)}</span>${badge}
-      </button>`;
-    }).join("");
-    const customCards = [...($("settings-custom-providers-body")?.querySelectorAll(".custom-provider-card") || [])];
-    customEl.innerHTML = customCards.map((card) => {
-      const key = card.dataset.zone;
-      const name = card.querySelector('[data-custom-field="name"]')?.value.trim() || "新服务商";
-      return `<button type="button" class="snav-item ${state.settingsTab === key ? "active" : ""}" data-settings-tab="${esc(key)}">
-        <span class="snav-left"><span class="pdot is-ok"></span>${esc(name)}</span>
-      </button>`;
-    }).join("");
-    for (const btn of document.querySelectorAll('.settings-nav .snav-item[data-settings-tab]')) {
-      btn.classList.toggle("active", btn.dataset.settingsTab === state.settingsTab);
+  function cliMarkIcon(id) {
+    const paths = {
+      codex: '<path d="m8 6-5 6 5 6m8-12 5 6-5 6M14 4l-4 16"/>',
+      claude: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M5.6 18.4 18.4 5.6"/>',
+      antigravity: '<path d="m4 19 8-15 8 15-8-5Z"/><path d="M8 19h8"/>',
+      opencode: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6v8H9Z"/>',
+      pi: '<path d="M4 6h16M8 6v12m8-12v10c0 2 1 3 3 3M5 18h5"/>',
+      dsh: '<path d="M6 4v15h5a7 7 0 0 0 0-14H6m0 9 4 3 4-4"/>',
+    };
+    return `<svg class="cli-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[id] || '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/>'}</svg>`;
+  }
+  function providerMark(id, size = "") {
+    return `<span class="cli-mark provider-mark ${esc(size)}" style="${esc(providerStyle(id))}" aria-hidden="true">${cliMarkIcon(id)}</span>`;
+  }
+  const cliButton = (label, action, provider = "", extra = "", style = "quiet") => `<button type="button" class="cli-link ${style}" data-cli-action="${action}" data-provider="${esc(provider)}" ${extra}>${label}</button>`;
+  const cliCopy = (label, command) => `<button type="button" class="cli-link quiet" data-action="copy" data-text="${esc(command)}">${label}</button>`;
+  const cliNotice = (title, detail = "", tone = "") => `<div class="cli-notice ${tone}" role="status"><div><strong>${esc(title)}</strong>${detail ? `<p>${esc(detail)}</p>` : ""}</div></div>`;
+  const cliDependencyUnmet = (auth) => auth?.status === "version-unmet" && auth.requirements?.some((item) => item.ok === false && item.label.startsWith("Node"));
+  function cliAuthLine(provider) {
+    const info = providerInfo(provider), command = provider === "dsh" ? info.install.authCommand : state.cliAuth[provider]?.loginCommand || info.install.authCommand;
+    return `<div class="cli-auth-line"><code>${esc(command)}</code>${cliCopy("复制命令", command)}${info.loginCommand ? cliButton(isDesktop ? "在终端登录" : "复制授权命令", "login", provider) : ""}${cliButton("已登录，重新检测", "detect", provider, "", "")}</div><p class="cli-activation">${esc(info.install.authText)}</p>`;
+  }
+  function renderCliPanel(provider) {
+    const panel = state.cliPanel, info = providerInfo(provider), auth = state.cliAuth[provider];
+    if (panel?.provider !== provider) return "";
+    const task = state.cliTasks.filter((item) => item.provider === provider).at(-1);
+    if (task && (panel.mode === "task" || !task.completedAtMs)) {
+      const action = task.action === "update" ? "更新" : "安装", running = !task.completedAtMs;
+      const title = ({ running: `正在${action} ${info.label}`, checking: "正在重新检测", succeeded: `${info.label} ${action}完成`, failed: `${action}失败`, cancelled: "任务已取消", "timed-out": "任务已超时" })[task.state];
+      const elapsed = Math.floor(((task.completedAtMs || Date.now()) - task.startedAtMs) / 1000);
+      return `<div class="cli-inline-head cli-spread"><h3>${esc(title)}</h3><span class="cli-caption">${elapsed} 秒${task.exitCode !== null ? ` · 退出码 ${task.exitCode}` : ""}</span></div>
+        <div class="cli-steps"><span class="cli-step done">① 已确认</span><span class="cli-step ${task.state === "succeeded" || task.phase === "checking" ? "done" : task.state === "running" ? "active" : ""}">② 下载并${action}</span><span class="cli-step ${task.state === "checking" ? "active" : task.state === "succeeded" ? "done" : ""}">③ 检测${task.enableAfter ? "并开启" : ""}</span></div>
+        ${task.error ? cliNotice(task.error, "可复制同一条命令手动执行，或再次确认后重试。", "error") : task.state === "succeeded" ? cliNotice(`${info.label} ${task.auth?.version ? "v" + task.auth.version : ""} 已通过检测`, task.authNotice || (state.settings.providers[provider].enabled ? "已开启，可以新建会话。" : "安装状态已更新，可打开本行开关启用。"), "good") : ""}
+        <div class="cli-task-command">执行命令 <code>${esc(task.command)}</code></div><div class="cli-terminal"><div class="cli-terminal-bar"><span>实时日志 · ${esc(info.label)} / ${action}</span><span>${running ? "● " + (task.phase === "checking" ? "检测中" : "运行中") : esc(title)}</span></div><pre data-cli-log="${esc(task.id)}">${esc(task.log || "等待命令输出…")}</pre></div>
+        <div class="cli-run-footer"><span>取消会停止进程；已写入文件可能保留。</span><div class="cli-flex">${cliCopy("复制日志", task.log)}${running ? cliButton(`取消${action}`, "cancel-task", provider, `data-task-id="${esc(task.id)}"`, "cli-danger") : cliCopy("复制手动命令", task.command) + cliButton(`再次${action}`, task.action, provider, "", "")}</div></div>${task.auth?.status === "unauthenticated" ? cliAuthLine(provider) : ""}`;
     }
+    if (panel.mode === "checking") return `<div class="cli-inline-head">${cliNotice(`正在检测 ${info.label}…`, "检查可执行文件、版本要求与授权状态。检测完成前，开关保持待定。")}</div>`;
+    if (panel.mode === "dependency") return `<div class="cli-inline-head"><h3>先升级 Node，再启用执行端</h3><p>${esc(auth?.summary || panel.error || "Node 前置依赖不满足")}</p></div><div class="cli-dependency"><h4>${esc(info.label)} · Node ≥${esc(info.install.nodeMinVersion || "所选安装方式要求")}</h4><p>升级 CLI 实际使用的 Node。可在桌面端 Node 选择器切换版本，或按 Node.js 官方说明安装；改变 nvm / PATH 后重启 Clef 与监听服务，再重新检测。</p>${info.install.commands.map((entry) => `<div class="cli-method"><div class="method-label">${esc(entry.label)} · 解决依赖后手动使用</div><code>${esc(entry.command)}</code>${cliCopy("复制命令", entry.command)}</div>`).join("")}<a href="https://nodejs.org/en/download" target="_blank" rel="noopener noreferrer">Node.js 官方安装说明 →</a></div>`;
+    if (["install", "update"].includes(panel.mode)) {
+      const update = panel.mode === "update", action = update ? "更新" : "安装", plan = panel.plan;
+      const methods = update && auth?.installSource ? info.install.commands.filter((entry) => entry.source === auth.installSource) : info.install.commands;
+      return `<div class="cli-inline-head"><h3>${esc(info.label)} · ${action}${auth?.status === "version-unmet" ? "后重新检测" : "方式"}</h3><p>${esc(auth?.summary || "选择安装方式，确认后才执行命令。")}</p></div>${panel.error ? cliNotice(panel.error, "", "warn") : ""}<div class="cli-install-grid"><div class="cli-methods">${methods.map((entry) => {
+        const command = update ? entry.updateCommand || entry.manualUpdateCommand : entry.command;
+        const prepared = panel.methods?.[entry.id], executable = (!update || auth?.installSource === "npm" && entry.source === "npm") && prepared?.ok;
+        return `<div class="cli-method ${plan?.methodId === entry.id ? "selected" : ""}"><div class="method-label">${esc(entry.label)}${update && entry.source !== "npm" ? " · 手动更新" : ""}</div><code>${esc(command)}</code><div class="method-actions">${cliCopy("复制命令", command)}${executable ? cliButton(`一键${action}${update && state.cliLatest[provider]?.version ? "到 v" + esc(state.cliLatest[provider].version) : ""}`, "plan", provider, `data-method-id="${entry.id}" data-install-action="${panel.mode}"`, "") : !prepared && (!update || entry.source === "npm" && auth?.installSource === "npm") ? '<span class="cli-caption">检查前置依赖…</span>' : ""}</div>${prepared?.error ? `<p class="cli-activation cli-amber">${esc(prepared.error)}</p>` : ""}</div>`;
+      }).join("")}</div>${plan ? `<section class="cli-confirm" aria-label="安装命令二次确认"><h4>确认${action} ${esc(info.label)}？</h4><p>确认后才会执行下方完整命令。</p><pre>${esc(plan.command)}</pre><div class="cli-command-facts"><span>${plan.network ? "需要网络" : "无需网络"} · 来源 ${esc(plan.source)}</span><span>当前用户的登录 shell：${esc(plan.shell)}</span><span>写入${esc(plan.writeLocation)}</span>${plan.prerequisites.nodeVersion ? `<span>Node v${esc(plan.prerequisites.nodeVersion)} · 前置依赖已满足</span>` : ""}</div>${plan.scriptRisk ? '<div class="cli-risk">这条命令会将网络下载的脚本直接交给 sh / bash 执行，可修改本机文件。仅在信任来源时继续。</div>' : cliNotice("完成后自动重新检测", "命令跟随登记的来源，实际版本以本机检测结果为准。") }<div class="confirm-actions">${cliButton("取消", "dismiss-plan", provider)}<button type="button" class="copy-btn cli-btn cli-primary" data-cli-action="start-task" data-provider="${provider}">确认并${action}</button></div></section>` : `<div class="cli-confirm"><h4>核对安装方式与命令</h4><p>选择一种方式后，会在此显示执行环境、写入位置和二次确认。Homebrew 与官方脚本的更新请复制手动命令。</p></div>`}</div><p class="cli-activation">${esc(info.install.search)}<br>${esc(state.installActivation)}</p>`;
+    }
+    return `<div class="cli-inline-head">${cliNotice(panel.error || `${info.label} ${state.settings.providers[provider].enabled ? "已开启" : "已关闭"}`, panel.error ? "" : auth?.summary || "", panel.error ? "warn" : "good")}${auth?.status === "unauthenticated" ? cliAuthLine(provider) : ""}</div>`;
+  }
+  function compareCliVersions(a, b) {
+    const parts = (value) => String(value).split(/[.-]/).slice(0, 3).map(Number), x = parts(a), y = parts(b);
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (a.includes("-") ? b.includes("-") ? 0 : -1 : b.includes("-") ? 1 : 0);
+  }
+  function renderCliOverview() {
+    const table = $("settings-cli-table");
+    if (!table) return;
+    const count = providerIds().length, ids = settingsProviderIds();
+    $("cli-enabled-summary").textContent = `已启用 ${count} / ${ids.length}`;
+    $("cli-first-run").classList.toggle("hidden", count > 0);
+    renderSettingsNav();
+    const scroll = [...table.querySelectorAll("[data-cli-log]")].map((el) => ({ id: el.dataset.cliLog, top: el.scrollTop, end: el.scrollHeight - el.scrollTop - el.clientHeight < 30 }));
+    table.innerHTML = '<div class="cli-columns cli-grid"><span>执行端</span><span>安装与授权状态 / 版本</span><span style="text-align:right">操作</span><span>启用</span></div>' + ids.map((id) => {
+      const info = providerInfo(id), auth = state.cliAuth[id], enabled = state.settings.providers[id]?.enabled;
+      const task = state.cliTasks.filter((item) => item.provider === id && !item.completedAtMs).at(-1), checking = state.cliChecking.has(id), busy = checking || Boolean(task);
+      const status = checking ? "checking" : task ? task.action === "update" ? "updating" : "installing" : auth?.status || "unknown";
+      const label = ({ checking: "检测中", updating: "更新中", installing: task?.phase === "checking" ? "重新检测中" : "安装中", ok: "正常 · 已授权", unauthenticated: "未登录", missing: "未安装", "version-unmet": `版本过低 · ${cliDependencyUnmet(auth) ? "Node" : "CLI"}`, warn: "暂未确认", unknown: "尚未检测" })[status];
+      const tone = status === "ok" ? "good" : ["checking", "updating", "installing"].includes(status) ? "blue" : ["unauthenticated", "warn", "version-unmet"].includes(status) ? "warn" : "";
+      const latest = state.cliLatest[id], newer = latest?.version && auth?.version && compareCliVersions(latest.version, auth.version) > 0;
+      const actions = busy ? task ? cliButton("查看日志", "task", id, "", "") : '<span class="cli-caption">请稍候</span>' : (status === "missing" ? cliButton("安装", "install", id, "", "") : status === "version-unmet" ? cliButton(cliDependencyUnmet(auth) ? "解决依赖" : "更新", cliDependencyUnmet(auth) ? "dependency" : "update", id, "", "") : status === "unauthenticated" ? cliButton("登录说明", "auth", id, "", "") : "") + cliButton("重新检测", "detect", id) + (newer && !["missing", "version-unmet"].includes(status) ? cliButton("更新", "update", id, "", "") : "") + cliButton("详情 ›", "detail", id);
+      const caption = ({ codex: "OpenAI · codex", claude: "Anthropic · claude", antigravity: "Google · agy", opencode: "opencode · V1 系列", pi: "pi coding agent", dsh: "DeepSeek Harness" })[id];
+      return `<section class="cli-provider ${state.cliPanel?.provider === id || state.settingsDetail === id ? "focused" : ""}" data-provider="${id}"><div class="cli-row cli-grid"><div class="cli-identity"><span class="cli-mark cli-${id}">${cliMarkIcon(id)}</span><div class="cli-stack"><div class="cli-name">${esc(info.label)}${info.experimental ? '<span class="cli-pill preview">实验性</span>' : ""}</div><span class="cli-caption">${esc(caption)}</span></div></div><div class="cli-status"><span class="cli-pill ${tone}">${busy ? '<span class="cli-spinner"></span>' : ""}${esc(label)}</span><span class="cli-version">${auth?.version ? "v" + esc(auth.version) : "本机 —"} · ${latest?.version ? `<span class="${newer ? "cli-amber" : ""}">${newer ? "可更新" : "npm 最新"} v${esc(latest.version)}</span>` : "最新版暂未确认"}</span></div><div class="cli-actions">${actions}</div><div class="cli-enable ${enabled ? "on" : ""}"><span>${checking ? "检测中" : enabled ? "已开启" : "已关闭"}</span><button type="button" class="cli-switch ${busy ? "pending" : enabled ? "on" : ""}" role="switch" aria-label="${enabled ? "关闭" : "启用"} ${esc(info.label)}" aria-checked="${Boolean(enabled)}" data-cli-action="enable" data-provider="${id}" ${busy ? "disabled" : ""}></button></div></div>${state.cliPanel?.provider === id ? `<div class="cli-inline">${renderCliPanel(id)}</div>` : ""}</section>`;
+    }).join("");
+    for (const el of table.querySelectorAll("[data-cli-log]")) { const previous = scroll.find((item) => item.id === el.dataset.cliLog); el.scrollTop = !previous || previous.end ? el.scrollHeight : previous.top; }
+    const cards = [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")];
+    $("settings-custom-list").innerHTML = cards.length ? cards.map((card) => {
+      const value = (field) => card.querySelector(`[data-custom-field="${field}"]`)?.value || "";
+      const name = value("name") || "新服务商", id = card.dataset.zone;
+      const saved = state.settings.customProviders.find((item) => item.id === id);
+      return `<div class="cli-custom-card"><div class="cli-identity"><span class="cli-mark cli-custom-mark">${cliMarkIcon("")}</span><div><div class="cli-name">${esc(name)} <span class="cli-pill">${esc(protocolLabel(value("protocol")))}</span></div><span class="cli-caption">${esc(value("baseUrl"))} · API Key ${saved?.hasApiKey || value("apiKey") ? "已配置" : "未配置"}</span></div></div><div class="cli-custom-meta"><span>由 ${providerMark(value("defaultDriver"), "tiny")} ${esc(providerInfo(value("defaultDriver"))?.label || "未启用兼容端")} 驱动</span>${cliButton("配置 ›", "detail", id, "", "")}</div></div>`;
+    }).join("") : '<div class="cli-custom-empty">还没有 API Key 服务商<span class="cli-caption">可先配置服务商，使用时需启用兼容 CLI。</span></div>';
+  }
+  async function cliRequest(path, body) {
+    const response = await apiPost(path, body), data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "操作失败");
+    return data;
+  }
+  async function refreshEnabledProviders(settings) {
+    if (settings) state.settings = settings;
+    else { const data = await (await fetch("/api/settings")).json(); state.settings = data.settings; }
+    await loadProviderRegistry(true);
+    for (const card of $("settings-custom-providers-body").querySelectorAll(".custom-provider-card")) {
+      const protocol = card.querySelector('[data-custom-field="protocol"]').value, drivers = compatibleDrivers(protocol), select = card.querySelector('[data-custom-field="defaultDriver"]'), previous = select.value;
+      select.innerHTML = drivers.length ? providerOptions(drivers, previous) : `<option value="">${esc(driverUnavailable())}</option>`;
+      select.value = drivers.includes(previous) ? previous : drivers[0] || ""; select.disabled = !drivers.length; card.dataset.driver = select.value;
+      card.querySelector("[data-driver-hint]").textContent = drivers.length ? "" : driverUnavailable();
+    }
+    populateProviderChoices(); syncNewSessionAvailability(); renderCliOverview();
+  }
+  async function prepareCliMethods(panel) {
+    const info = providerInfo(panel.provider), update = panel.mode === "update", source = state.cliAuth[panel.provider]?.installSource;
+    const methods = info.install.commands.filter((entry) => !update || source === "npm" && entry.source === "npm");
+    panel.methods = {};
+    await Promise.all(methods.map(async (entry) => {
+      try { panel.methods[entry.id] = await cliRequest("/api/providers/install-plan", { provider: panel.provider, methodId: entry.id, action: panel.mode }); }
+      catch (error) { panel.methods[entry.id] = { error: error.message }; }
+    }));
+    if (info.install.nodeMinVersion && methods.length && methods.every((entry) => panel.methods[entry.id]?.error?.includes("Node 前置依赖不满足"))) {
+      panel.mode = "dependency";
+      panel.error = panel.methods[methods[0].id].error;
+    }
+    if (state.cliPanel === panel) renderCliOverview();
+  }
+  let cliTaskTimer = null;
+  async function loadProviderTasks() {
+    clearTimeout(cliTaskTimer);
+    try {
+      const data = await (await fetch("/api/providers/tasks")).json();
+      if (!data.ok) return;
+      const completed = data.tasks.some((task) => task.completedAtMs && !state.cliTasks.some((old) => old.id === task.id && old.completedAtMs));
+      state.cliTasks = data.tasks;
+      if (!state.cliPanel && data.tasks.length) state.cliPanel = { provider: data.tasks.at(-1).provider, mode: "task" };
+      if (completed) { await refreshEnabledProviders(); await loadCliAuth({ force: true, all: true }); }
+      renderCliOverview();
+    } catch {}
+    if (state.canvas === "settings" && state.cliTasks.some((task) => !task.completedAtMs)) cliTaskTimer = setTimeout(loadProviderTasks, 1000);
+  }
+  async function loadLatestCliVersions() {
+    await Promise.all(settingsProviderIds().map(async (provider) => {
+      try { const data = await (await fetch(`/api/providers/latest?provider=${provider}`)).json(); if (data.ok) state.cliLatest[provider] = data.latest; } catch {}
+    }));
+    renderCliOverview();
+  }
+  $("detail-settings").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-cli-action]");
+    if (!button || button.disabled) return;
+    const { cliAction: action, provider } = button.dataset;
+    if (action === "close-detail") { state.settingsDetail = ""; applySettingsTab("providers"); renderCliOverview(); return; }
+    if (action === "detail") { applySettingsTab(provider); renderCliOverview(); $("cli-detail-drawer").querySelector("button").focus(); return; }
+    if (action === "login") { await launchCliAuthFlow(provider); return; }
+    if (action === "dismiss-plan") { state.cliPanel.plan = null; renderCliOverview(); return; }
+    try {
+      if (action === "detect" || action === "detect-all") {
+        const ids = action === "detect-all" ? settingsProviderIds() : [provider]; ids.forEach((id) => state.cliChecking.add(id)); renderCliOverview();
+        await loadCliAuth({ provider: action === "detect" ? provider : "", force: true, all: action === "detect-all" });
+        ids.forEach((id) => state.cliChecking.delete(id)); renderCliOverview(); return;
+      }
+      if (action === "enable") {
+        const enabled = !state.settings.providers[provider].enabled;
+        if (state.cliChecking.has(provider)) return;
+        state.cliAuthEpoch[provider] = (state.cliAuthEpoch[provider] || 0) + 1;
+        state.cliChecking.add(provider); state.cliPanel = { provider, mode: "checking", enableAfter: enabled }; renderCliOverview();
+        try {
+          const response = await apiPost("/api/providers/enable", { provider, enabled }), data = await response.json();
+          if (data.auth) state.cliAuth[provider] = data.auth;
+          if (data.settings) await refreshEnabledProviders(data.settings);
+          const mode = data.status === "missing" ? "install" : data.status === "version-unmet" ? cliDependencyUnmet(data.auth) ? "dependency" : "update" : "notice";
+          state.cliPanel = { provider, mode, enableAfter: enabled, error: !data.ok ? data.error : "" };
+          if (!data.settings && !data.ok) throw new Error(data.error || "启用失败");
+          if (["install", "update"].includes(mode)) void prepareCliMethods(state.cliPanel);
+        } finally { state.cliChecking.delete(provider); renderCliOverview(); }
+        return;
+      }
+      if (["install", "update", "dependency", "auth", "task"].includes(action)) {
+        state.cliPanel = { provider, mode: action, enableAfter: state.cliPanel?.provider === provider && state.cliPanel.enableAfter };
+        renderCliOverview(); if (["install", "update"].includes(action)) await prepareCliMethods(state.cliPanel); return;
+      }
+      if (action === "plan") {
+        const data = await cliRequest("/api/providers/install-plan", { provider, methodId: button.dataset.methodId, action: button.dataset.installAction });
+        state.cliPanel.plan = data.plan; state.cliPanel.error = ""; renderCliOverview(); return;
+      }
+      if (action === "start-task") {
+        const panel = state.cliPanel, plan = panel.plan;
+        if (!plan) return;
+        button.disabled = true;
+        const data = await cliRequest("/api/providers/install", { provider, methodId: plan.methodId, action: plan.action, enableAfter: panel.enableAfter === true });
+        state.cliTasks.push(data.task); state.cliPanel = { provider, mode: "task", enableAfter: panel.enableAfter }; renderCliOverview(); void loadProviderTasks(); return;
+      }
+      if (action === "cancel-task") { await cliRequest("/api/providers/install-cancel", { id: button.dataset.taskId }); await loadProviderTasks(); }
+    } catch (error) { if (state.cliPanel) state.cliPanel.error = error.message; else desktopFeedback(error.message); renderCliOverview(); }
+  });
+  function renderSettingsNav() {
+    $("settings-enabled-count").textContent = `${providerIds().length}/${settingsProviderIds().length}`;
+    for (const btn of document.querySelectorAll('.settings-nav .snav-item[data-settings-tab]')) btn.classList.toggle("active", btn.dataset.settingsTab === state.settingsTab);
   }
   function applySettingsTab(tab = state.settingsTab) {
-    const validBuiltIn = settingsProviderIds();
-    const customZones = [...($("settings-custom-providers-body")?.querySelectorAll(".custom-provider-card") || [])].map((c) => c.dataset.zone);
-    const allValid = [...validBuiltIn, ...customZones, "general", "integrations", "system"];
-    if (!allValid.includes(tab)) tab = state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
+    const detail = settingsProviderIds().includes(tab) || [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")].some((card) => card.dataset.zone === tab);
+    if (detail) { state.settingsDetail = tab; tab = "providers"; }
+    else if (tab !== "providers") state.settingsDetail = "";
+    if (!["providers", "general", "integrations", "system"].includes(tab)) tab = "providers";
+    const changed = state.settingsTab !== tab;
     state.settingsTab = tab;
-    if (validBuiltIn.includes(tab) && !state.cliAuth[tab]) void loadCliAuth({ provider: tab });
-
-    const isProv = tab !== "integrations" && tab !== "system" && tab !== "general";
-    $("settings-pane-general")?.classList.toggle("hidden", tab !== "general");
-    $("settings-pane-providers")?.classList.toggle("hidden", !isProv);
-    $("settings-pane-integrations")?.classList.toggle("hidden", tab !== "integrations");
-    $("settings-pane-system")?.classList.toggle("hidden", tab !== "system");
-    $("settings-footer")?.classList.toggle("hidden", !isProv && tab !== "general");
-
-    for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) {
-      card.classList.toggle("is-active-panel", isProv && card.dataset.zone === tab);
+    for (const pane of ["general", "providers", "integrations", "system"]) $("settings-pane-" + pane).classList.toggle("hidden", tab !== pane);
+    $("btn-save-general").classList.toggle("hidden", tab !== "general");
+    for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) card.classList.toggle("is-active-panel", card.dataset.zone === state.settingsDetail);
+    const open = tab === "providers" && Boolean(state.settingsDetail);
+    $("cli-detail-drawer").classList.toggle("hidden", !open);
+    $("cli-drawer-shade").classList.toggle("hidden", !open);
+    if (open) {
+      const key = state.settingsDetail, info = providerInfo(key), card = [...document.querySelectorAll(".provider-zone-card[data-zone]")].find((item) => item.dataset.zone === key);
+      $("cli-detail-title").textContent = info?.label || card?.querySelector("h2")?.textContent || "API Key 服务商";
+      $("cli-detail-mark").className = `cli-mark cli-${info ? key : "custom-mark"}`;
+      $("cli-detail-mark").innerHTML = cliMarkIcon(key);
+      $("cli-detail-subtitle").textContent = info ? `${state.cliAuth[key]?.version ? "v" + state.cliAuth[key].version + " · " : ""}${state.settings.providers[key]?.enabled ? "已开启" : "已关闭"}` : "API Key 服务商 · 详细配置";
+      if (info && !state.cliAuth[key]) void loadCliAuth({ provider: key });
     }
-    const scroller = $("detail-settings")?.querySelector(".settings-scroll");
-    if (scroller) scroller.scrollTop = 0;
+    if (changed) $("detail-settings").querySelector(".settings-scroll").scrollTop = 0;
     renderSettingsNav();
   }
   function renderSettingsProviders() {
     const settings = state.settings || DEFAULT_SETTINGS;
-    $("settings-default-provider").value = providerIds().includes(settings.defaultProvider) ? settings.defaultProvider : providerIds()[0];
     $("settings-conflict-policy").value = settings.workspaceConflictPolicy || "queue";
-    $("settings-experimental-providers").checked = settings.experimentalProviders === true;
     $("settings-dispatch-allow").checked = settings.dispatch?.allowNested !== false;
     $("settings-dispatch-budget").value = settings.dispatch?.budget ?? 16;
     $("settings-dispatch-depth").value = settings.dispatch?.maxDepth ?? 3;
     $("settings-providers-body").innerHTML = settingsProviderIds().map((key) => {
-      const cfg = settings.providers?.[key] || DEFAULT_SETTINGS.providers[key], isDef = settings.defaultProvider === key;
+      const cfg = settings.providers?.[key] || DEFAULT_SETTINGS.providers[key];
       const ver = state.cliVersions?.[key];
-      return `<div class="provider-zone-card ${isDef ? "is-default" : ""}" data-zone="${key}" data-driver="${key}">
+      return `<div class="provider-zone-card" data-zone="${key}" data-driver="${key}">
         <div class="sp-hero">
           <div class="sp-hero-title">
             <h2>${esc(DEFAULT_CATALOG[key].label)}</h2>
             ${providerInfo(key)?.preview ? `<span class="cli-ver-pill">${esc(providerInfo(key).preview)}</span>` : ""}
             ${ver ? `<span class="cli-ver-pill">v${esc(ver)}</span>` : ""}
-          </div>
-          <div class="sp-hero-actions">
-            ${isDef
-              ? '<span class="master-tag">默认主服务商</span>'
-              : `<button type="button" class="copy-btn nowrap-btn" data-action="set-default-provider" data-provider="${key}">设为默认主服务商</button>`}
           </div>
         </div>
         <div data-auth-slot="${key}">${renderAuthBannerHtml(key)}</div>
@@ -2921,6 +3048,7 @@
       </div>`;
     }).join("");
     $("settings-custom-providers-body").innerHTML = (settings.customProviders || []).map((p) => renderCustomProvider(p)).join("");
+    renderCliOverview();
     applySettingsTab(state.settingsTab);
   }
   function collectPreset(preset) {
@@ -3134,7 +3262,9 @@
       if (mcpBadge && totalCount) mcpBadge.textContent = `${enabledCount}/${totalCount}`;
       if (refreshProviders) {
         renderSettingsProviders();
-        void loadCliAuth();
+        void loadCliAuth({ all: true });
+        void loadProviderTasks();
+        void loadLatestCliVersions();
       }
       renderUpdaterCard();
       void loadUpdaterStatus();
@@ -3178,9 +3308,7 @@
     msg.className = "composer-msg hidden";
     try {
       const payload = {
-        defaultProvider: $("settings-default-provider").value,
         workspaceConflictPolicy: $("settings-conflict-policy").value,
-        experimentalProviders: $("settings-experimental-providers").checked,
         dispatch: { allowNested: $("settings-dispatch-allow").checked, budget: Number($("settings-dispatch-budget").value), maxDepth: Number($("settings-dispatch-depth").value) },
         providers: {},
       };
@@ -3206,10 +3334,12 @@
       void loadCliAuth({ force: true });
       msg.textContent = data.warnings?.length ? `配置已保存 · ${data.warnings.map((warning) => warning.message).join(" · ")}` : "配置已保存（0600 持久化）";
       msg.className = "composer-msg is-ok";
+      if (state.settingsTab === "general") desktopFeedback(msg.textContent);
       setTimeout(() => msg.classList.add("hidden"), 3000);
     } catch (e) {
       msg.textContent = String(e.message || "保存失败");
       msg.className = "composer-msg is-error";
+      if (state.settingsTab === "general") desktopFeedback(msg.textContent);
     } finally {
       btn.disabled = false;
       btn.textContent = "保存配置";
@@ -3219,7 +3349,7 @@
   // ==================== POLLING ====================
 
   async function pollList(force = false) {
-    if (state.listInFlight) return;
+    if (state.listInFlight) { if (force) state.listPendingForce = true; return; }
     state.listInFlight = true;
     try {
       const p = new URLSearchParams();
@@ -3248,8 +3378,8 @@
           state.sidecarFallbackChecked = true;
           state.scope = "all";
           state.listEtag = "";
-          state.listInFlight = false;
-          return pollList(true);
+          state.listPendingForce = true;
+          return;
         }
         state.sidecarFallbackChecked = true;
         const filterKey = currentFilterKey();
@@ -3271,6 +3401,7 @@
     } catch {
     } finally {
       state.listInFlight = false;
+      if (state.listPendingForce) { state.listPendingForce = false; await pollList(true); }
     }
   }
 
@@ -3372,12 +3503,14 @@
   });
 
   $("btn-bridge-info").addEventListener("click", () => {
-    state.canvas = state.canvas === "settings" ? "detail" : "settings";
+    if (state.canvas !== "settings") state.settingsReturnCanvas = state.canvas;
+    state.canvas = state.canvas === "settings" ? state.settingsReturnCanvas : "settings";
     render();
     if (state.canvas === "settings") loadBridgeInfo();
   });
 
   $("btn-close-settings").addEventListener("click", () => {
+    if (state.settingsReturnCanvas === "new") { void showNewSession(); return; }
     state.canvas = "detail";
     render();
   });
@@ -3400,6 +3533,7 @@
     if (card) {
       $("settings-custom-providers-body").appendChild(card);
       applySettingsTab(draftKey);
+      renderCliOverview();
     }
   });
   $("settings-nav")?.addEventListener("click", (event) => {
@@ -3430,25 +3564,9 @@
     if (!card) return;
     if (event.target.closest('[data-action="remove-custom-provider"]')) {
       card.remove();
-      applySettingsTab(state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider);
-      return;
-    }
-    const setDef = event.target.closest('[data-action="set-default-provider"]');
-    if (setDef?.dataset.provider) {
-      const next = setDef.dataset.provider;
-      $("settings-default-provider").value = next;
-      state.settings = { ...(state.settings || DEFAULT_SETTINGS), defaultProvider: next };
-      for (const c of $("settings-providers-body").querySelectorAll(".provider-zone-card[data-zone]")) {
-        const isDef = c.dataset.zone === next;
-        c.classList.toggle("is-default", isDef);
-        const slot = c.querySelector(".sp-hero-actions");
-        if (slot) {
-          slot.innerHTML = isDef
-            ? '<span class="master-tag">默认主服务商</span>'
-            : `<button type="button" class="copy-btn nowrap-btn" data-action="set-default-provider" data-provider="${esc(c.dataset.zone)}">设为默认主服务商</button>`;
-        }
-      }
-      renderSettingsNav();
+      state.settingsDetail = "";
+      applySettingsTab("providers");
+      renderCliOverview();
       return;
     }
     const permSeg = event.target.closest('[data-action="pick-zone-permission"]');
@@ -3519,7 +3637,7 @@
     if (event.target.matches('[data-custom-field="name"]')) {
       const h2 = card.querySelector(".sp-hero-title h2");
       if (h2) h2.textContent = event.target.value.trim() || "新增 API Key 服务商";
-      renderSettingsNav();
+      renderCliOverview();
     }
     if (event.target.matches("[data-model-select], [data-model-custom], [data-custom-field=protocol], [data-custom-field=defaultDriver]")) {
       for (const preset of card.querySelectorAll(".model-preset")) {
@@ -3536,13 +3654,7 @@
     $(id).addEventListener("input", handleZoneChange);
   }
   $("btn-save-settings").addEventListener("click", saveSettingsFromUI);
-  $("settings-default-provider").addEventListener("change", (e) => {
-    state.settings = { ...(state.settings || DEFAULT_SETTINGS), defaultProvider: e.target.value };
-    for (const card of $("settings-providers-body").querySelectorAll(".provider-zone-card[data-zone]")) {
-      card.classList.toggle("is-default", card.dataset.zone === e.target.value);
-    }
-  });
-
+  $("btn-save-general").addEventListener("click", saveSettingsFromUI);
   $("btn-clear-history-settings").addEventListener("click", () => {
     const btn = $("btn-clear-history-settings");
     const defaultText = "清理已结束桥接历史";
@@ -3710,12 +3822,13 @@
   });
   $("btn-interrupt").addEventListener("click", async () => {
     if (!state.selectedId) return;
-    const button = $("btn-interrupt");
-    const response = await apiPost(`/api/interrupt?id=${encodeURIComponent(state.selectedId)}${button.dataset.confirm === "1" ? "&confirm=1" : ""}`);
+    const id = state.selectedId;
+    const response = await apiPost(`/api/interrupt?id=${encodeURIComponent(id)}${stopConfirmation(id) ? "&confirm=1" : ""}`);
     const data = await response.json();
-    if (data.needsConfirm) { button.dataset.confirm = "1"; button.textContent = data.message; return; }
-    delete button.dataset.confirm;
-    button.textContent = "中断";
+    if (data.needsConfirm) { rememberStopConfirmation(id, data.message); return; }
+    state.confirmStop = null;
+    invalidatePanes();
+    $("btn-interrupt").textContent = "中断";
     state.detailEtag = "";
     state.listEtag = "";
     poll(true);
@@ -3769,6 +3882,7 @@
       e.preventDefault(); openSessionSearch(); return;
     }
     if (e.key === "Escape") {
+      if (state.canvas === "settings" && state.settingsDetail) { e.preventDefault(); state.settingsDetail = ""; applySettingsTab("providers"); renderCliOverview(); return; }
       if (!$("session-search-bar").classList.contains("hidden")) { e.preventDefault(); closeSessionSearch(); return; }
       const lb = $("image-lightbox");
       if (lb && !lb.classList.contains("hidden")) {
@@ -3828,6 +3942,7 @@
     const sourceTab = e.target.closest(".source-tab[data-source]");
     if (sourceTab && sourceTab.dataset.source !== state.source) {
       state.source = sourceTab.dataset.source;
+      saveSidebarFilters();
       state.listEtag = "";
       updateFilterUI();
       pollList(true);
@@ -3857,6 +3972,7 @@
     const recentCwdBtn = e.target.closest('[data-action="pick-recent-cwd"]');
     if (recentCwdBtn?.dataset.cwd) {
       $("new-cwd").value = recentCwdBtn.dataset.cwd;
+      updateNewDirectory(); setNewMenu();
       return;
     }
 
@@ -3899,6 +4015,7 @@
     const stab = e.target.closest(".status-tab[data-status]");
     if (stab && stab.dataset.status !== state.statusFilter) {
       state.statusFilter = stab.dataset.status;
+      saveSidebarFilters();
       state.listEtag = "";
       updateFilterUI();
       pollList(true);
@@ -3908,6 +4025,7 @@
     const chip = e.target.closest(".filter-chip");
     if (chip && chip.dataset.provider !== state.provider) {
       state.provider = chip.dataset.provider;
+      saveSidebarFilters();
       state.listEtag = "";
       updateFilterUI();
       pollList(true);
@@ -3967,6 +4085,8 @@
             state.logDrawerOpen = false;
             $("log-drawer").classList.add("hidden");
           }
+          setPanes(state.panes.filter((pane) => pane.sessionId !== id));
+          if (state.confirmStop?.id === id) state.confirmStop = null;
           state.listEtag = "";
           render();
           pollList(true);
@@ -4035,6 +4155,7 @@
     if (pt?.dataset.promptKey) {
       const k = pt.dataset.promptKey;
       state.expandedPrompts.has(k) ? state.expandedPrompts.delete(k) : state.expandedPrompts.add(k);
+      invalidatePanes();
       render();
       return;
     }
@@ -4043,6 +4164,7 @@
     if (tt?.dataset.turnKey) {
       const k = tt.dataset.turnKey;
       state.expandedTurns.has(k) ? state.expandedTurns.delete(k) : state.expandedTurns.add(k);
+      invalidatePanes();
       render();
       return;
     }
@@ -4051,6 +4173,7 @@
     if (gt?.dataset.groupKey) {
       const k = gt.dataset.groupKey;
       state.expandedGroups.has(k) ? state.expandedGroups.delete(k) : state.expandedGroups.add(k);
+      invalidatePanes();
       render();
       return;
     }
@@ -4059,6 +4182,7 @@
     if (at?.dataset.key) {
       const k = at.dataset.key;
       state.expandedActions.has(k) ? state.expandedActions.delete(k) : state.expandedActions.add(k);
+      invalidatePanes();
       render();
       return;
     }
@@ -4089,6 +4213,8 @@
 
     const openSettingsBtn = e.target.closest('[data-action="open-settings"]');
     if (openSettingsBtn) {
+      state.settingsReturnCanvas = state.canvas;
+      setNewMenu();
       state.canvas = "settings";
       render();
       loadBridgeInfo({ refreshProviders: true });
@@ -4098,6 +4224,8 @@
     const openSettingsTab = e.target.closest('[data-action="open-settings-tab"]');
     if (openSettingsTab?.dataset.tab) {
       state.settingsTab = openSettingsTab.dataset.tab;
+      state.settingsReturnCanvas = state.canvas;
+      setNewMenu();
       state.canvas = "settings";
       render();
       loadBridgeInfo({ refreshProviders: true });
@@ -4138,15 +4266,14 @@
   async function showNewSession() {
     await loadSettingsData();
     state.canvas = "new";
-    const defProv = state.settings?.defaultProvider || DEFAULT_SETTINGS.defaultProvider;
     populateProviderChoices();
-    $("new-task-mode").value = "standard";
-    $("new-provider").value = defProv;
-    populateNewChatControlsForProvider(defProv, { useProfileDefaults: true });
-    if (!$("new-cwd").value) {
-      $("new-cwd").value = state.settings?.providers?.[defProv]?.defaultCwd || getSelectedSession()?.cwd || "";
+    if (!state.newSessionInitialized) {
+      $("new-permission").value = "auto";
+      const choice = providerChoice($("new-provider").value);
+      $("new-cwd").value = getSelectedSession()?.cwd || state.newLastUsed.cwd || choice.profile.defaultCwd || "";
+      state.newSessionInitialized = true;
     }
-    renderRecentCwds();
+    updateNewDirectory(); renderRecentCwds(); renderNewControls(); setNewMenu();
     $("new-session-error").classList.add("hidden");
     render();
     void loadCliAuth();
@@ -4188,56 +4315,68 @@
     state.canvas = "detail";
     render();
   });
-  $("new-provider-tabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest(".prov-tab[data-new-provider]");
-    if (!btn) return;
-    $("new-provider").value = btn.dataset.newProvider;
-    populateNewChatControlsForProvider(btn.dataset.newProvider, { useProfileDefaults: true });
+  $("btn-sidebar-filters").addEventListener("click", () => toggleSidebarFilters());
+  $("btn-sidebar-filters-reset").addEventListener("click", resetSidebarFilters);
+  document.addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="reset-sidebar-filters"]')) { resetSidebarFilters(); return; }
+    if (state.filtersOpen && !event.target.closest("#sidebar-filter-menu, #btn-sidebar-filters")) toggleSidebarFilters(false);
+    const trigger = event.target.closest("[data-new-menu]");
+    if (trigger && !trigger.disabled) { setNewMenu(state.newMenu === trigger.dataset.newMenu ? "" : trigger.dataset.newMenu); return; }
+    const option = event.target.closest("[data-new-option]");
+    if (option) {
+      const kind = option.dataset.newOption;
+      if (kind === "provider") rememberNewModelChoice();
+      $(`new-${kind}`).value = option.dataset.value;
+      if (kind === "provider") populateNewChatControlsForProvider(option.dataset.value);
+      else if (kind === "model") { syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); }
+      else renderNewControls();
+      setNewMenu(); $(`new-${kind}-button`).focus(); return;
+    }
+    if (state.newMenu && !event.target.closest(".new-menu")) setNewMenu();
   });
-  $("new-mode-tabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest(".mode-tab[data-new-mode]");
-    if (!btn) return;
-    $("new-task-mode").value = btn.dataset.newMode;
-    populateNewChatControlsForProvider($("new-provider").value, { useProfileDefaults: true, applyAdvanced: false });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (state.filtersOpen) { toggleSidebarFilters(false); $("btn-sidebar-filters").focus(); }
+      if (state.newMenu) { const name = state.newMenu; setNewMenu(); $(name === "folder" ? "new-folder-button" : `new-${name}-button`).focus(); }
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && event.target.closest(".new-menu")) {
+      const menu = event.target.closest(".new-menu"), buttons = [...menu.querySelectorAll('[role="option"]')];
+      if (!buttons.length || event.target.tagName === "INPUT") return;
+      event.preventDefault();
+      const current = buttons.indexOf(event.target), next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (current + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
+      buttons[next].focus();
+    }
   });
-  $("new-provider").addEventListener("change", (e) => {
-    populateNewChatControlsForProvider(e.target.value, { useProfileDefaults: true });
-  });
-  $("new-driver").addEventListener("change", () => {
-    populateNewChatControlsForProvider($("new-provider").value, { useProfileDefaults: true });
-  });
-  $("new-model").addEventListener("change", (e) => {
-    const isCustom = e.target.value === "__custom__";
-    $("new-model-custom").classList.toggle("hidden", !isCustom);
-    if (isCustom) $("new-model-custom").focus();
-    syncNewEfforts();
-    renderNewAuthHint();
-  });
-  $("new-model-custom").addEventListener("input", () => { syncNewEfforts(); renderNewAuthHint(); });
-  $("new-effort").addEventListener("change", renderNewAuthHint);
-  $("new-task-mode").addEventListener("change", () => populateNewChatControlsForProvider($("new-provider").value, { useProfileDefaults: true, applyAdvanced: false }));
+  $("new-provider").addEventListener("change", (event) => { rememberNewModelChoice(); populateNewChatControlsForProvider(event.target.value); });
+  $("new-model").addEventListener("change", () => { syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); });
+  $("new-model-custom").addEventListener("input", () => { if ($("new-model").value === "__custom__") { syncNewEfforts(); renderNewControls(); } });
+  $("new-effort").addEventListener("change", renderNewControls);
+  $("new-permission").addEventListener("change", renderNewControls);
+  $("new-model-search").addEventListener("input", renderNewModelOptions);
+  $("btn-new-custom-model").addEventListener("click", () => { $("new-model-custom-row").classList.remove("hidden"); $("new-model-custom").focus(); });
+  $("btn-new-apply-model").addEventListener("click", () => { $("new-model").value = "__custom__"; syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); setNewMenu(); });
+  $("btn-new-title").addEventListener("click", () => { $("btn-new-title").classList.add("hidden"); $("btn-new-title").setAttribute("aria-expanded", "true"); $("new-title").classList.remove("hidden"); $("new-title").focus(); });
+  $("btn-new-manual-cwd").addEventListener("click", () => { $("new-manual-cwd").classList.remove("hidden"); $("new-cwd").focus(); });
+  $("btn-new-apply-cwd").addEventListener("click", () => { updateNewDirectory(); setNewMenu(); });
+  $("new-cwd").addEventListener("change", updateNewDirectory);
   $("btn-new-model-refresh").addEventListener("click", async () => {
     const button = $("btn-new-model-refresh"), choice = providerChoice($("new-provider").value);
     button.disabled = true;
     try {
       const data = await loadModelCatalog({ provider: choice.provider, customProviderId: choice.customProviderId }, true);
-      if ($("new-provider").value === (choice.customProviderId ? `custom:${choice.customProviderId}` : choice.provider)) populateNewChatControlsForProvider($("new-provider").value);
       const error = data.catalog?.[choice.key]?.error;
       if (error) throw new Error(error);
     } catch (error) { $("new-session-error").textContent = error.message; $("new-session-error").classList.remove("hidden"); }
     finally { button.disabled = false; }
   });
-  $("new-permission").addEventListener("change", () => { syncNewChatPermissionMasterState(); renderNewAuthHint(); });
-  $("new-prompt").addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-      e.preventDefault();
-      $("new-session-form").requestSubmit();
-    }
+  $("new-session-form").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("new-session-form").requestSubmit(); }
+    else if (event.key === "Enter" && event.target === $("new-cwd")) { event.preventDefault(); updateNewDirectory(); setNewMenu(); }
   });
   $("btn-pick-directory").classList.toggle("hidden", !isDesktop);
   $("btn-pick-directory").addEventListener("click", async () => {
     const path = await desktopCall("pickDirectory");
-    if (typeof path === "string" && path) $("new-cwd").value = path;
+    if (typeof path === "string" && path) { $("new-cwd").value = path; updateNewDirectory(); setNewMenu(); }
   });
   $("new-session-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -4246,49 +4385,47 @@
     const error = $("new-session-error");
     state.newSessionStarting = true;
     button.disabled = true;
-    button.textContent = "启动中…";
     error.classList.add("hidden");
     try {
       const modelVal = $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value;
-      const readOnly = $("new-permission").value === "read-only";
-      const choice = providerChoice($("new-provider").value);
+      const choice = providerChoice($("new-provider").value), cwd = $("new-cwd").value.trim();
       if (!choice.provider) throw new Error("暂无兼容执行端");
       const response = await apiPost("/api/start", {
         provider: choice.provider,
         customProviderId: choice.customProviderId,
-        modelTier: $("new-task-mode").value,
         permissionMode: $("new-permission").value,
         prompt: $("new-prompt").value.trim(),
-        cwd: $("new-cwd").value.trim(),
+        cwd,
         title: $("new-title").value.trim(),
         model: modelVal,
         effort: $("new-effort").value,
-        asMaster: !readOnly && $("new-as-master").checked,
+        asMaster: true,
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "启动失败");
+      saveNewSessionLastUsed(choice, cwd, modelVal);
       $("new-prompt").value = "";
       $("new-title").value = "";
+      $("new-title").classList.add("hidden"); $("btn-new-title").classList.remove("hidden");
+      $("btn-new-title").setAttribute("aria-expanded", "false");
+      state.newSessionInitialized = false;
       state.canvas = "detail";
       state.source = "bridge";
       state.scope = state.provider = state.statusFilter = "all";
+      saveSidebarFilters();
       state.search = "";
       $("input-search").value = "";
       state.listEtag = "";
       selectSession(data.sessionId);
       await pollList(true);
     } catch (e) { error.textContent = e.message; error.classList.remove("hidden"); }
-    finally { state.newSessionStarting = false; renderNewAuthHint(); button.textContent = "发起主会话"; }
+    finally { state.newSessionStarting = false; syncNewSessionAvailability(); }
   });
 
-  $("hub-board").addEventListener("toggle", () => requestAnimationFrame(drawHubFlows), true);
   $("hub-board").addEventListener("keydown", (event) => {
     if ((event.key === "Enter" || event.key === " ") && event.target.matches('[data-hub-action="attention"]')) { event.preventDefault(); void handleHubAction(event.target); }
   });
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => requestAnimationFrame(drawHubFlows)).observe($("hub-board"));
-  document.fonts?.ready.then(drawHubFlows);
   window.addEventListener("resize", () => {
-    requestAnimationFrame(drawHubFlows);
     if (!state.selectedId && isWideScreen()) render();
   });
 

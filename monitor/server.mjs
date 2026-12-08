@@ -36,15 +36,16 @@ import { modelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
-import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
 import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
-import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
+import { getIntegrations, toggleIntegration, resetIntegrationCache } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
 import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
+import { providerInstaller } from "../core/provider-install.mjs";
 import { monitorIdentity } from "../core/monitor-runtime.mjs";
 import { logStartupTiming } from "../core/startup-timing.mjs";
 import { updater } from "../core/updater.mjs";
@@ -745,15 +746,15 @@ export function providersPayload() {
   const settings = readSettings(), visible = visibleProviderIds(settings);
   const allProviders = PROVIDER_IDS.map((id) => {
       const d = getDescriptor(id);
-      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview, install: d.install,
+      return { id, enabled: settings.providers[id].enabled, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, experimental: Boolean(d.experimental), preview: d.preview, install: d.install,
         catalog: d.catalog, defaults: d.defaults, customProtocols: d.customProtocols, capabilities: d.capabilities,
         successRule: d.successRule, interruptSignal: d.interruptSignal, callerWaitStrategy: d.callerWaitStrategy,
         loginCommand: d.loginCommand?.(undefined, { profile: settings.providers[id] }) || "", auth: Boolean(d.authProbe), integration: Boolean(d.integration) };
     });
-  return { ok: true, defaultProvider: settings.defaultProvider, installActivation: INSTALL_ACTIVATION,
+  return { ok: true, installActivation: INSTALL_ACTIVATION,
     providers: allProviders.filter((provider) => visible.includes(provider.id)), allProviders,
     templates: CUSTOM_PROVIDER_TEMPLATES,
-    protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)), requiresExperimental: driversForProtocol(id).length > 0 && !driversForProtocol(id).some((driver) => visible.includes(driver)) })),
+    protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)) })),
   };
 }
 
@@ -782,18 +783,15 @@ async function terminalCommand(body) {
 
 function settingsPayload(settings) {
   return { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG,
-    warnings: settings.customProviders.filter((provider) => !driversForProtocol(provider.protocol).length)
-      .map((provider) => ({ customProviderId: provider.id, message: "暂无兼容执行端" })),
+    warnings: settings.customProviders.filter((provider) => !driversForProtocol(provider.protocol).some((id) => settings.providers[id].enabled))
+      .map((provider) => ({ customProviderId: provider.id, message: "暂无已启用的兼容执行端；请在 Clef 设置 → 执行端中开启" })),
   };
 }
 
-export function validateSettingsUpdate(body) {
-  objectFields(body, ["defaultProvider", "experimentalProviders", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater"], "设置");
+export function validateSettingsUpdate(body, settings = readSettings()) {
+  objectFields(body, ["workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater"], "设置");
   const out = {};
-  if (body.experimentalProviders !== undefined) {
-    if (typeof body.experimentalProviders !== "boolean") throw new Error("experimentalProviders 必须是布尔值");
-    out.experimentalProviders = body.experimentalProviders;
-  }
+  const enabled = (id) => body.providers?.[id]?.enabled ?? settings.providers[id]?.enabled;
   if (body.dispatch !== undefined) {
     objectFields(body.dispatch, ["allowNested", "budget", "maxDepth"], "派发设置");
     out.dispatch = {};
@@ -820,17 +818,14 @@ export function validateSettingsUpdate(body) {
       }
     }
   }
-  if (body.defaultProvider !== undefined) {
-    if (!PROVIDER_IDS.includes(body.defaultProvider)) throw new Error("无效的默认服务商");
-    out.defaultProvider = body.defaultProvider;
-  }
   if (body.providers !== undefined) {
     objectFields(body.providers, PROVIDER_IDS, "providers");
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
       const descriptor = getDescriptor(key);
-      const extra = Object.keys(descriptor.defaults.extraProfileFields);
+      const extra = ["enabled", ...Object.keys(descriptor.defaults.extraProfileFields)];
       const next = validateProfile(cfg, key, extra);
+      if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
       for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
       Object.assign(next, descriptor.validateProfile?.(cfg));
       out.providers[key] = next;
@@ -842,14 +837,14 @@ export function validateSettingsUpdate(body) {
     out.customProviders = body.customProviders.map((cfg) => {
       const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
-      const driver = protocol === "openai-chat" ? cfg?.defaultDriver || driversForProtocol(protocol)[0] || "" : cfg?.defaultDriver ?? legacyDefaultDriver(protocol);
+      const driver = cfg?.defaultDriver ?? driversForProtocol(protocol).find(enabled) ?? "";
       const next = validateProfile(cfg, driver, extra);
       if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || PROVIDER_IDS.includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
       if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
       if (typeof cfg.name !== "string" || !cfg.name.trim() || cfg.name.length > 80) throw new Error("服务商名称必须为 1–80 字符");
       if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new Error("无效的服务商协议");
-      const drivers = driversForProtocol(protocol);
-      if (typeof driver !== "string" || (driver ? !drivers.includes(driver) : drivers.length > 0)) throw new Error("默认执行端与服务商协议不匹配");
+      const drivers = driversForProtocol(protocol).filter(enabled);
+      if (typeof driver !== "string" || (driver && !drivers.includes(driver))) throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
       next.name = cfg.name.trim(); next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
       if (cfg.apiKey !== undefined) {
         if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
@@ -867,14 +862,13 @@ export function validateSettingsUpdate(body) {
 
 export function validateStartRequest(body, settings = readSettings()) {
   objectFields(body, ["provider", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
-  if (!PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
+  if (body.provider && !PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
   if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
   if (body.model !== undefined) validateModel(body.model);
   if (body.effort !== undefined) validateEffort(body.effort, body.provider);
   const resolved = resolveSessionOptions(body, { settings });
-  const profile = body.customProviderId ? { ...settings.providers[body.provider], ...settings.customProviders.find((p) => p.id === body.customProviderId) } : settings.providers[body.provider];
-  const asMaster = body.asMaster !== undefined ? body.asMaster : profile.allowMasterOrchestration !== false;
+  const asMaster = body.asMaster !== undefined ? body.asMaster : true;
   if (typeof asMaster !== "boolean") throw new Error("asMaster 必须是布尔值");
   return { ...body, provider: resolved.provider, prompt: body.prompt.trim(), cwd: validateDirectoryPath(body.cwd, { allowEmpty: false }),
     title: (body.title || "").trim(), asMaster,
@@ -1181,7 +1175,7 @@ export const server = createServer(async (req, res) => {
     });
     const list = Array.isArray(snap.sessions) ? snap.sessions : [];
     const pickPriority = (s) => {
-      if (s.status === "waiting_input" && s.riskLevel === "high") return 0;
+      if (s.status === "waiting_input" && s.questionInfo?.riskLevel === "high") return 0;
       if (["running", "starting", "interrupting"].includes(s.status)) return 1;
       if (s.status === "waiting_input") return 2;
       return 3;
@@ -1203,7 +1197,7 @@ export const server = createServer(async (req, res) => {
         title: s.title || "",
         status: s.status || "",
         provider: s.provider || "",
-        riskLevel: s.riskLevel || "",
+        riskLevel: s.questionInfo?.riskLevel || "",
       })),
     });
   }
@@ -1335,8 +1329,9 @@ export const server = createServer(async (req, res) => {
     try {
       const provider = (url.searchParams.get("provider") || "").trim();
       const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
-      if (force) cliAuth.clearCache(provider);
-      const data = await cliAuth.inspect({ provider, force });
+      const all = url.searchParams.get("all") === "1";
+      if (force) { cliAuth.clearCache(provider); resetIntegrationCache(); }
+      const data = await cliAuth.inspect({ provider, force, all });
       return sendJson(res, { ok: true, ...data });
     } catch (error) {
       return sendJson(res, { ok: false, error: error.message }, 400);
@@ -1365,6 +1360,25 @@ export const server = createServer(async (req, res) => {
   if (req.method === "GET" && p === "/api/providers") {
     return sendJson(res, providersPayload());
   }
+  if (req.method === "POST" && p === "/api/providers/enable") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try { const result = await providerInstaller.enable(await readJsonBody(req, 4096)); return sendJson(res, result, result.ok ? 200 : 409); }
+    catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/providers/latest") {
+    try { return sendJson(res, { ok: true, latest: await providerInstaller.latest(url.searchParams.get("provider")) }); }
+    catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/providers/tasks") return sendJson(res, { ok: true, tasks: providerInstaller.list() });
+  if (req.method === "POST" && ["/api/providers/install-plan", "/api/providers/install", "/api/providers/install-cancel"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      if (p.endsWith("install-plan")) return sendJson(res, { ok: true, plan: await providerInstaller.plan(body) });
+      if (p.endsWith("install-cancel")) { objectFields(body, ["id"], "安装任务"); return sendJson(res, { ok: true, task: providerInstaller.cancel(body.id) }); }
+      return sendJson(res, { ok: true, task: await providerInstaller.start(body) });
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "GET" && p === "/api/settings") {
     return sendJson(res, settingsPayload(readSettings()));
   }
@@ -1372,7 +1386,12 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const patch = validateSettingsUpdate(await readJsonBody(req));
+      for (const [id, profile] of Object.entries(patch.providers || {})) if (profile.enabled === true && !readSettings().providers[id].enabled) {
+        const result = await providerInstaller.checkEnable(id);
+        if (!result.ok) return sendJson(res, result, 409);
+      }
       const settings = writeSettings(patch);
+      resetIntegrationCache();
       cliAuth.clearCache();
       return sendJson(res, settingsPayload(settings));
     } catch (e) {
@@ -1479,9 +1498,8 @@ export const server = createServer(async (req, res) => {
     const isActiveRow = activeRowFilter([...bridge, ...legacy]);
     let clearedCount = 0;
     for (const rec of bridge) {
-      if (isActiveRow(rec)) continue;
-      deleteBridgeSession(rec.sessionId);
-      clearedCount += 1;
+      if (isActiveRow(rec) || activeDescendants(rec.sessionId).length) continue;
+      if (deleteBridgeSession(rec.sessionId)) clearedCount += 1;
     }
     for (const rec of legacy) {
       if (isActiveRow(rec)) continue;
@@ -1500,13 +1518,17 @@ export const server = createServer(async (req, res) => {
     return sendJson(res, r, r.ok ? 200 : 400);
   }
   if (req.method === "POST" && p === "/api/dispatch-budget") {
-    if (!verifyMutationAuth(req, res)) return;
-    const body = await readJsonBody(req);
-    const meta = getSessionMeta(body.sessionId);
-    if (!meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
-    if (isDispatchMaster(meta)) return sendJson(res, { ok: false, error: "请选择需要追加额度的 Worker 子树" }, 400);
-    const r = addDispatchBudget(meta.rootSessionId);
-    return sendJson(res, r, r.ok ? 200 : 400);
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["sessionId"], "追加派发额度请求");
+      if (typeof body.sessionId !== "string" || !body.sessionId.trim()) throw new Error("sessionId 无效");
+      const meta = getSessionMeta(body.sessionId);
+      if (!meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+      if (isDispatchMaster(meta)) return sendJson(res, { ok: false, error: "请选择需要追加额度的 Worker 子树" }, 400);
+      const r = addDispatchBudget(meta.rootSessionId);
+      return sendJson(res, r, r.ok ? 200 : 400);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
   if (req.method === "POST" && p === "/api/delete") {
     if (!verifyMutationAuth(req, res)) return;
@@ -1518,7 +1540,8 @@ export const server = createServer(async (req, res) => {
       if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
         return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束或手动终止。" }, 409);
       }
-      deleteBridgeSession(meta.sessionId);
+      if (activeDescendants(meta.sessionId).length) return sendJson(res, { ok: false, error: "会话仍有活动子会话，请先结束子树再删除。" }, 409);
+      if (!deleteBridgeSession(meta.sessionId)) return sendJson(res, { ok: false, error: "会话仍在运行或状态已变化，请刷新后重试。" }, 409);
       return sendJson(res, { ok: true, deleted: meta.sessionId, legacy: false });
     }
     const legacyMeta = loadLegacyCodexMetas().find((m) => m.sessionId === id);

@@ -97,7 +97,7 @@ assert.equal(Object.keys(actual).filter((key) => actual[key] !== baseline[key]).
 console.log(`PASS frozen provider equivalence: 144 argv/env snapshots; 45 Worker MCP changes, 144/144 legacy projections identical; success, signals and usage`);
 
 assert.deepEqual(registry.PROVIDER_IDS.slice(0, 3), ["codex", "claude", "antigravity"]);
-assert.deepEqual(registry.visibleProviderIds(), ["codex", "claude", "antigravity"]);
+assert.deepEqual(registry.visibleProviderIds(), []);
 assert.deepEqual(registry.PROVIDER_IDS.slice(0, 3).map((id) => registry.getDescriptor(id).order), [10, 20, 30]);
 for (const [id, signal, success, wait, fork, streaming, protocols] of [
   ["codex", "SIGTERM", "exitCode", "blocking", true, "block", ["openai-responses"]],

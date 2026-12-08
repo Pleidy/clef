@@ -77,9 +77,9 @@ assert.equal(evidence.effectiveConfig["session-log-deepseek"].enabled, false);
 assert.equal(evidence.effectiveConfig["session-telemetry-otel"].mode, "DISABLED");
 assert(evidence.requests.length && evidence.requests.every((r) => r.path === "/v1/messages" && r.hasSessionLog === false));
 console.log("PASS parser replay: three installed CLIs against synthetic chat/Anthropic/Responses server; resume/fork, tools, denied actions, 401 and 65s MCP");
-assert.deepEqual(registry.visibleProviderIds(), ["codex", "claude", "antigravity"]);
-assert.deepEqual(registry.visibleProviderIds({ experimentalProviders: true }), ["codex", "claude", "antigravity", ...ids]);
-assert.equal(store.readSettings().experimentalProviders, false); assert.equal(store.readSettings().providers.dsh.allowSessionLogUpload, false);
+assert.deepEqual(registry.visibleProviderIds(store.readSettings()), ["codex", "claude", "antigravity"]);
+assert.deepEqual(registry.visibleProviderIds({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) }), ["codex", "claude", "antigravity", ...ids]);
+assert.equal(Object.hasOwn(store.readSettings(), "experimentalProviders"), false); assert.equal(store.readSettings().providers.dsh.allowSessionLogUpload, false);
 const schemas = () => {
   const cli = spawnSync(process.execPath, [join(store.APP_ROOT, "mcp/server.mjs")], { encoding: "utf8", env: { ...process.env, CLEF_SESSION_ID: "", AGENT_BRIDGE_ROLE: "" }, input: [{ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { jsonrpc: "2.0", id: 2, method: "tools/list" }].map((r) => JSON.stringify(r)).join("\n") + "\n", timeout: 10000 });
   assert.equal(cli.status, 0, cli.stderr);
@@ -88,7 +88,7 @@ const schemas = () => {
   return responses.find((r) => r.id === 2).result.tools;
 };
 assert.deepEqual(schemas().find((t) => t.name === "agent_start").inputSchema.properties.provider.enum, ["codex", "claude", "antigravity"]);
-store.writeSettings({ experimentalProviders: true });
+store.writeSettings({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) });
 assert.deepEqual(schemas().find((t) => t.name === "agent_batch").inputSchema.properties.tasks.items.properties.provider.enum, registry.PROVIDER_IDS);
 const { createIntegrations } = await import("../core/integrations.mjs");
 const integrations = createIntegrations();

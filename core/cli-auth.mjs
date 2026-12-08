@@ -54,10 +54,10 @@ export function createCliAuth({
         const data = ["missing", "version-unmet"].includes(installation.status) ? installation : {
           ...installation, ...await descriptor.authProbe({ home, run, settingsReader, ensureCodexHome, env, now, stateDir, previousOk, installation }),
         };
-        cache.set(provider, { at: now(), data, invalidatedAt });
+        if (inFlight.get(provider) === p && (readJsonSafe(invalidationFile, {})[provider] || "") === invalidatedAt) cache.set(provider, { at: now(), data, invalidatedAt });
         return data;
       } finally {
-        inFlight.delete(provider);
+        if (inFlight.get(provider) === p) inFlight.delete(provider);
       }
     })();
     inFlight.set(provider, p);
@@ -65,14 +65,15 @@ export function createCliAuth({
   }
 
   return {
-    async inspect({ provider = "", force = false } = {}) {
-      const targets = provider ? [provider] : visibleProviderIds(settingsReader()).filter((id) => getDescriptor(id).authProbe);
+    async inspect({ provider = "", force = false, all = false } = {}) {
+      const targets = provider ? [provider] : (all ? PROVIDER_IDS : visibleProviderIds(settingsReader())).filter((id) => getDescriptor(id).authProbe);
       const entries = await Promise.all(targets.map(async (key) => [key, await probeOne(key, force)]));
       const records = quota.inspect({ force });
       return { auth: Object.fromEntries(entries.map(([key, data]) => [key, { ...data, quotas: records.filter((r) => r.provider === key) }])), quotas: records, checkedAtMs: now() };
     },
     clearCache(provider = "") {
       provider ? cache.delete(provider) : cache.clear();
+      provider ? inFlight.delete(provider) : inFlight.clear();
       withDirLock(invalidationFile, () => {
         const markers = readJsonSafe(invalidationFile, {});
         for (const key of provider ? [provider] : authProviders()) markers[key] = `${now()}:${process.pid}:${Math.random()}`;

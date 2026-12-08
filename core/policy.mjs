@@ -80,27 +80,51 @@ export function matchesCommand(pattern, command) {
   return new RegExp(`^${expression}$`).test(command.trim()) || (pattern.endsWith(" *") && command.trim() === pattern.slice(0, -2));
 }
 
-/** Split shell control operators outside quotes; the policy tables stay unchanged. */
-export function shellCommands(command) {
-  const commands = []; let part = "", quote = "", escaped = false;
-  for (const char of String(command || "")) {
+/** Inspect control operators and executable substitutions without executing shell text. */
+function inspectShell(source, start = 0, end = "", nesting = 0) {
+  if (nesting > 64) return { commands: [], redirected: false, invalid: true, next: source.length };
+  const commands = [], nested = [];
+  let part = "", quote = "", escaped = false, redirected = false, invalid = false, groups = 0;
+  const flush = () => { if (part.trim()) commands.push(part.trim()); part = ""; };
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
     if (escaped) { part += char; escaped = false; continue; }
     if (char === "\\" && quote !== "'") { part += char; escaped = true; continue; }
+    if (quote === "'") { part += char; if (char === "'") quote = ""; continue; }
+    if (char === end && !quote && groups === 0) {
+      flush();
+      return { commands: [...commands, ...nested], redirected, invalid, next: i + 1 };
+    }
+    if (char === "`" || (char === "$" && source[i + 1] === "(")) {
+      const bodyStart = i + (char === "`" ? 1 : 2);
+      const result = inspectShell(source, bodyStart, char === "`" ? "`" : ")", nesting + 1);
+      nested.push(...result.commands); redirected ||= result.redirected; invalid ||= result.invalid;
+      part += source.slice(i, result.next); i = result.next - 1; continue;
+    }
     if (quote) { part += char; if (char === quote) quote = ""; continue; }
     if (char === "'" || char === '"') { quote = char; part += char; continue; }
-    if (";&|\n".includes(char)) { if (part.trim()) commands.push(part.trim()); part = ""; }
+    if (char === ">" || char === "<") redirected = true;
+    if (char === "(") { groups++; flush(); }
+    else if (char === ")") { if (groups) groups--; flush(); }
+    else if (";&|\n".includes(char)) flush();
     else part += char;
   }
-  if (part.trim()) commands.push(part.trim());
-  return commands;
+  flush();
+  return { commands: [...commands, ...nested], redirected, invalid: invalid || Boolean(end || quote), next: source.length };
 }
+
+export function shellCommands(command) { return inspectShell(String(command || "")).commands; }
 
 export function evaluateToolCall(permissionMode, toolName, input = {}) {
   if (permissionMode === "turbo") return { allowed: true };
   const name = ({ read: "Read", glob: "Glob", find: "Glob", grep: "Grep", ls: "Read", edit: "Edit", write: "Write", bash: "Bash", shell: "Bash" })[toolName] || toolName;
   const table = permissionMode === "read-only" ? CLAUDE_READONLY_ALLOWED_TOOLS : CLAUDE_WORKER_ALLOWED_TOOLS;
   if (name === "Bash") {
-    const commands = shellCommands(input.command);
+    const inspection = inspectShell(String(input.command || "")), commands = inspection.commands;
+    if (inspection.invalid) return { allowed: false, reason: "[CLEF_DENIED] 无法完整解析 shell 命令" };
+    if (permissionMode === "read-only" && (inspection.redirected || commands.some((command) => /^(?:\S*\/)?find\s[\s\S]*?(?:^|\s)-delete(?:\s|$)/.test(command)))) {
+      return { allowed: false, reason: "[CLEF_DENIED] 只读模式不允许重定向或 find -delete" };
+    }
     const denied = bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS);
     const allowed = bashPatterns(table);
     if (commands.some((command) => denied.some((pattern) => matchesCommand(pattern, command)))) return { allowed: false, reason: "[CLEF_DENIED] 命中现有破坏性命令黑名单" };

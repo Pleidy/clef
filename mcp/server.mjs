@@ -19,7 +19,7 @@ import {
   cleanupSessionWorktree,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS } from "../adapters/index.mjs";
-import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta } from "../core/store.mjs";
+import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
 import { viewSession } from "../core/view.mjs";
 import { waitForTargets } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
@@ -61,7 +61,7 @@ const CALLER_SUB_HELP =
     : "";
 
 const PROVIDER_ENUM = PROVIDER_IDS;
-const enabledProviderIds = () => PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || readSettings().experimentalProviders);
+const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
 const PROVIDER_NAMES = enabledProviderIds().join(" / ");
 const FORK_NAMES = enabledProviderIds().filter((id) => getDescriptor(id).capabilities.fork).map((id) => getDescriptor(id).label).join(" / ");
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
@@ -171,7 +171,7 @@ const TOOLS = [
         ...execProps,
         ...masterProps,
       },
-      required: ["provider", "prompt"],
+      required: ["prompt"],
     },
   },
   {
@@ -504,6 +504,8 @@ async function callTool(id, name, a = {}, meta = {}) {
         project: a.project || "",
         ...executionOptions(a),
         modelTier: "deep", taskIntent: "analysis", workflowStage: "review",
+        sandbox: a.sandbox || "",
+        allowMcp: a.allow_mcp || [],
         readOnly: typeof a.read_only === "boolean" ? a.read_only : undefined,
         model: a.model,
         effort: a.effort,
@@ -533,11 +535,13 @@ async function callTool(id, name, a = {}, meta = {}) {
           readOnly: typeof t.read_only === "boolean" ? t.read_only : t.readOnly,
           customProviderId: t.custom_provider_id ?? t.customProviderId,
           permissionMode: t.permission_mode ?? t.permissionMode,
+          allowMcp: t.allow_mcp ?? t.allowMcp,
         })),
         ...executionOptions(a),
-        provider: a.provider || readSettings().defaultProvider,
+        provider: a.provider,
         cwd: a.cwd || "",
         sandbox: a.sandbox || "",
+        allowMcp: a.allow_mcp || [],
         readOnly: typeof a.read_only === "boolean" ? a.read_only : undefined,
         model: a.model,
         effort: a.effort,
@@ -588,6 +592,15 @@ async function callTool(id, name, a = {}, meta = {}) {
         const ownErr = checkPinnedOwnership(sid.split(":")[0]);
         if (ownErr) return textResult(id, ownErr, true);
       }
+      if (ACTOR && batchId) {
+        const batch = /^[\w-]+$/.test(batchId) ? readJsonSafe(batchPath(batchId), null) : null;
+        const ownsMaster = batch?.masterSessionId && (batch.masterSessionId === ACTOR.sessionId || !checkPinnedOwnership(batch.masterSessionId));
+        const ownsTasks = batch?.tasks?.length && batch.tasks.every((task) => {
+          const sid = task.sessionId || task.resumeSessionId;
+          return sid && !checkPinnedOwnership(sid);
+        });
+        if (!ownsMaster && !ownsTasks) return textResult(id, "只能等待归属自己子树的批次。", true);
+      }
       const timeoutSec = a.timeout_sec !== undefined ? Number(a.timeout_sec) : 43200;
       const progressToken = meta.progressToken;
       let progress = 0;
@@ -635,6 +648,8 @@ async function callTool(id, name, a = {}, meta = {}) {
     }
 
     case "agent_name_session": {
+      const ownErr = checkPinnedOwnership(a.session_id);
+      if (ownErr) return textResult(id, ownErr, true);
       const meta = getSessionMeta(a.session_id) || findSessionByNativeId(a.session_id);
       if (!meta) return textResult(id, `找不到会话：${a.session_id}`, true);
       upsertSessionMeta(meta.sessionId, { title: String(a.title).trim() });
@@ -650,6 +665,7 @@ async function callTool(id, name, a = {}, meta = {}) {
     }
 
     case "agent_check_update": {
+      if (ACTOR && a.apply === true) return textResult(id, "嵌套会话不能安装更新或重启 Clef，请交由宿主主会话处理。", true);
       const force = a.force !== false;
       const u = force ? await updater.checkForUpdates({ force: true }) : updater.getStatus();
       if (a.apply === true) {
