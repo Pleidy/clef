@@ -1,0 +1,170 @@
+[
+  {
+    "file": "01-sidebar.png",
+    "html": "mockups/01-sidebar.html",
+    "title": "侧栏 280px / 新建会话",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 129115
+  },
+  {
+    "file": "01b-sidebar-narrow.png",
+    "html": "mockups/01b-sidebar-narrow.html",
+    "title": "侧栏 240px / 新建会话",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 128486
+  },
+  {
+    "file": "02-settings-cli.png",
+    "html": "mockups/02-settings-cli.html",
+    "title": "执行端设置 / 固定列栅格",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 138663
+  },
+  {
+    "file": "02b-settings-cli-dark.png",
+    "html": "mockups/02b-settings-cli-dark.html",
+    "title": "执行端设置 / 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 140432
+  },
+  {
+    "file": "03-hub-running.png",
+    "html": "mockups/03-hub-running.html",
+    "title": "中控 / 当前轮执行中",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 246456
+  },
+  {
+    "file": "03b-hub-running-dark.png",
+    "html": "mockups/03b-hub-running-dark.html",
+    "title": "中控 / 当前轮执行中 / 深色",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "dark",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 250152
+  },
+  {
+    "file": "03c-hub-complete.png",
+    "html": "mockups/03c-hub-complete.html",
+    "title": "中控 / 五任务全部完成",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 212144
+  },
+  {
+    "file": "03d-hub-single-task.png",
+    "html": "mockups/03d-hub-single-task.html",
+    "title": "中控 / 单任务完成",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "scale": 1,
+    "expectedPixels": [
+      1440,
+      1000
+    ],
+    "colorScheme": "light",
+    "status": "rendered",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 166274
+  }
+]
