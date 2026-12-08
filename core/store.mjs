@@ -187,9 +187,22 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
 }
 
 /** Git repo name (worktree-aware) or folder name; "无" for scratch/temp/home. */
+// The session list resolves a project name per row on every poll; spawning git each time blocked the
+// monitor for seconds, so names are cached per folder for a few minutes.
+const PROJECT_NAME_TTL_MS = 5 * 60 * 1000;
+const projectNameCache = new Map();
 export function projectName(cwd) {
   if (!cwd) return NO_PROJECT;
   const dir = resolvePath(cwd);
+  const hit = projectNameCache.get(dir);
+  if (hit && Date.now() - hit.at < PROJECT_NAME_TTL_MS) return hit.name;
+  const name = resolveProjectName(dir);
+  if (projectNameCache.size > 2000) projectNameCache.clear();
+  projectNameCache.set(dir, { name, at: Date.now() });
+  return name;
+}
+
+function resolveProjectName(dir) {
   try {
     const common = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
       encoding: "utf8",
