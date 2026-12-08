@@ -122,6 +122,21 @@ try {
   await until(() => topFour.every((id) => store.readLiveState(id)?.status === "completed"), "four top-level tasks completed");
   const topRun = await external.call("agent_run", { provider: "codex", prompt: "same top-level task", cwd: root, master_session_id: "external-master", task_intent: "analysis" });
   assert(!topRun.isError, toolText(topRun)); assert.match(toolText(topRun), /status: completed/);
+  const shared = await external.call("agent_run", { provider: 'codex', prompt: 'v6 build', cwd: root, master_session_id: 'external-master', task_intent: 'analysis', run_id: 'v6-demand-1', run_title: '同一需求', workflow_stage: 'execute', label: '实现模型接入链路' });
+  assert(!shared.isError, toolText(shared));
+  const sharedId = toolText(shared).match(/^session_id: ([^\s]+)/m)[1]; started.push(sharedId);
+  const continuation = await external.call('agent_reply', { session_id: sharedId, prompt: 'v6 fix', background: false, run_id: 'v6-demand-1', workflow_stage: 'execute', label: '修复模型接入问题' });
+  assert(!continuation.isError, toolText(continuation));
+  const newDemand = await external.call('agent_reply', { session_id: sharedId, prompt: 'v6 new requirement', background: false, run_id: 'v6-demand-2', task_intent: 'analysis' });
+  assert(!newDemand.isError, toolText(newDemand));
+  const snapshots = store.parseBridgeEventsIncremental(store.eventsPath(sharedId), 'codex', { allTurns: true }).turns;
+  assert.deepEqual(snapshots.map(turn => turn.runId), ['v6-demand-1', 'v6-demand-1', 'v6-demand-2']);
+  assert.deepEqual(snapshots.map(turn => turn.roleLabel), ['实现模型接入链路', '修复模型接入问题', '']);
+  assert.equal(snapshots[2].workflowStage, '', 'new demand does not inherit the previous stage');
+  const sharedDetail = (await (await fetch(base + '/api/session?id=' + sharedId)).json()).session;
+  assert.equal(sharedDetail.collaborationTurns.length, 3);
+  assert.equal(sharedDetail.collaborationTurns[0].roleLabel, '实现模型接入链路', 'turn snapshots survive session metadata changes');
+  console.log('PASS UI v6 runner/MCP: same-demand resume, new-demand reuse, immutable labels/stages and full collaboration projection');
   const topBatch = await external.call("agent_batch", { provider: "codex", cwd: root, master_session_id: "external-master", task_intent: "analysis", max_parallel: 2,
     tasks: Array.from({ length: 5 }, () => ({ prompt: "FIXTURE_GATE same top-level batch task" })) });
   assert(!topBatch.isError, toolText(topBatch));

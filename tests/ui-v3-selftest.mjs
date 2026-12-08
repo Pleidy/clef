@@ -140,7 +140,7 @@ assert(!html.includes('id="settings-default-provider"'));
 for (const identity of $("settings-cli-table").querySelectorAll(".cli-identity")) {
   assert(identity.children[0].classList.contains("cli-mark")); assert(identity.children[1].classList.contains("cli-stack")); assert.equal(identity.children[0].querySelector("svg")["stroke-width"], "1.65");
 }
-assert(css.slice(css.lastIndexOf(".cli-identity {")).split("}")[0].includes("grid-template-columns: 36px minmax(0, 1fr)"));
+assert.match(css, /^\.cli-identity\s*\{[^}]*grid-template-columns: 36px minmax\(0, 1fr\)/m);
 assert(css.includes(".cli-identity > :nth-child(2) { grid-column: 2"));
 assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 42px;/.test(css));
 assert(css.includes("--cli-blue: #74a7ff") && css.includes("@media (prefers-color-scheme: dark)"));
@@ -148,33 +148,26 @@ assert(!css.includes("docs/design/") && !html.includes("docs/design/"));
 console.log("PASS UI v3 structure/theme: all session kinds share two-line geometry; settings marks and names occupy separate grid columns; shared SVG geometry; both themes live in product CSS");
 
 const completedAtMs = Date.now() - 5000;
-const hubMaster = { ...row, sessionId: "stages-master", masterSessionId: "stages-master", sessionRole: "master", status: "completed", updatedAtMs: completedAtMs + 1000 };
-const executed = { ...row, sessionId: "stage-task", masterSessionId: hubMaster.sessionId, rootSessionId: "stage-task", depth: 1, runId: "round-1", workflowStage: "execute", createdAtMs: completedAtMs - 1000, completedAtMs, updatedAtMs: completedAtMs };
-const round = { id: "round-1", number: 1, sessions: [executed] };
-const completed = ui.renderHubRun(round, [hubMaster, executed], hubMaster);
-assert.match(completed, /hub-master-stage done" data-stage="design"/);
-assert.match(completed, /hub-master-stage done" data-stage="review"/);
-assert.match(completed, /hub-acceptance-node done" data-stage="verify"/);
-assert.equal((completed.match(/主会话完成/g) || []).length, 2);
-assert(completed.includes("主会话验收") && !completed.includes("等待执行完成") && !completed.includes("未开始"));
-assert.equal((completed.match(/data-flow-session=/g) || []).length, 1, "master completion does not fabricate child sessions");
-for (const status of ["running", "queued", "waiting_input"]) {
-  const active = { ...executed, status }, run = { ...round, sessions: [active] };
-  const markup = ui.renderHubRun(run, [hubMaster, active], hubMaster);
-  assert(markup.includes("暂无阶段记录") && markup.includes("等待执行完成"));
-  assert(!markup.includes("主会话验收"));
+const hubMaster = { ...row, sessionId: 'stages-master', masterSessionId: 'stages-master', sessionRole: 'master', status: 'completed', completedAtMs: completedAtMs + 1000,
+  collaborationTurns: [{ turnId: 'master-1', runId: 'round-1', startedAtMs: completedAtMs - 2000, completedAtMs: completedAtMs + 1000, status: 'completed' }] };
+const executed = { ...row, sessionId: 'stage-task', masterSessionId: hubMaster.sessionId, rootSessionId: 'stage-task', depth: 1, runId: 'round-1', workflowStage: 'execute', createdAtMs: completedAtMs - 1000, completedAtMs, updatedAtMs: completedAtMs,
+  activeTurnId: 'child-1', collaborationTurns: [{ turnId: 'child-1', provider: 'codex', runId: 'round-1', workflowStage: 'execute', status: 'completed', startedAtMs: completedAtMs - 1000, completedAtMs }] };
+const roundFor = (master, child) => ui.collaborationRuns([master, child])[0];
+const completed = ui.renderHubRun(roundFor(hubMaster, executed), [hubMaster, executed], hubMaster);
+assert(completed.includes('vr-end-a complete') && completed.includes('全部结果已回收'));
+assert.equal((completed.match(/data-flow-session=/g) || []).length, 1, 'no fabricated design/review child steps');
+for (const status of ['running', 'queued', 'waiting_input']) {
+  const active = { ...executed, status, collaborationTurns: [{ ...executed.collaborationTurns[0], status, completedAtMs: 0 }] };
+  const markup = ui.renderHubRun(roundFor(hubMaster, active), [hubMaster, active], hubMaster);
+  assert(markup.includes('vr-end-a future') && !markup.includes('全部结果已回收'));
 }
-const busyMaster = { ...hubMaster, status: "running", turnStartedAtMs: completedAtMs - 1000 };
-assert(!ui.renderHubRun(round, [busyMaster, executed], busyMaster).includes("主会话验收"));
-const later = { ...executed, sessionId: "later-task", rootSessionId: "later-task", runId: "round-2", createdAtMs: completedAtMs + 2000, status: "running" };
-assert(ui.renderHubRun(round, [busyMaster, executed, later], busyMaster).includes("主会话验收"), "historical rounds finish even while a later round is running");
-assert(ui.renderHubRun(round, [executed]).includes("主会话验收"), "external masters also infer a finished round");
-const nested = { ...executed, sessionId: "nested-task", parentSessionId: executed.sessionId, depth: 2, status: "running" };
-assert(!ui.renderHubRun(round, [hubMaster, executed, nested], hubMaster).includes("主会话验收"));
-assert(ui.renderHubRun(round, [{ ...busyMaster, turnStartedAtMs: completedAtMs + 1 }, executed], { ...busyMaster, turnStartedAtMs: completedAtMs + 1 }).includes("主会话验收"));
-console.log("PASS question stages: current/history/external-master completion; design/review by master and master acceptance without fake children; active rounds, active master and nested sessions remain pending");
+const busyMaster = { ...hubMaster, status: 'running', collaborationTurns: [{ ...hubMaster.collaborationTurns[0], status: 'running', completedAtMs: 0 }] };
+assert(!ui.renderHubRun(roundFor(busyMaster, executed), [busyMaster, executed], busyMaster).includes('vr-end-a complete'));
+assert(!ui.renderHubRun(ui.collaborationRuns([executed])[0], [executed]).includes('vr-end-a complete'), 'external master completion cannot be invented');
+console.log('PASS question stages: actual master completion evidence; active child/master and external master remain pending; no fabricated design/review steps');
 
-const waitingQuestion = { ...executed, status: "waiting_input", activeTurnId: "question-ui-turn", questionInfo: { riskLevel: "normal", question: "如何继续？", options: ["保留布局", "重新设计"] } };
+const waitingQuestion = { ...executed, status: "waiting_input", activeTurnId: "question-ui-turn", questionInfo: { riskLevel: "normal", question: "如何继续？", options: ["保留布局", "重新设计"] },
+  collaborationTurns: [{ ...executed.collaborationTurns[0], turnId: "question-ui-turn", status: "waiting_input", completedAtMs: 0 }] };
 const holder = new Element("hub-board");
 holder.innerHTML = ui.renderQuestionChoices(waitingQuestion);
 assert(holder.innerHTML.includes("保留布局") && holder.innerHTML.includes("重新设计") && holder.innerHTML.includes("其它"));

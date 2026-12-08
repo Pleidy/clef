@@ -1,4 +1,4 @@
-/** Registered CLI plans, local task lifecycle and npm version discovery. */
+/** Registered CLI plans, local task lifecycle and source-specific version discovery. */
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
@@ -22,6 +22,11 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
   async function inspect(provider) {
     invalidate(provider);
     return (await auth.inspect({ provider, force: true })).auth[provider];
+  }
+  async function brewInfo(method) {
+    const result = await run(shell, ["-lc", `brew info --json=v2 ${method.brewCask ? "--cask " : ""}${method.brewPackage}`], { env, encoding: "utf8", timeout: latestTimeoutMs, maxBuffer: 64 * 1024 });
+    const data = JSON.parse(result.stdout);
+    return method.brewCask ? data.casks?.[0] : data.formulae?.[0];
   }
   async function checkEnable(provider) {
     if (!PROVIDER_IDS.includes(provider)) throw new Error("无效的执行端");
@@ -48,10 +53,10 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
     onlyFields(body, ["provider", "methodId", "action"]);
     const { provider, methodId, action } = body;
     const descriptor = PROVIDER_IDS.includes(provider) && getDescriptor(provider);
-    const method = descriptor?.install?.commands.find((item) => item.id === methodId);
+    const status = descriptor ? await inspect(provider) : null;
+    const method = descriptor?.install?.commands.find((item) => methodId ? item.id === methodId : action === "update" ? item.source === status.installSource : item === descriptor.install.commands[0]);
     if (!method || !["install", "update"].includes(action)) throw new Error("无效的登记安装方式或操作");
-    const status = await inspect(provider);
-    if (action === "update" && (method.source !== "npm" || !method.updateCommand || status.installSource !== "npm")) throw new Error("一键更新仅支持 npm 安装来源；请复制当前来源的手动命令");
+    if (action === "update" && (!method.updateCommand || status.installSource !== method.source)) throw new Error("更新方式与检测到的安装来源不一致；请沿用当前来源的登记命令");
     let nodeVersion = null;
     if (method.nodeMinVersion) {
       try {
@@ -66,9 +71,26 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
       try { await run(shell, ["-lc", `command -v ${tool}`], { env, encoding: "utf8", timeout: 3000, maxBuffer: 4096 }); }
       catch { throw new Error(`安装前置依赖未满足：登录 shell 中未找到 ${tool}。请按官方说明安装并重启 Clef 后重新检测。`); }
     }
-    return { provider, methodId, action, command: action === "update" ? method.updateCommand : method.command,
-      source: method.source, label: method.label, network: method.network, scriptRisk: method.scriptRisk, shell,
-      writeLocation: method.source === "npm" ? "当前 npm 全局安装目录" : method.source === "homebrew" ? "当前 Homebrew 安装目录" : "用户安装目录与可执行文件",
+    let sourceLabel = method.label, targetVersion = null;
+    if (action === "update" && method.source === "homebrew") {
+      const info = await brewInfo(method), name = info?.full_name || info?.full_token || info?.token || info?.name;
+      const tap = method.brewPackage.includes("/") ? method.brewPackage.split("/").slice(0, -1).join("/") : "";
+      if (!info?.installed?.length || (tap && info.tap !== tap && name !== method.brewPackage)) throw new Error("无法确认当前 Homebrew 安装包与登记的 formula / tap 一致，请重新检测安装来源");
+      sourceLabel = `Homebrew · ${name}`;
+      targetVersion = method.brewCask ? info.version : info.versions?.stable;
+    } else if (action === "update" && method.source === "npm") targetVersion = (await latest(provider)).version;
+    let writeLocation = method.source === "npm" ? "当前 npm 全局安装目录" : method.source === "homebrew" ? "当前 Homebrew 安装目录" : "用户安装目录与可执行文件（以官方脚本为准）";
+    if (method.source !== "script") {
+      try {
+        const result = await run(shell, ["-lc", method.source === "npm" ? "npm prefix -g" : "brew --prefix"], { env, encoding: "utf8", timeout: 3000, maxBuffer: 4096 });
+        const directory = String(result.stdout || "").trim();
+        if (directory) writeLocation = `${directory}（${method.source === "npm" ? "npm 全局目录" : "Homebrew 目录"}）`;
+      } catch {}
+    }
+    return { provider, methodId: method.id, action, command: action === "update" ? method.updateCommand : method.command,
+      source: method.source, label: method.label, sourceLabel, detectedSource: status.installSource || "", targetVersion,
+      network: method.network, scriptRisk: method.scriptRisk, shell, writeLocation,
+      estimatedDuration: method.source === "homebrew" ? "约 1–5 分钟" : "约 1–3 分钟",
       prerequisites: { satisfied: true, tools, nodeMinVersion: method.nodeMinVersion || null, nodeVersion } };
   }
   function publicTask(task) {
@@ -139,26 +161,34 @@ export function createProviderInstaller({ auth = cliAuth, settingsReader = readS
           } catch (error) { task.state = "failed"; task.error = redact(error.message); }
         } else { task.state = "failed"; task.error ||= `命令执行失败，退出码 ${code ?? signal}`; invalidate(task.provider); }
       } else invalidate(task.provider);
-      task.completedAtMs = Date.now(); latestCache.delete(task.provider);
+      task.completedAtMs = Date.now(); for (const key of latestCache.keys()) if (key.startsWith(task.provider + ":")) latestCache.delete(key);
     });
     return publicTask(task);
   }
   async function latest(provider) {
     if (!PROVIDER_IDS.includes(provider)) throw new Error("无效的执行端");
-    const method = getDescriptor(provider).install.commands.find((item) => item.npmPackage);
-    if (!method) return { provider, version: null, message: "最新版暂未确认", source: null };
-    const cached = latestCache.get(provider);
+    const status = (await auth.inspect({ provider })).auth[provider];
+    const methods = getDescriptor(provider).install.commands;
+    const method = status.status === "missing" ? methods[0] : methods.find((item) => item.source === status.installSource);
+    if (!method) return { provider, version: null, canUpdate: false, message: "安装来源未识别", source: null };
+    const key = `${provider}:${method.source}`, cached = latestCache.get(key);
     if (cached && Date.now() - cached.at < latestCacheMs) return cached.promise;
     const promise = (async () => {
       let version = null;
       try {
-        const result = await run(shell, ["-lc", `npm view ${method.npmPackage} version`], { env, encoding: "utf8", timeout: latestTimeoutMs, maxBuffer: 4096 });
-        const value = String(result.stdout || "").trim();
+        let value = "";
+        if (method.source === "npm") {
+          const result = await run(shell, ["-lc", `npm view ${method.npmPackage} version`], { env, encoding: "utf8", timeout: latestTimeoutMs, maxBuffer: 4096 });
+          value = String(result.stdout || "").trim();
+        } else if (method.source === "homebrew") {
+          const info = await brewInfo(method); value = method.brewCask ? info?.version : info?.versions?.stable;
+        }
         if (/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(value)) version = value;
       } catch {}
-      return { provider, methodId: method.id, source: "npm", package: method.npmPackage, version, checkedAtMs: Date.now(), message: version ? "" : "最新版暂未确认" };
+      return { provider, methodId: method.id, source: method.source, package: method.npmPackage || method.brewPackage, version,
+        canUpdate: Boolean(method.updateCommand), checkedAtMs: Date.now(), message: version ? "" : "最新版暂未确认" };
     })();
-    latestCache.set(provider, { at: Date.now(), promise });
+    latestCache.set(key, { at: Date.now(), promise });
     return promise;
   }
   return { enable, checkEnable, plan, start, latest,

@@ -380,9 +380,10 @@
             <footer class="settings-footer"><span class="settings-footer-note">配置仅保存于本机 ~/.clef/state/settings.json</span><button id="btn-save-general" type="button" class="send-btn hidden">保存配置</button></footer>
           </div>
         </div>
+        <dialog id="cli-install-dialog" class="cli-install-dialog" aria-modal="true" aria-labelledby="cli-install-title"></dialog>
         <div id="cli-drawer-shade" class="cli-drawer-shade hidden" data-cli-action="close-detail"></div>
         <aside id="cli-detail-drawer" class="cli-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="cli-detail-title">
-          <header class="cli-drawer-head"><div class="cli-identity"><span id="cli-detail-mark" class="cli-mark"></span><div><h2 id="cli-detail-title"></h2><p id="cli-detail-subtitle"></p></div></div><button type="button" class="cli-link quiet" data-cli-action="close-detail" aria-label="关闭详细配置">✕</button></header>
+          <header class="cli-drawer-head"><div class="cli-identity"><span id="cli-detail-mark" class="cli-mark"></span><div><h2 id="cli-detail-title"></h2><p id="cli-detail-subtitle"></p></div></div><div class="cli-flex"><button id="cli-install-record" type="button" class="cli-link quiet hidden" data-cli-action="task">安装记录</button><button type="button" class="cli-link quiet" data-cli-action="close-detail" aria-label="关闭详细配置">✕</button></div></header>
           <div class="cli-drawer-body"><div id="settings-providers-body" class="provider-zones"></div><div id="settings-custom-providers-body" class="provider-zones"></div></div>
           <footer class="cli-drawer-footer" id="settings-footer">
               <div class="settings-footer-left">

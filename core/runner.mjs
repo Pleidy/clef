@@ -54,6 +54,7 @@ function buildMasterPreamble({ sessionId, title, cwd, provider, readOnly }) {
   return [
     "[执行规范]",
     `1. 你当前是用户在 Clef 桌面平台直接发起的主会话（Master，provider=${provider}，master_session_id=${sessionId}，master_cwd=${cwd}${title ? `，master_title=${title}` : ""}）。${readOnly ? "本轮只读，请直接完成分析，不得派发写入任务。" : `你可以直接完成任务，或在需要时通过 clef MCP 工具委派其他服务商子会话（请携带 master_session_id="${sessionId}" 与 master_cwd="${cwd}"，默认不要自调自身服务商，除非用户明确要求）。`}`,
+    "一个用户需求对应一个 run_id；同一需求的派发、审核、修改、构建、修复、验收及 agent_reply 始终传同一个 run_id，新需求传新 ID。补充说明或继续同一问题不拆轮。",
     ...WORKER_PREAMBLE_SHARED_RULES,
   ].join("\n");
 }
@@ -542,12 +543,13 @@ export async function startWorkerSession({
     n: reservedNumber > 0 ? reservedNumber : reserveTitleNumber(counterKey(effectiveMasterSessionId, masterTitle, effectiveMasterCaller)), project });
   const effectiveMasterTitle = effectiveRole === "master" && isNewSession ? masterTitle || finalTitle : masterTitle || existing?.masterTitle || "";
   const startedAtMs = Date.now(), effectiveSandbox = effectiveReadOnly ? "read-only" : effectivePermission === "turbo" ? "danger-full-access" : "workspace-write";
+  const newRequirement = Boolean(existing && runId && runId !== existing.runId);
   const job = { sessionId, turnId, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,
-    prompt, title: finalTitle, readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
+    prompt, title: finalTitle, taskTitle: roleLabel || title || (!newRequirement && finalTitle) || "", readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
     customProviderId: effectiveCustomProviderId, sandbox: effectiveSandbox, model: effectiveModel, effort: effectiveEffort,
     allowMcp: allowMcp.length ? allowMcp : existing?.allowMcp || [], masterCaller: effectiveMasterCaller, masterSessionId: effectiveMasterSessionId,
-    masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || existing?.roleLabel || "", runId: runId || existing?.runId || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runId) || "",
-    runTitle: runTitle || existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle) || "", workflowStage: workflowStage || existing?.workflowStage || "" };
+    masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || (!newRequirement && existing?.roleLabel) || "", runId: runId || existing?.runId || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runId) || "",
+    runTitle: runTitle || (!newRequirement && (existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle))) || "", workflowStage: workflowStage || (!newRequirement && existing?.workflowStage) || "" };
   let pid, queued = false, queueReason = "workspace", blockedBy = [], busyError = "", createWorktree = false, worktreeUnavailable = false, userResult;
   await ensureMonitorRunning();
   const register = (ledger) => withDirLock(livePath(sessionId), () => {

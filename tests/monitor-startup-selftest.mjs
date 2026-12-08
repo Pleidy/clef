@@ -18,7 +18,11 @@ const launch = () => new Promise((resolve, reject) => {
   let output = "";
   child.stderr.on("data", (chunk) => { output += chunk; });
   child.on("error", reject);
-  child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(output)));
+  child.on("exit", (code) => {
+    if (code === 0) return resolve();
+    try { output += "\nMonitor log:\n" + readFileSync(join(env.CLEF_HOME, "state/logs/_monitor.log"), "utf8"); } catch {}
+    reject(new Error(output));
+  });
 });
 const health = async () => (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
 let current;

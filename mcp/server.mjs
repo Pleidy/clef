@@ -54,6 +54,8 @@ const WAIT_HELP =
 const MASTER_IDENTITY_HELP =
   "请显式传入当前主会话信息：master_session_id、master_title、master_cwd（Claude 桌面端通过 mcp__ccd_session_mgmt__get_session {session_id:\"self\"} 获取；取不到则可省略，自动兜底）。";
 
+const RUN_HELP = "同一用户需求的派发与续接始终传同一个 run_id，新需求传新 ID；同一子会话可跨需求复用，每次 turn 独立归轮。";
+
 const CONFIRM_HELP =
   "两级询问处理：若返回 status=waiting_input，用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。riskLevel=normal 时由主会话直接代答，最终汇报时逐条列出「已代答确认：…」；riskLevel=high（或未知风险/被拒绝操作）时必须先向用户确认。用户已在 Clef 中选择时以用户选择为准，不重复续接该问题。";
 
@@ -82,7 +84,7 @@ const execProps = {
   conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"], description: "同工作区写入冲突策略，默认遵循设置。" },
   task_intent: { type: "string", enum: ["write", "analysis"], description: "本轮意图；analysis 不参与工作区写锁，提示避免修改业务代码。" },
   label: { type: "string", description: "子任务显示标签。" },
-  run_id: { type: "string", description: "协作波次 ID。" },
+  run_id: { type: "string", description: "需求级轮次 ID。同一用户需求的派发、审核、修改、构建、修复、验收和 agent_reply 始终传同一个 run_id，新需求传新 ID；补充说明不拆轮。未传时沿用现有会话/派发方兜底。" },
   run_title: { type: "string", description: "协作波次标题。" },
   workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"], description: "协作流水线阶段。" },
   permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "可选权限模式。默认请省略以严格遵循用户在 Clef 设置页为该服务商配置的权限（如 auto / turbo）；仅在用户明确指定时才传。" },
@@ -107,7 +109,7 @@ const TOOLS = [
   {
     name: "agent_start",
     description:
-      `在后台（脱离 MCP 独立运行）启动新子会话或续接已有子会话，立即返回 sessionId、监听页链接与 0-token wait.mjs 命令。${WAIT_HELP} ${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
+      `在后台（脱离 MCP 独立运行）启动新子会话或续接已有子会话，立即返回 sessionId、监听页链接与 0-token wait.mjs 命令。${WAIT_HELP} ${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -125,7 +127,7 @@ const TOOLS = [
   {
     name: "agent_run",
     description:
-      `同步启动或续接子会话并等待本轮结束直接返回结果（适合短任务，或无后台唤醒能力的主会话如 Codex）。${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
+      `同步启动或续接子会话并等待本轮结束直接返回结果（适合短任务，或无后台唤醒能力的主会话如 Codex）。${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -144,7 +146,7 @@ const TOOLS = [
   {
     name: "agent_reply",
     description:
-      `向已有子会话发送追问或代答确认，自动路由到原 provider。background=true（默认）立即返回 0-token wait.mjs 命令；background=false 同步等待结果。${CONFIRM_HELP}`,
+      `向已有子会话发送追问或代答确认，自动路由到原 provider。background=true（默认）立即返回 0-token wait.mjs 命令；background=false 同步等待结果。${RUN_HELP} ${CONFIRM_HELP}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -192,7 +194,7 @@ const TOOLS = [
   {
     name: "agent_batch",
     description:
-      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务默认直接在原目录修改；仅当启动时同一检出已有其他会话在写入（冲突）才自动分配独立 git worktree 与 clef/ 分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP}`,
+      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务默认直接在原目录修改；仅当启动时同一检出已有其他会话在写入（冲突）才自动分配独立 git worktree 与 clef/ 分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP}`,
     inputSchema: {
       type: "object",
       properties: {

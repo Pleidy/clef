@@ -83,6 +83,7 @@ const marker = join(root, "installed"), secret = "fixture-install-api-key";
 const auth = { clearCache() { clears++; }, async inspect({ provider }) { return { auth: { [provider]: existsSync(marker) ? { ...status, status: "unauthenticated", summary: "fixture installed", version: "1.2.3" } : { ...status } } }; } };
 const run = async (_bin, args, options) => {
   if (args[1].startsWith("npm view ")) { npmQueries++; assert(options.timeout > 0); throw new Error("offline fixture"); }
+  if (["npm prefix -g", "brew --prefix"].includes(args[1])) return { stdout: "/fixture/prefix" };
   if (args[1].startsWith("command -v ")) return { stdout: "/fixture/tool" };
   assert.equal(args[1], "node -p process.versions.node"); return { stdout: nodeVersion };
 };
@@ -105,14 +106,14 @@ for (const methodId of ["npm", "script"]) await assert.rejects(installer.plan({ 
 nodeVersion = "24.10.0"; status.status = "ok";
 assert.equal((await installer.plan({ provider: "opencode", methodId: "script", action: "install" })).scriptRisk, true);
 assert.equal((await installer.plan({ provider: "codex", methodId: "homebrew", action: "install" })).source, "homebrew");
-await assert.rejects(installer.plan({ provider: "codex", methodId: "homebrew", action: "update" }), /仅支持 npm/);
+await assert.rejects(installer.plan({ provider: "codex", methodId: "homebrew", action: "update" }), /检测到的安装来源不一致/);
 status.installSource = "script";
-await assert.rejects(installer.plan({ provider: "codex", methodId: "npm", action: "update" }), /仅支持 npm/);
+await assert.rejects(installer.plan({ provider: "codex", methodId: "npm", action: "update" }), /检测到的安装来源不一致/);
 status.installSource = "npm";
 assert.equal((await installer.plan({ provider: "codex", methodId: "npm", action: "update" })).command, CLI_INSTALL.codex.commands.find((method) => method.id === "npm").updateCommand);
 assert.equal((await installer.latest("codex")).message, "最新版暂未确认"); await installer.latest("codex"); assert.equal(npmQueries, 1);
 await installer.latest("antigravity"); assert.equal(npmQueries, 1);
-console.log("PASS enable/install planning: missing/version-unmet blocked, unauthenticated/warn allowed, registered IDs only, Node blocks all pi methods, npm-only updates, cached offline latest fallback");
+console.log("PASS enable/install planning: missing/version-unmet blocked, unauthenticated/warn allowed, registered IDs only, Node blocks all pi methods, source-matched registered updates, cached offline latest fallback");
 
 const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
 const method = CLI_INSTALL.codex.commands.find((item) => item.id === "script"), original = method.command;

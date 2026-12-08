@@ -321,6 +321,14 @@ function loadSessionTimeline(meta, live) {
   return { ...evs, source: "bridge-events" };
 }
 
+function collaborationPromptPreview(prompt, secrets) {
+  let text = String(prompt || "");
+  for (const secret of secrets) text = text.replaceAll(secret, "[REDACTED]");
+  return [...text.replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk-|ghp_|github_pat_)[A-Za-z0-9_.-]+/g, "[REDACTED]")
+    .replace(/\b((?:api[_-]?key|[A-Z_]*(?:TOKEN|SECRET|PASSWORD))["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s，。；,}]+)(?=\s|[，。；,}]|$)/gi, "$1[REDACTED]")].slice(0, 200).join("");
+}
+
 function buildSessionRecord(meta, { includeDetail = false } = {}) {
   if (meta.runMode === "direct") recoverDirectSession(meta);
   const now = Date.now();
@@ -478,6 +486,10 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   };
 
   if (!includeDetail) return summary;
+  const promptSecrets = [...new Set([
+    ...Object.entries(process.env).filter(([key, value]) => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i.test(key) && value).map(([, value]) => value),
+    ...readSettings().customProviders.map((item) => item.apiKey).filter(Boolean),
+  ])].sort((a, b) => b.length - a.length);
 
   let liveStream = null;
   if (
@@ -502,6 +514,16 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     ...summary,
     deniedActions,
     turns: timeline.turns,
+    collaborationTurns: parseBridgeEventsIncremental(eventsPath(meta.sessionId), provider, { allTurns: true }).turns.map((turn) => ({
+      turnId: turn.turnId, index: turn.index, provider: turn.provider,
+      ...Object.fromEntries(["runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId"]
+        .filter((key) => Object.hasOwn(turn, key)).map((key) => [key, turn[key]])),
+      status: turn.sourceStatus || turn.status, startedAtMs: turn.startedAtMs,
+      completedAtMs: turn.sourceCompletedAtMs || turn.completedAtMs, durationMs: turn.sourceDurationMs ?? turn.durationMs,
+      usage: turn.usage || null, resolvedAtMs: turn.resolvedAtMs || null, questionInfo: turn.questionInfo,
+      prompt: collaborationPromptPreview(turn.userMessage, promptSecrets),
+      summary: (turn.finalMessage || turn.latestMessage || "").slice(0, 1200), currentStep: turn.steps.at(-1) || null,
+    })),
     liveStream,
   };
 }
@@ -643,7 +665,7 @@ function buildBatchInfo(batchId) {
   };
 }
 
-export async function buildSingleDetail(inputId) {
+export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
   const candidate = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   if (candidate?.masterSessionId) await supersedeWaitingSessions(candidate.masterSessionId);
   let meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
@@ -652,6 +674,9 @@ export async function buildSingleDetail(inputId) {
   }
   const session = meta ? buildSessionRecord(meta, { includeDetail: true }) : await nativeSessions.detail(inputId);
   if (!session) return null;
+  if (turnId && meta) {
+    session.focusedTurn = parseBridgeEventsIncremental(eventsPath(meta.sessionId), session.provider, { allTurns: true }).turns.find((turn) => turn.turnId === turnId) || null;
+  }
   session.queuedMessages = meta && !session.legacy ? readQueuedMessages(session.sessionId) : [];
   session.canQueue = canQueueSession(session);
   if (session.batchId) {
@@ -661,6 +686,7 @@ export async function buildSingleDetail(inputId) {
   const lastStep = lastTurn?.steps?.[lastTurn.steps.length - 1] || null;
   const etag = [
     session.sessionId,
+    turnId,
     JSON.stringify(session.queuedMessages),
     JSON.stringify(session.isolation),
     JSON.stringify(session.queueInfo),
@@ -1235,7 +1261,7 @@ export const server = createServer(async (req, res) => {
     const id = (url.searchParams.get("id") || "").trim();
     const etag = url.searchParams.get("etag") || "";
     if (!id) return sendJson(res, { error: "missing id" }, 400);
-    const det = await buildSingleDetail(id);
+    const det = await buildSingleDetail(id, { turnId: url.searchParams.get("turnId") || "" });
     if (!det) return sendJson(res, { error: "not found" }, 404);
     if (etag && etag === det.etag) {
       return sendJson(res, { sessionId: det.sessionId, unchanged: true, etag: det.etag });

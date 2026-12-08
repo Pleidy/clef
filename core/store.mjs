@@ -649,10 +649,6 @@ function applyBridgeEvent(entry, ev) {
       };
       entry.turns.push(t);
       entry.turnById.set(id, t);
-      if (entry.turns.length > 50) {
-        const dropped = entry.turns.splice(0, entry.turns.length - 30);
-        for (const old of dropped) entry.turnById.delete(old.turnId);
-      }
     }
     t.lastActivityAtMs = ts;
     return t;
@@ -662,6 +658,9 @@ function applyBridgeEvent(entry, ev) {
     const t = ensureTurn(turnId);
     t.status = "running";
     t.startedAtMs = ts;
+    for (const key of ["provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId"]) {
+      if (Object.hasOwn(ev, key)) t[key] = ev[key];
+    }
     if (ev.prompt) t.userMessage = truncateText(ev.prompt, 6000);
     return;
   }
@@ -740,6 +739,12 @@ function applyBridgeEvent(entry, ev) {
   }
 
   if (ev.type === "turn_complete") {
+    if (ev.resolved && !t.resolvedAtMs) {
+      t.sourceStatus = t.status;
+      t.sourceCompletedAtMs = t.completedAtMs;
+      t.sourceDurationMs = t.durationMs;
+      t.resolvedAtMs = ts;
+    }
     t.status = ev.status || "completed";
     t.stopCause = ev.stopCause || null;
     t.completedAtMs = ts;
@@ -773,7 +778,9 @@ function applyBridgeEvent(entry, ev) {
       t.questionInfo = ev.questionInfo;
     }
     if (ev.usage) {
-      const prov = entry.provider || ev.provider || "";
+      const prov = t.provider || ev.provider || entry.provider || "";
+      t.usage = prov === "direct" ? ev.usage : getDescriptor(prov)?.normalizeUsage?.(ev.usage) || null;
+      t.rawUsage = ev.usage;
       const merged = getDescriptor(prov)?.mergeUsage?.({ usage: entry.usage }, ev.usage);
       if (prov === "direct") { t.usage = ev.usage; entry.usage = addUsage(entry.usage, ev.usage); }
       else if (merged?.usage) entry.usage = merged.usage;
@@ -781,7 +788,7 @@ function applyBridgeEvent(entry, ev) {
   }
 }
 
-export function parseBridgeEventsIncremental(filePath, provider = "") {
+export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns = false } = {}) {
   const empty = { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
   if (!filePath || !existsSync(filePath)) return empty;
 
@@ -795,7 +802,7 @@ export function parseBridgeEventsIncremental(filePath, provider = "") {
   let entry = eventsCache.get(filePath);
   if (entry && entry.ino === st.ino && entry.offset === st.size && entry.mtimeMs === st.mtimeMs && (!provider || entry.provider === provider)) {
     return {
-      turns: entry.turns.slice(-20),
+      turns: allTurns ? entry.turns : entry.turns.slice(-20),
       totalTurns: entry.totalTurns,
       totalCommands: entry.totalCommands,
       totalFilesChanged: entry.totalFilesChanged,
@@ -873,7 +880,7 @@ export function parseBridgeEventsIncremental(filePath, provider = "") {
   }
 
   return {
-    turns: entry.turns.slice(-20),
+    turns: allTurns ? entry.turns : entry.turns.slice(-20),
     totalTurns: entry.totalTurns,
     totalCommands: entry.totalCommands,
     totalFilesChanged: entry.totalFilesChanged,

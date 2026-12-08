@@ -62,7 +62,14 @@ for (const [id, install] of Object.entries(CLI_INSTALL)) {
     if (entry.id === "npm") {
       entry.npmPackage = npmPackages[id];
       entry.updateCommand = `npm install -g ${id === "pi" ? "--ignore-scripts " : ""}${entry.npmPackage}@latest`;
-    } else entry.manualUpdateCommand = entry.id === "homebrew" ? brewUpdates[id] : entry.command;
+    } else {
+      entry.updateCommand = entry.id === "homebrew" ? brewUpdates[id] : entry.command;
+      entry.manualUpdateCommand = entry.updateCommand;
+      if (entry.id === "homebrew") {
+        entry.brewPackage = entry.command.split(/\s+/).at(-1);
+        entry.brewCask = entry.command.includes("--cask");
+      }
+    }
   }
 }
 

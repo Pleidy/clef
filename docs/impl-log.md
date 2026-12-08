@@ -1,5 +1,17 @@
 # 阶段 1 实施日志
 
+## UI v6 — 已确认设计的产品落地（2026-12-08）
+
+- 范围：执行端与 API Key 表固定五列、紧凑主操作和常显详情；原生安装确认/进度/结果对话框；登记的 npm、Homebrew、官方脚本自动安装与更新，沿用进程组、超时、取消、脱敏及完成后检测。来源与目标版本按登记方式查询，前端只提交 provider / methodId / action。
+- 中控：采用已确认方向 A。逐 turn 编号与标题/耗时/tokens，固定主控起点、当前步骤强调和完结卡片；主控 provider 色 4.5px 主线、子会话 provider 色 1.1px 支线，往返蛇形与短 U 转弯；检查器保留查看会话、分屏、依赖/队列/worktree/嵌套与额度操作。只展示所选一轮，历史弹层替换画布，去掉 diff 与底部历史图；仅未解决问题占右侧，14 步内展开、更多记录折叠。
+- 数据：runner / worker 固化有效 runId、runTitle、workflowStage、label / roleLabel、任务标题、taskIntent 与父关系；事件读取保留全轮 turns 与逐 turn usage，通过独立 collaborationTurns 投影提供给中控，原正文时间线不变。复用会话进入新需求不会移动旧 turn；旧记录保留历史推断标记，缺失阶段/用量显示未记录/未知，完结需要主会话完成证据。
+- 文件：core/{cli-install,provider-install,runner,worker-exec,store}.mjs、mcp/server.mjs、monitor/{app.js,styles.css,index.html,server.mjs}；更新中英文 README 与设计清单状态。新增 tests/ui-v6-selftest.mjs，并更新 v3/v4/v5 UI、桌面 UI/smoke、provider-enable、nested-dispatch 断言。
+- 测试文件完整名单：`tests/{ui-v6-selftest,ui-v3-selftest,ui-v4-selftest,ui-v5-selftest,desktop-ui-selftest,desktop-ui-smoke,provider-enable-selftest,nested-dispatch-selftest,monitor-startup-selftest}.mjs`；文档为 `README.md`、`README.zh-CN.md`、`docs/design/ui-v6/README.md` 与本日志。
+- 精确查看：中控使用的调度 turn ID 与 Codex 原生正文 ID 分开。详情接口按显式 turnId 读取该步骤完整事件（包括超出最近 20 轮的记录），打开所选步骤并提供「返回完整会话」；默认正文读取保持原逻辑。检查器清理询问协议文本；自动刷新保留问题输入与安装对话框的键盘焦点。
+- 验证：只执行一次 `node tests/run-regressions.mjs all`，原始结果 20 通过 / 4 失败 / 1 Chrome 阻塞，目录 `clef-all-Q3AYU2`。随后仅对失败项及最后精确 turn 读取/来源查询改动做定向补跑；最终合并 **23 通过、136 个 PASS 分组、2 项环境阻塞**。`desktop-ui-selftest` 最终目录 `clef-desktop-ui-focus-i7i7bp`，`ui-v3` 为 `clef-ui-v3-question-fix-zEpnmW`，`ui-v6` 为 `clef-ui-v6-focus-cMReva`，`provider-enable` 为 `clef-provider-source-tuJCgS`；以上目录均在系统 TMPDIR。语法检查与 `git diff --check` 通过。安装测试全用 fake 进程/命令，npm / cask / V1 tap / 官方脚本不执行真实安装、不联网。
+- 宿主待补跑：`desktop-ui-smoke.mjs` 的 headless shell 在 `bootstrap_check_in` 被拒绝（Permission denied 1100），本轮未重试浏览器，浅深色像素对照/真实 DOM 布局与截图待宿主验证。`monitor-startup-selftest.mjs` 在指纹切换后超时；诊断日志表明初次监听成功，但沙箱禁止 `/bin/ps`（Operation not permitted），无法识别并停止旧监听，需宿主复核版本/指纹重启；诊断目录 `clef-startup-diagnose-xstMLU`。普通启动/复用的 `startup-timing-selftest`、fake worker、MCP 与 HTTP 回归均通过。原始 runner 仍把该项记为 FAIL，此处按已确认环境原因列为阻塞，未宣称通过。
+- 纪律：未 commit/push，未重启 43917，未修改仓库外 skill 或用户配置；零新增 npm 依赖。
+
 范围：P1a / P1b / P1c / P1d，C1–C14。保留开始时已有的全部未提交改动，不 commit、不 push、不切分支。
 
 测试统一通过 `node tests/run-regressions.mjs Cx` 执行，枚举所有 selftest 和 smoke；每个脚本独立临时 HOME、CLEF_HOME（STATE_DIR 位于其中）、CODEX_HOME、CLAUDE_CONFIG_DIR，CLI 使用 fixture。真实付费 agy smoke 不使用用户凭据，运行相同脚本的 fake CLI 回放；日志保存在输出的临时目录。按本任务后列硬性要求，每个 Cx 完成后运行一次全套。

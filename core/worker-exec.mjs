@@ -74,7 +74,7 @@ const {
   readOnly = false,
   permissionMode,
   modelTier = job.taskMode === "plan" ? "deep" : "standard",
-  taskIntent = "write", worktreeRoot = "", roleLabel = "", runId = "", runTitle = "", workflowStage = "", isolation = null,
+  taskIntent = "write", taskTitle = title, worktreeRoot = "", roleLabel = "", runId = "", runTitle = "", workflowStage = "", isolation = null,
   customProviderId = "",
   sandbox = "",
   model = "",
@@ -294,6 +294,11 @@ process.on("uncaughtException", onCrash);
 process.on("unhandledRejection", onCrash);
 
 // Resolve secrets exclusively in this process; jobs/session metadata contain only the stable ID.
+appendEvent(sessionId, {
+  type: "turn_start", turnId, provider, prompt, masterCaller,
+  runId, runTitle, workflowStage, label: roleLabel, roleLabel, taskTitle: roleLabel || taskTitle,
+  taskIntent, masterSessionId, parentSessionId, rootSessionId,
+});
 syncLive("starting");
 try {
   ({ cmdSpec, childEnv, secrets } = await prepareWorkerCommand(adapter, {
@@ -332,13 +337,6 @@ redact = (text) => secrets.reduce((out, secret) => {
   return out;
 }, String(text));
 
-appendEvent(sessionId, {
-  type: "turn_start",
-  turnId,
-  prompt,
-  masterCaller,
-  provider,
-});
 for (const warning of [job.workspaceWarning, job.workspaceNotice, ...(cmdSpec.warnings || [])].filter(Boolean)) appendEvent(sessionId, { type: "message", phase: "commentary", turnId, text: warning });
 
 syncLive("running", { sandbox: cmdSpec.sandbox });

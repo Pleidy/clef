@@ -10,14 +10,16 @@ import { installFakeClis } from "./fixtures/environment.mjs";
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), `clef-${process.argv[2] || "regressions"}-`));
 const files = readdirSync(directory).filter((name) => /(?:selftest.*|smoke.*)\.mjs$/.test(name)).sort().filter((name) => !process.argv[3] || name === process.argv[3]);
-const results = await Promise.all(files.map(async (name) => {
+// Each script gets its own monitor port so a test can never stop or replace the live monitor on 43917.
+const portBase = 45000 + Math.floor(Math.random() * 400) * 10;
+const results = await Promise.all(files.map(async (name, index) => {
   const home = join(root, name.replace(/\.mjs$/, ""));
   mkdirSync(home, { recursive: true });
   installFakeClis(home);
   const env = { ...process.env, HOME: name === "desktop-ui-smoke.mjs" ? process.env.HOME : home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"),
     CLAUDE_CONFIG_DIR: join(home, ".claude"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home"),
     XDG_DATA_HOME: join(home, "xdg-data"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_CACHE_HOME: join(home, "xdg-cache"),
-    PI_CODING_AGENT_DIR: join(home, ".pi/agent"), DSH_HOME: join(home, ".dsh"), CLEF_SMOKE_ISOLATED_HOME: "1", CLEF_UPDATER_DISABLED: "1" };
+    PI_CODING_AGENT_DIR: join(home, ".pi/agent"), DSH_HOME: join(home, ".dsh"), CLEF_SMOKE_ISOLATED_HOME: "1", CLEF_UPDATER_DISABLED: "1", AGENT_BRIDGE_PORT: String(portBase + index) };
   const child = spawn(process.execPath, [join(directory, name)], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (chunk) => { output += chunk; });
