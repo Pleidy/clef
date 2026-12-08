@@ -1,11 +1,12 @@
 /** Registry-independent files and paths shared by adapters and settings. */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, readFileSync
+  chmodSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, readFileSync, realpathSync, lstatSync, readlinkSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isWorkerExecPid } from "./process-tree.mjs";
 
 export const APP_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..");
 export const DATA_ROOT = process.env.CLEF_HOME || join(homedir(), ".clef");
@@ -91,7 +92,7 @@ export function withDirLock(targetFile, fn) {
 
 export function atomicWriteJson(filePath, obj, { mode } = {}) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
   const data = JSON.stringify(obj, null, 2) + "\n";
   try {
     if (typeof mode === "number") {
@@ -106,6 +107,21 @@ export function atomicWriteJson(filePath, obj, { mode } = {}) {
     try { unlinkSync(tmp); } catch {}
     throw err;
   }
+}
+
+/** Resolve existing configuration links before replacing their target. */
+export function configWritePath(file) {
+  try { return realpathSync(file); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  try {
+    if (lstatSync(file).isSymbolicLink()) {
+      const target = configWritePath(resolvePath(dirname(file), readlinkSync(file)));
+      mkdirSync(dirname(target), { recursive: true });
+      return target;
+    }
+  } catch (error) { if (error.code !== "ENOENT") throw error; }
+  const parent = configWritePath(dirname(file));
+  return join(parent, basename(file));
 }
 
 
@@ -161,5 +177,21 @@ export function isPidAlive(pid) {
   } catch (e) {
     return e?.code === "EPERM";
   }
+}
+
+const workerAliveCache = new Map();
+export function isWorkerAlive(pid, sessionId) {
+  if (!isPidAlive(pid)) { workerAliveCache.delete(pid); return false; }
+  const cached = workerAliveCache.get(pid), now = Date.now();
+  if (cached && cached.sessionId === sessionId && now - cached.at < 5000) return cached.alive;
+  const alive = isWorkerExecPid(pid, undefined, sessionId);
+  if (workerAliveCache.size >= 1024) workerAliveCache.delete(workerAliveCache.keys().next().value);
+  workerAliveCache.set(pid, { sessionId, at: now, alive });
+  return alive;
+}
+
+export function workerSilenceNotice(live, now = Date.now()) {
+  const minutes = Math.floor((now - (live?.updatedAtMs || live?.turnStartedAtMs || now)) / 60_000);
+  return ["running", "starting", "interrupting"].includes(live?.status) && minutes >= 10 ? `已 ${minutes} 分钟无输出` : "";
 }
 

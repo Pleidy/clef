@@ -1,10 +1,11 @@
-/** Existing Claude command policy, shared unchanged with future adapters. */
-// Physically block irreversible destructive commands in worker mode.
+/** Irreversible command policy shared by CLI adapters. */
+// Guard against common irreversible commands; this is not a security boundary.
 export const CLAUDE_WORKER_DISALLOWED_TOOLS = [
-  "Bash(rm *)",
-  "Bash(rmdir *)",
+  "Bash(git reset --hard)",
   "Bash(git reset --hard *)",
+  "Bash(git push --force)",
   "Bash(git push --force *)",
+  "Bash(git push -f)",
   "Bash(git push -f *)",
   "Bash(git clean -f*)",
   "Bash(sudo *)",

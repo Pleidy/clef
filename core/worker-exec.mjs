@@ -301,10 +301,15 @@ appendEvent(sessionId, {
 });
 syncLive("starting");
 try {
+  const parentEnv = { ...process.env };
+  for (const name of ["CLEF_WORKTREE_PATH", "CLEF_REPO_PATH", "CLEF_READ_ONLY"]) delete parentEnv[name];
+  if (isolation?.worktree) parentEnv.CLEF_WORKTREE_PATH = isolation.worktree;
+  if (isolation?.repoCwd) parentEnv.CLEF_REPO_PATH = isolation.repoCwd;
+  if (effectivePermission === "read-only") parentEnv.CLEF_READ_ONLY = "1";
   ({ cmdSpec, childEnv, secrets } = await prepareWorkerCommand(adapter, {
     ...job, permissionMode: effectivePermission, role: effectiveRole, headless: true, selfContainedMcp: true,
   }, { parentEnv: {
-    ...process.env,
+    ...parentEnv,
     AGENT_BRIDGE_ROLE: effectiveRole,
     AGENT_BRIDGE_MASTER: masterCaller,
     AGENT_BRIDGE_MASTER_SESSION: effectiveRole === "master" ? sessionId : masterSessionId || "",

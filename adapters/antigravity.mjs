@@ -6,8 +6,8 @@ import { CLI_INSTALL } from "../core/cli-install.mjs";
  *  - Must close stdin immediately (`stdinText: null`, `stdio: ['ignore', 'pipe', 'pipe']`)
  *  - Success is determined by `result` event (`status === 'SUCCESS'`), NOT exit code 0
  *  - `--mode auto` is unavailable on this account; writable mode uses
- *    `--mode accept-edits --sandbox --settings <permissions.allow>` which physically
- *    auto-denies destructive commands (e.g. rm -rf) and reports `result.denied_actions`
+ *    `--mode accept-edits --sandbox --settings <permissions>` with shared irreversible
+ *    command denials, reported in `result.denied_actions`
  *  - Working directory set via spawn cwd + `--add-dir <cwd>`
  */
 
@@ -19,6 +19,7 @@ import { truncateText } from "../core/store-base.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
+import { bashPatterns, CLAUDE_WORKER_DISALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
 
@@ -52,27 +53,8 @@ const AGY_READONLY_ALLOW = [
 ];
 
 const AGY_WRITABLE_ALLOW = [
-  "write_file(*)",
-  ...AGY_READONLY_ALLOW,
-  "command(git add *)",
-  "command(git commit *)",
-  "command(git checkout *)",
-  "command(git switch *)",
-  "command(npm *)",
-  "command(npx *)",
-  "command(pnpm *)",
-  "command(yarn *)",
-  "command(bun *)",
-  "command(node *)",
-  "command(go *)",
-  "command(python3 *)",
-  "command(pytest *)",
-  "command(make *)",
-  "command(cargo *)",
-  "command(mkdir *)",
-  "command(cp *)",
-  "command(mv *)",
-  "command(curl *)",
+  "write_file(*)", ...AGY_READONLY_ALLOW,
+  ...["git add", "git commit", "git checkout", "git switch", "npm", "npx", "pnpm", "yarn", "bun", "node", "go", "python3", "pytest", "make", "cargo", "mkdir", "cp", "mv", "curl"].map((command) => `command(${command} *)`),
 ];
 
 export const resolveAgyBin = (context) => resolveCliBin("agy", "CLEF_AGY_BIN", context);
@@ -254,7 +236,8 @@ export function buildCommand({
       "accept-edits",
       "--sandbox",
       "--settings",
-      JSON.stringify({ permissions: { allow: AGY_WRITABLE_ALLOW } })
+      JSON.stringify({ permissions: { allow: permission === "auto" ? ["write_file(*)", "command(*)"] : AGY_WRITABLE_ALLOW,
+        deny: [...new Set(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).flatMap((pattern) => pattern.endsWith(" *") ? [pattern.slice(0, -2), pattern] : [pattern]))].map((pattern) => `command(${pattern})`) } })
     );
   }
 

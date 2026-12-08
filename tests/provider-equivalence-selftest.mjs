@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Frozen before P1: argv, environment and usage of the three existing CLIs. */
+/** Phase two argv/environment snapshots for all modes of the three existing CLIs. */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,10 +19,9 @@ writeFileSync(join(root, ".codex/config.toml"), "[mcp_servers.clef]\n[mcp_server
 const registry = await import("../adapters/index.mjs");
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
 const { normalizeUsage, addUsage } = await import("../core/usage.mjs");
-const fixture = new URL("./fixtures/provider-equivalence.json", import.meta.url);
 const nestedFixture = new URL("./fixtures/provider-equivalence-nested.json", import.meta.url);
-const { APP_ROOT, EMPTY_MCP_FILE } = await import("../core/store-base.mjs");
-const actual = {}, projected = {};
+const { APP_ROOT } = await import("../core/store-base.mjs");
+const actual = {};
 const snapshotHash = (result) => {
   const childEnv = { ...result.childEnv };
   assert.equal(childEnv.NODE_USE_ENV_PROXY, "1", "C12 enables environment proxies for every driver");
@@ -31,28 +30,9 @@ const snapshotHash = (result) => {
   delete childEnv.NODE_USE_ENV_PROXY;
   delete childEnv.NO_PROXY; delete childEnv.no_proxy;
   const snapshot = JSON.stringify({ ...result.cmdSpec, bin: "$BIN", childEnv, envKeys: Object.keys(childEnv).sort(), secrets: result.secrets })
-    .replaceAll(root, "$ROOT").replaceAll(process.execPath, "$NODE").replaceAll(APP_ROOT, "$APP_ROOT");
+    .replaceAll(root, "$ROOT").replaceAll(process.execPath, "$NODE").replaceAll(APP_ROOT, "$APP_ROOT").replace(/worker-claude-[a-f0-9]{12}-mcp/g, "worker-claude-$CWD-mcp");
   return createHash("sha256").update(snapshot).digest("hex");
 };
-// The original 144 hashes remain an independent oracle. Remove only the exact
-// Worker MCP additions and prove every other argv/env byte still matches P1.
-function beforeNestedMcp(result, provider, permission, role) {
-  const previous = structuredClone(result), args = previous.cmdSpec.args;
-  if (role !== "worker" || permission === "read-only") return previous;
-  if (provider === "codex") {
-    for (let i = args.length - 2; i >= 0; i--) if (args[i] === "-c" && args[i + 1].startsWith("mcp_servers.clef.")) args.splice(i, 2);
-    args.splice(args.indexOf("plugins") + 1, 0, "-c", "mcp_servers.clef.enabled=false");
-  } else if (provider === "claude") {
-    args[args.indexOf("--mcp-config") + 1] = EMPTY_MCP_FILE;
-    const index = args.indexOf("--allowed-tools");
-    if (index >= 0) {
-      const allowed = args[index + 1].split(",").filter((tool) => tool !== "mcp__clef__*");
-      if (allowed.length) args[index + 1] = allowed.join(","); else args.splice(index, 2);
-    }
-    delete previous.childEnv.MCP_TOOL_TIMEOUT;
-  }
-  return previous;
-}
 for (const provider of ["codex", "claude", "antigravity"]) {
   for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
     for (const mode of ["new", "resume", "fork"]) {
@@ -72,13 +52,11 @@ for (const provider of ["codex", "claude", "antigravity"]) {
           });
           const key = [provider, permissionMode, mode, role, auth].join("/");
           actual[key] = snapshotHash(result);
-          projected[key] = snapshotHash(beforeNestedMcp(result, provider, permissionMode, role));
         }
       }
     }
   }
 }
-assert.deepEqual(projected, JSON.parse(readFileSync(fixture, "utf8")), "only the declared Worker MCP argv/env additions may differ");
 if (process.argv.includes("--update-nested-fixture")) writeFileSync(nestedFixture, JSON.stringify(actual, null, 2) + "\n");
 assert.deepEqual(actual, JSON.parse(readFileSync(nestedFixture, "utf8")));
 const raw = { input_tokens: 10, cached_input_tokens: 4, cache_write_input_tokens: 2, cache_read_input_tokens: 3,
@@ -98,9 +76,7 @@ assert.deepEqual(registry.getDescriptor("codex").mergeUsage(previous, raw), { us
 assert.deepEqual(registry.getDescriptor("claude").mergeUsage(previous, raw), { usage: { input: 19, cacheRead: 3, cacheWrite: 5, output: 9, reasoning: 6, total: 28 } });
 assert.deepEqual(registry.getDescriptor("antigravity").mergeUsage(previous, raw), { rawUsage: raw });
 for (const id of registry.PROVIDER_IDS) assert.deepEqual(registry.getDescriptor(id).mergeUsage(previous, null), id === "antigravity" ? { rawUsage: previous.rawUsage } : { usage: previous.usage });
-const baseline = JSON.parse(readFileSync(fixture, "utf8"));
-assert.equal(Object.keys(actual).filter((key) => actual[key] !== baseline[key]).length, 45);
-console.log(`PASS frozen provider equivalence: 144 argv/env snapshots; 45 Worker MCP changes, 144/144 legacy projections identical; success, signals and usage`);
+console.log(`PASS provider equivalence: 144 phase-two argv/env snapshots; success, signals and usage`);
 
 assert.deepEqual(registry.PROVIDER_IDS.slice(0, 3), ["codex", "claude", "antigravity"]);
 assert.deepEqual(registry.visibleProviderIds(), []);

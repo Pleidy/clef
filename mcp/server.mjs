@@ -19,10 +19,10 @@ import {
   cleanupSessionWorktree,
   resolveWaitingSession,
 } from "../core/runner.mjs";
-import { getDescriptor, PROVIDER_IDS } from "../adapters/index.mjs";
+import { getDescriptor, PROVIDER_IDS, normalizeProvider } from "../adapters/index.mjs";
 import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
 import { viewSession } from "../core/view.mjs";
-import { waitForTargets } from "../core/wait.mjs";
+import { waitForTargets, waitProgressMessage } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
 import { loginShellEnv } from "../core/shell.mjs";
 
@@ -34,7 +34,7 @@ const ACTOR_ID = process.env.CLEF_SESSION_ID || "";
 const ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
 const ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
   turnId: process.env.CLEF_TURN_ID || ACTOR_META?.activeTurnId } : null;
-const READ_ONLY = Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
+const READ_ONLY = process.env.CLEF_READ_ONLY === "1" || Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
 let externalMasterSessionId = "";
 const resolveMasterSessionId = (raw) => ACTOR_META?.masterSessionId || ACTOR?.sessionId || PINNED_MASTER_SESSION || raw || "";
 
@@ -68,58 +68,48 @@ const CALLER_SUB_HELP =
 
 const PROVIDER_ENUM = PROVIDER_IDS;
 const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
-const PROVIDER_NAMES = enabledProviderIds().join(" / ");
-const FORK_NAMES = enabledProviderIds().filter((id) => getDescriptor(id).capabilities.fork).map((id) => getDescriptor(id).label).join(" / ");
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
+const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
+  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_tier 新建默认 standard、续接继承；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，只有可写模式注入 clef。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
 
 const masterProps = {
-  master_session_id: { type: "string", description: "当前主会话 ID，用于监听页「当前会话」归组与标题连续编号。" },
-  master_title: { type: "string", description: "当前主会话标题，用于构造 {prefix}<MMDD>｜项目｜标题（n）。" },
-  master_cwd: { type: "string", description: "当前主会话工作目录（用于推导项目名）。" },
-  project: { type: "string", description: "可选项目名覆盖，通常省略。" },
-  title: { type: "string", description: "可选自定义标题，通常省略由系统按规范自动生成。" },
+  master_session_id: { type: "string" },
+  master_title: { type: "string" },
+  master_cwd: { type: "string" },
+  project: { type: "string" },
+  title: { type: "string" },
 };
 
 const execProps = {
-  model_tier: { type: "string", enum: ["deep", "standard"], description: "模型与思考强度预设档位；省略时新建用 standard，续接继承原档位，不改变权限。" },
-  isolation: { type: "string", enum: ["auto", "worktree", "shared"], description: "工作区隔离策略。" },
-  conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"], description: "同工作区写入冲突策略，默认遵循设置。" },
-  task_intent: { type: "string", enum: ["write", "analysis"], description: "本轮意图；analysis 不参与工作区写锁，提示避免修改业务代码。" },
-  label: { type: "string", description: "子任务显示标签。" },
-  run_id: { type: "string", description: "需求级轮次 ID。同一用户需求的派发、审核、修改、构建、修复、验收和 agent_reply 始终传同一个 run_id，新需求传新 ID；补充说明不拆轮。未传时沿用现有会话/派发方兜底。" },
-  run_title: { type: "string", description: "协作波次标题。" },
-  workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"], description: "协作流水线阶段。" },
-  permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "可选权限模式。默认请省略以严格遵循用户在 Clef 设置页为该服务商配置的权限（如 auto / turbo）；仅在用户明确指定时才传。" },
-  custom_provider_id: { type: "string", description: "已在桌面设置保存的自定义服务商 ID；空字符串使用本机态。" },
-  cwd: { type: "string", description: "子会话工作目录绝对路径（默认当前目录）。" },
-  read_only: { type: "boolean", description: "可选只读覆盖。默认请省略（自动沿用用户在 Clef 设置页配置的默认权限）；切勿仅因任务是分析/调研就擅自传 true 覆盖用户配置，仅在用户明确要求只读禁写时传 true。" },
-  sandbox: {
-    type: "string",
-    enum: CODEX_SANDBOXES,
-    description: "仅 Codex 生效的沙箱级别：默认 workspace-write（可写工作区且联网开启），只读用 read-only，按需升级 danger-full-access。",
-  },
-  model: { type: "string", description: "可选模型名（省略使用构建/方案默认；空字符串跟随 CLI 默认）。" },
-  effort: { type: "string", description: "可选推理强度（省略使用构建/方案默认；空字符串跟随 CLI 默认）。" },
-  allow_mcp: {
-    type: "array",
-    items: { type: "string" },
-    description: "可选：仅 Codex 生效，按名称显式放行特定 config.toml MCP（默认全部禁载，严禁放行 clef）。",
-  },
+  model_tier: { type: "string", enum: ["deep", "standard"] },
+  isolation: { type: "string", enum: ["auto", "worktree", "shared"] },
+  conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"] },
+  task_intent: { type: "string", enum: ["write", "analysis"] },
+  label: { type: "string" },
+  run_id: { type: "string", description: "同一需求的所有派发、审查、续接传同一个 run_id。" },
+  run_title: { type: "string" },
+  workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"] },
+  permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "默认继承设置；仅用户明确要求时传。" },
+  custom_provider_id: { type: "string" },
+  cwd: { type: "string" },
+  read_only: { type: "boolean", description: "默认继承设置；仅用户明确要求时传。" },
+  sandbox: { type: "string", enum: CODEX_SANDBOXES },
+  model: { type: "string" },
+  effort: { type: "string" },
 };
 
 const TOOLS = [
   {
     name: "agent_start",
-    description:
-      `在后台（脱离 MCP 独立运行）启动新子会话或续接已有子会话，立即返回 sessionId、监听页链接与 0-token wait.mjs 命令。${WAIT_HELP} ${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
+    description: "后台启动或续接，返回会话、监听链接和等待命令。高风险或未知风险停下问用户；用 agent_reply 续接或 agent_resolve_waiting 结案。单次 agent_wait 阻塞等待，禁止循环轮询。",
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM, description: `执行端 CLI：${PROVIDER_NAMES}（续接已有 session_id 时可省略）。` },
-        prompt: { type: "string", description: "发给子会话的完整自包含指令。" },
-        session_id: { type: "string", description: "可选：续接该已有会话（不传则新建）。" },
-        fork: { type: "boolean", description: `${FORK_NAMES} 支持：为 true 时从 session_id 分叉出新会话（常用于原会话被锁定且不想释放时）。` },
-        wait_lock_sec: { type: "number", description: "仅 Codex 续接生效：遇到写锁时等待对方释放的秒数（如 600）；默认 0 立即返回占用方信息。" },
+        provider: { type: "string", enum: PROVIDER_ENUM },
+        prompt: { type: "string" },
+        session_id: { type: "string" },
+        fork: { type: "boolean" },
+        wait_lock_sec: { type: "number" },
         ...execProps,
         ...masterProps,
       },
@@ -128,17 +118,16 @@ const TOOLS = [
   },
   {
     name: "agent_run",
-    description:
-      `同步启动或续接子会话并等待本轮结束直接返回结果（适合短任务，或无后台唤醒能力的主会话如 Codex）。${ONE_SESSION_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP} ${CONFIRM_HELP} ${CALLER_SUB_HELP}`,
+    description: "同步启动或续接并等待本轮结果。",
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM, description: `执行端 CLI：${PROVIDER_NAMES}。` },
-        prompt: { type: "string", description: "发给子会话的完整自包含指令。" },
-        session_id: { type: "string", description: "可选：续接该已有会话。" },
-        fork: { type: "boolean", description: `${FORK_NAMES} 支持：从 session_id 分叉。` },
-        wait_lock_sec: { type: "number", description: "仅 Codex 续接生效：等待锁释放秒数。" },
-        timeout_sec: { type: "number", description: "同步等待超时秒数（默认 1800）。" },
+        provider: { type: "string", enum: PROVIDER_ENUM },
+        prompt: { type: "string" },
+        session_id: { type: "string" },
+        fork: { type: "boolean" },
+        wait_lock_sec: { type: "number" },
+        timeout_sec: { type: "number" },
         ...execProps,
         ...masterProps,
       },
@@ -147,17 +136,16 @@ const TOOLS = [
   },
   {
     name: "agent_reply",
-    description:
-      `向已有子会话发送追问或代答确认，自动路由到原 provider。background=true（默认）立即返回 0-token wait.mjs 命令；background=false 同步等待结果。${RUN_HELP} ${CONFIRM_HELP}`,
+    description: "追问或代答确认，路由到原 driver；默认后台，false 同步等待。",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "要续接的 session_id。" },
-        prompt: { type: "string", description: "追问内容或对 waiting_input 的明确选择/指令。" },
-        background: { type: "boolean", description: "true（默认）后台运行并返回 wait.mjs；false 同步等待。" },
-        fork: { type: "boolean", description: `${FORK_NAMES} 支持：分叉出新会话。` },
-        wait_lock_sec: { type: "number", description: "仅 Codex 生效：等待写锁释放秒数。" },
-        timeout_sec: { type: "number", description: "background=false 时的超时秒数（默认 1800）。" },
+        session_id: { type: "string" },
+        prompt: { type: "string" },
+        background: { type: "boolean" },
+        fork: { type: "boolean" },
+        wait_lock_sec: { type: "number" },
+        timeout_sec: { type: "number" },
         ...execProps,
       },
       required: ["session_id", "prompt"],
@@ -165,28 +153,27 @@ const TOOLS = [
   },
   {
     name: "agent_resolve_waiting",
-    description: "主会话已自行处理待确认问题或决定不续接时结案，记录决定并解除 waiting_input（reason=master）。只能结案自己主会话下的子会话；用户已在 Clef 中选择并续接时返回提示，以用户选择为准。",
+    description: "主会话自行处理或不再续接时结案；已有用户选择时以用户为准。",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "要结案的子会话 ID。" },
-        decision: { type: "string", description: "主会话作出的决定。" },
-        note: { type: "string", description: "已自行处理的说明或不再续接的原因。" },
+        session_id: { type: "string" },
+        decision: { type: "string" },
+        note: { type: "string" },
       },
       required: ["session_id"],
     },
   },
   {
     name: "agent_review",
-    description:
-      `审查快捷入口，使用 deep 档位与 analysis 意图，默认继承用户权限；仅显式 permission_mode=read-only 时限制只读。${MASTER_IDENTITY_HELP} ${CALLER_SUB_HELP}`,
+    description: "deep 档位 analysis 审查，继承权限；省略 provider 优先另一已启用 driver，自定义服务商按原路由。",
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM, description: `执行端 CLI：${PROVIDER_NAMES}。` },
-        prompt: { type: "string", description: "待审查的方案、问题或审查范围说明。" },
-        session_id: { type: "string", description: "可选：在已有会话中继续审查。" },
-        background: { type: "boolean", description: "true 后台返回 wait.mjs；false（默认）同步等待审查意见。" },
+        provider: { type: "string", enum: PROVIDER_ENUM },
+        prompt: { type: "string" },
+        session_id: { type: "string" },
+        background: { type: "boolean" },
         ...execProps,
         ...masterProps,
       },
@@ -195,8 +182,7 @@ const TOOLS = [
   },
   {
     name: "agent_batch",
-    description:
-      `并行执行多个独立任务（必须先征得用户同意拆分！${ONE_SESSION_HELP}）。可写任务默认直接在原目录修改；仅当启动时同一检出已有其他会话在写入（冲突）才自动分配独立 git worktree 与 clef/ 分支，超出 max_parallel 自动排队，返回一条 wait.mjs --batch 命令统一 0-token 等待。合并各分支回主分支前必须先问用户。${WAIT_HELP} ${MASTER_IDENTITY_HELP} ${RUN_HELP}`,
+    description: "经用户同意后并行派发；参数同 agent_start，冲突时隔离工作树，超额排队。合并前先问用户。",
     inputSchema: {
       type: "object",
       properties: {
@@ -206,29 +192,20 @@ const TOOLS = [
           items: {
             type: "object",
             properties: {
-              ...execProps,
-              session_id: { type: "string", description: "续接已有会话，继承执行端与目录，不新建 worktree。" },
-              prompt: { type: "string", description: "该子任务的完整自包含指令。" },
-              label: { type: "string", description: "简短 ASCII 标签（用于分支名和汇总），如 api、web-ui。" },
-              provider: { type: "string", enum: PROVIDER_ENUM, description: "该子任务的执行端（默认继承批次 provider）。" },
-              cwd: { type: "string", description: "子任务工作目录。" },
-              read_only: { type: "boolean", description: "是否只读。" },
+              ...Object.fromEntries(Object.entries(execProps).map(([key, { description, ...schema }]) => [key, schema])),
+              session_id: { type: "string" },
+              prompt: { type: "string" },
+              label: { type: "string" },
+              provider: { type: "string", enum: PROVIDER_ENUM },
+              cwd: { type: "string" },
+              read_only: execProps.read_only,
               permission_mode: execProps.permission_mode,
-              custom_provider_id: execProps.custom_provider_id,
-              sandbox: { type: "string", enum: CODEX_SANDBOXES },
-              model: { type: "string" },
-              effort: { type: "string" },
-              isolation: {
-                type: "string",
-                enum: ["auto", "worktree", "shared"],
-                description: "auto（默认）：直接修改原目录，启动时与其他写入会话冲突才自动独立 worktree；worktree：强制独立；shared：共享 cwd 不检测冲突。",
-              },
             },
             required: ["prompt"],
           },
         },
-        provider: { type: "string", enum: PROVIDER_ENUM, description: "批次默认 provider（默认跟随设置）。" },
-        max_parallel: { type: "number", description: "最大并发数（默认 3，上限 6），超出排队。" },
+        provider: { type: "string", enum: PROVIDER_ENUM },
+        max_parallel: { type: "number" },
         ...execProps,
         ...masterProps,
       },
@@ -237,37 +214,35 @@ const TOOLS = [
   },
   {
     name: "agent_wait",
-    description:
-      "0-token 静默阻塞等待指定子会话或批次完成（或批次触发高风险 waiting_input 提前唤醒）。适合 Codex 主会话在 agent_start 打开右侧监听页后单次调用，最长支持 12-24 小时无轮询零消耗等待；禁止循环调用 agent_view。",
+    description: "单次 0-token 阻塞等待会话/批次；遇高风险待确认停下问用户。禁止循环轮询；10 分钟无输出仅提示。",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "单个待等待的 session_id。" },
-        session_ids: { type: "array", items: { type: "string" }, description: "可选：多个待等待的 session_id 列表。" },
-        batch_id: { type: "string", description: "可选：等待整个批次完成（遇到高风险待确认会提前返回）。" },
-        timeout_sec: { type: "number", description: "最长阻塞秒数（默认 43200=12小时，上限 86400=24小时）。" },
-        since_ms: { type: "number", description: "可选：用于续接场景过滤旧 turn 时间戳。" },
+        session_id: { type: "string" },
+        session_ids: { type: "array", items: { type: "string" } },
+        batch_id: { type: "string" },
+        timeout_sec: { type: "number" },
+        since_ms: { type: "number" },
       },
     },
   },
   {
     name: "agent_view",
-    description:
-      "在当前对话里增量查看任意子会话的执行步骤（支持 cursor 与 wait_seconds 长轮询）。每次调用都消耗主会话 token，仅在用户明确要求「在对话里看步骤」时使用；常规等待请用 wait.mjs 或打开监听页。",
+    description: "增量查看步骤，会消耗 token；仅用户要求时使用，常规用 agent_wait。",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "会话 ID（bridge sessionId 或原生 Codex session_id）。" },
-        cursor: { type: "number", description: "上次返回的 cursor（默认 0 从头读取）。" },
-        wait_seconds: { type: "number", description: "最多等待多少秒有新步骤（默认 0，上限 110）。" },
-        full: { type: "boolean", description: "是否不截断输出（默认 false）。" },
+        session_id: { type: "string" },
+        cursor: { type: "number" },
+        wait_seconds: { type: "number" },
+        full: { type: "boolean" },
       },
       required: ["session_id"],
     },
   },
   {
     name: "agent_list_sessions",
-    description: "列出 Clef 管理的子会话摘要与实时状态。",
+    description: "列出会话摘要及实时状态。",
     inputSchema: {
       type: "object",
       properties: {
@@ -297,29 +272,29 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "要中断的 session_id。" },
+        session_id: { type: "string" },
       },
       required: ["session_id"],
     },
   },
   {
     name: "agent_merge_worktree",
-    description: "合并工作树回创建时的 baseBranch。默认仅返回提交数和 diff 摘要；向用户展示并确认后传 confirm=true。自动提交工作树改动，主检出分支错误或涉及文件有未提交改动时拒绝；冲突时 abort 并报告文件；成功后删除工作树和分支。",
-    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean", description: "用户确认本次合并后传 true。" } }, required: ["session_id"] },
+    description: "预览 diff/提交；用户确认后 confirm=true 自动提交、合并回 baseBranch 并清理；冲突中止。",
+    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean" } }, required: ["session_id"] },
   },
   {
     name: "agent_discard_worktree",
-    description: "放弃会话工作树。默认仅返回将丢失的改动与提交；向用户说明并二次确认后传 confirm=true，删除工作树和分支，未合并提交与未提交改动将丢失。",
-    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean", description: "用户明确确认丢失列出的改动与提交后传 true。" } }, required: ["session_id"] },
+    description: "预览改动与未合并提交；用户二次确认后 confirm=true 放弃工作树和分支，改动丢失。",
+    inputSchema: { type: "object", properties: { session_id: { type: "string" }, confirm: { type: "boolean" } }, required: ["session_id"] },
   },
   {
     name: "agent_check_update",
-    description: "检查 Clef 当前版本与远端 GitHub Releases 更新状态；默认只读检查，仅当明确传入 apply=true（且用户确认）时才触发安装更新并重启。",
+    description: "只读检查更新；用户确认后 apply=true 安装并重启。",
     inputSchema: {
       type: "object",
       properties: {
-        force: { type: "boolean", description: "是否绕过缓存实时查询 GitHub Releases（默认 true）。" },
-        apply: { type: "boolean", description: "是否立即安装新版本并重启（默认 false，仅做只读检查）。" },
+        force: { type: "boolean" },
+        apply: { type: "boolean" },
       },
     },
   },
@@ -404,6 +379,7 @@ function executionOptions(a) {
 }
 
 async function callTool(id, name, a = {}, meta = {}) {
+  if (READ_ONLY) return textResult(id, "只读会话不可调用 Clef 工具。", true);
   if (["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch"].includes(name)) {
     const identity = ACTOR ? checkDispatchActor(ACTOR) : null;
     if (identity && !identity.ok) return textResult(id, identity.error, true);
@@ -528,7 +504,7 @@ async function callTool(id, name, a = {}, meta = {}) {
       const bg = Boolean(a.background);
       const r = await startWorkerSession({
         supersedeWaiting: true,
-        provider: a.provider,
+        provider: a.provider || (a.session_id || a.custom_provider_id ? undefined : enabledProviderIds().find((id) => id !== normalizeProvider(ACTOR_META?.provider || CALLER)) || enabledProviderIds()[0]),
         sessionId: a.session_id || "",
         prompt: a.prompt,
         cwd: a.cwd || "",
@@ -595,7 +571,7 @@ async function callTool(id, name, a = {}, meta = {}) {
             t.state === "failed"
               ? `未启动（${t.error}）`
               : `${t.state === "queued" ? "排队中" : "启动中"} · ${t.readOnly ? "只读" : "可写"}` +
-                (t.worktree ? ` · worktree ${t.worktree}（分支 ${t.branch}，基于 ${t.baseBranch || "HEAD"}）` : ` · ${t.cwd}`) + (t.workspaceWarning ? `\n  ${t.workspaceWarning}` : "")
+                (t.worktree ? ` · worktree ${t.worktree}（分支 ${t.branch}，基于 ${t.baseBranch || "HEAD"}）` : ` · ${t.cwd}`) + [t.workspaceWarning, t.workspaceNotice].filter(Boolean).map((notice) => `\n  ${notice}`).join("")
           }`
       );
       const batchWaitHint =
@@ -639,7 +615,7 @@ async function callTool(id, name, a = {}, meta = {}) {
       const timer = progressToken === undefined ? null : setInterval(() => {
         progress += 30;
         send({ jsonrpc: "2.0", method: "notifications/progress",
-          params: { progressToken, progress, message: "正在等待子会话完成" } });
+          params: { progressToken, progress, message: waitProgressMessage(targetIds, batchId) } });
       }, 30_000);
       timer?.unref?.();
       let result;
@@ -745,6 +721,7 @@ async function handle(msg) {
           protocolVersion: params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: "clef", version: readCurrentVersion() },
+          ...(READ_ONLY ? {} : { instructions: INSTRUCTIONS }),
         },
       });
     case "ping":

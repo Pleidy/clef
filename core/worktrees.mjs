@@ -1,8 +1,9 @@
 /** Repository-local Git worktree lifecycle, shared by sessions and batches. */
 import { execGit } from "./git.mjs";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, copyFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, readlinkSync, symlinkSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WORKTREES_DIR, withDirLock } from "./store-base.mjs";
 
 const gitRaw = (cwd, ...args) => execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, ...args], {
@@ -27,8 +28,75 @@ function status(cwd) {
   return { files, changedFiles };
 }
 
+export function sameApfsVolume(source, targetParent, run = execFileSync) {
+  try {
+    const devices = run("/usr/bin/stat", ["-f", "%d", source, targetParent], { encoding: "utf8" }).trim().split("\n");
+    if (devices.length !== 2 || devices[0] !== devices[1]) return false;
+    const path = realpathSync(source);
+    const mounts = run("/sbin/mount", [], { encoding: "utf8" }).split("\n").map((line) => line.match(/ on (.+) \(([^,)]+)/)).filter(Boolean)
+      .filter((match) => path === match[1] || path.startsWith(match[1].endsWith("/") ? match[1] : `${match[1]}/`)).sort((a, b) => b[1].length - a[1].length);
+    return mounts[0]?.[2] === "apfs";
+  } catch { return false; }
+}
+
+export function includeIgnoredFiles(top, worktree, firstCreation, { canClone = sameApfsVolume,
+  clone = (source, target) => execFileSync("/bin/cp", ["-c", "-Rp", source, target], { stdio: "ignore" }) } = {}) {
+  const file = join(top, ".worktreeinclude");
+  if (!existsSync(file)) return firstCreation ? "工作树不包含被 git 忽略的文件，可在仓库根目录添加 .worktreeinclude" : "";
+  let text;
+  try { text = readFileSync(file, "utf8"); } catch (error) { return `无法读取 .worktreeinclude：${error.message}`; }
+  const notices = [], limit = 10 * 1024 * 1024;
+  const present = (path) => { try { lstatSync(path); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; } };
+  const size = (path) => {
+    const stat = lstatSync(path);
+    if (stat.isFile() || stat.isSymbolicLink()) return stat.size;
+    if (!stat.isDirectory()) return limit;
+    let total = 0;
+    for (const child of readdirSync(path)) { total += size(join(path, child)); if (total >= limit) break; }
+    return total;
+  };
+  const copySmall = (source, target) => {
+    const stat = lstatSync(source);
+    if (stat.isSymbolicLink()) symlinkSync(readlinkSync(source), target);
+    else if (stat.isDirectory()) {
+      mkdirSync(target, { recursive: true });
+      for (const child of readdirSync(source)) copySmall(join(source, child), join(target, child));
+    } else copyFileSync(source, target, constants.COPYFILE_EXCL);
+  };
+  const entries = [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#")))].sort((a, b) => a.replace(/\/+$/, "").split("/").length - b.replace(/\/+$/, "").split("/").length);
+  for (const raw of entries) {
+    const path = raw.replace(/\/+$/, "");
+    if (isAbsolute(raw) || /[*?]/.test(path) || path.split(/[\\/]/).some((part) => part === ".." || part === ".git")) {
+      notices.push(`.worktreeinclude 跳过无效路径：${raw}`); continue;
+    }
+    try { git(top, "check-ignore", "-q", "--", path); }
+    catch { notices.push(`.worktreeinclude 跳过未被 git 忽略的路径：${path}`); continue; }
+    const source = join(top, path), target = join(worktree, path);
+    try {
+      if (!present(source) || present(target)) continue;
+      mkdirSync(dirname(target), { recursive: true });
+      if (canClone(source, dirname(target))) {
+        try { clone(source, target); continue; }
+        catch { rmSync(target, { recursive: true, force: true }); }
+      }
+      if (size(source) >= limit) notices.push(`无法克隆，已跳过 ≥10MB 的文件或目录：${path}`);
+      else { copySmall(source, target); notices.push(`无法克隆，已普通复制 <10MB 的文件或目录：${path}`); }
+    } catch (error) { notices.push(`.worktreeinclude 复制失败：${path}（${error.message}）`); }
+  }
+  return notices.join("\n");
+}
+
+export function worktreePreflight(cwd, previous = null) {
+  try { git(cwd, "rev-parse", "--verify", "HEAD"); }
+  catch { throw Object.assign(new Error("仓库尚无提交，无法创建工作树；请先完成首次提交"), { code: "WORKTREE_UNAVAILABLE" }); }
+  const branch = git(cwd, "branch", "--show-current");
+  if (!previous?.baseBranch && !branch) throw Object.assign(new Error("仓库处于 detached HEAD，无法创建工作树；请先切换到分支"), { code: "WORKTREE_UNAVAILABLE" });
+  return branch;
+}
+
 export function makeWorktree(cwd, provider, label, id, { title = "", previous = null } = {}) {
   const top = realpathSync(git(cwd, "rev-parse", "--show-toplevel"));
+  const currentBranch = worktreePreflight(top, previous);
   const commonDir = realpathSync(resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")));
   const exclude = join(commonDir, "info/exclude");
   withDirLock(exclude, () => {
@@ -37,7 +105,7 @@ export function makeWorktree(cwd, provider, label, id, { title = "", previous = 
       appendFileSync(exclude, `${text && !text.endsWith("\n") ? "\n" : ""}.clef/\n`);
     }
   });
-  const baseBranch = previous?.baseBranch || git(top, "branch", "--show-current");
+  const baseBranch = previous?.baseBranch || currentBranch;
   const baseCommit = git(top, "rev-parse", previous?.baseBranch ? `refs/heads/${baseBranch}` : "HEAD");
   const relativeCwd = previous?.relativeCwd ?? (previous ? relative(previous.worktree, previous.cwd || previous.worktree) : relative(top, realpathSync(cwd)));
   const name = previous ? basename(previous.worktree) : `${slug(title) || slug(label) || slug(provider) || "task"}-${slug(id).slice(0, 8) || randomUUID().slice(0, 8)}`;
@@ -51,7 +119,8 @@ export function makeWorktree(cwd, provider, label, id, { title = "", previous = 
   const workspaceWarning = changedCount ? `主工作区有 ${changedCount} 项未提交改动，工作树基于最新提交创建，子会话看不到这些改动；如需包含请先提交` : "";
   mkdirSync(directory, { recursive: true });
   git(top, "worktree", "add", "-b", branch, worktree, baseCommit);
-  return { cwd: join(worktree, relativeCwd), relativeCwd, worktree, branch, base: baseCommit, baseCommit, baseBranch, repoCwd: top, workspaceWarning,
+  const workspaceNotice = includeIgnoredFiles(top, worktree, !previous);
+  return { cwd: join(worktree, relativeCwd), relativeCwd, worktree, branch, base: baseCommit, baseCommit, baseBranch, repoCwd: top, workspaceWarning, workspaceNotice,
     ...(previous ? { recreatedAtMs: Date.now() } : {}) };
 }
 

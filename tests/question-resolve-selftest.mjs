@@ -86,7 +86,7 @@ try {
 
   const user = seed({ master: "user-master" });
   const live = store.readLiveState(user.sessionId);
-  store.writeLiveState(user.sessionId, { ...live, status: "running", pid: process.pid });
+  store.writeLiveState(user.sessionId, { ...live, status: "running", pid: null });
   const backgroundWait = waitForTargets({ ids: [`${user.sessionId}:${user.turnId}`], timeoutSec: 20, pollMsFast: 10_000 });
   await sleep(50);
   store.writeLiveState(user.sessionId, live);

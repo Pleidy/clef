@@ -1522,9 +1522,9 @@
   function updateSilenceBadge(session = getSelectedSession()) {
     const badge = $("detail-silence");
     const minutes = Math.floor((Date.now() - (session?.updatedAtMs || Date.now())) / 60_000);
-    const silent = isBusySession(session) && minutes >= 10;
+    const silent = ["running", "starting", "interrupting"].includes(session?.status) && minutes >= 10;
     badge.classList.toggle("hidden", !silent);
-    if (silent) badge.textContent = `已静默 ${minutes} 分钟`;
+    if (silent) badge.textContent = `已 ${minutes} 分钟无输出`;
   }
 
   const sessionSearch = { query: "", hits: [], index: -1, sessionId: "" };
@@ -2089,9 +2089,14 @@
     runs.forEach((run, index) => { run.number = index + 1; });
     return runs;
   }
+  function currentCollaborationRun(runs) {
+    return runs.findLast((run) => run.active) || runs.findLast((run) => run.steps.some((step) =>
+      step.status === "waiting_input" && step.session.status === "waiting_input" && step.session.activeTurnId === step.turnId)) || runs.at(-1);
+  }
   function autoSplitCandidates(session = getSelectedSession()) {
     const sessions = workspaceSessions(session);
-    const current = collaborationRuns(sessions).at(-1)?.sessions || [];
+    const runs = collaborationRuns(sessions);
+    const current = currentCollaborationRun(runs)?.sessions || [];
     return (current.length ? current : sessions).slice()
       .sort((a, b) => Number(isPlatformMaster(a)) - Number(isPlatformMaster(b)) || compareSessions(a, b)).slice(0, 4);
   }
@@ -2249,7 +2254,7 @@
   function renderHubBoard(session) {
     const sessions = workspaceSessions(session), masterId = session.masterSessionId || session.rootSessionId || session.sessionId;
     const master = sessions.find((item) => item.sessionId === masterId), provider = master?.provider || session.masterCaller || session.provider;
-    const runs = collaborationRuns(sessions), latest = runs.at(-1), current = runs.find((run) => run.key === state.hubRuns[masterId]) || latest;
+    const runs = collaborationRuns(sessions), latest = currentCollaborationRun(runs), current = runs.find((run) => run.key === state.hubRuns[masterId]) || latest;
     const loading = sessions.some((item) => { const detail = hubSessionDetail(item); return !Array.isArray(detail.collaborationTurns) && !Array.isArray(detail.turns); });
     const historical = current && current !== latest, totalUsage = sumUsage(sessions), progress = current?.current?.number || 0;
     const history = `<details class="vr-history" data-preserve="history-picker"><summary class="copy-btn">历史轮次⌄</summary><div class="v6-history-popover"><header><strong>历史轮次</strong><span>一次展示一轮</span></header>${runs.slice().reverse().map((run) => `<button type="button" class="hub-history-choice ${run === current ? "selected" : ""}" data-hub-action="choose-run" data-run-key="${esc(run.key)}" aria-pressed="${run === current}"><strong>${esc(hubRunTitle(run))}${run === latest ? '<i>当前</i>' : ""}</strong><span>${run.loading ? "正在载入步骤…" : !run.steps.length ? "未记录步骤" : `${run.steps.length} 步 · ${hubRunDuration(run)} · ${run.usageKnown ? formatTokens(run.usage) : "—"} tokens · ${hubRunStatus(run)}`}</span>${run.inferred ? '<small>旧记录 · 轮次按历史推断</small>' : ""}</button>`).join("") || '<p>暂无轮次</p>'}</div></details>`;

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-/** Repository-local lifecycle and sandbox grants; all Git writes use temporary repositories. */
+/** Repository-local lifecycle and Git metadata isolation; all Git writes use temporary repositories. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -60,6 +60,7 @@ try {
   assert.equal(created.cwd, join(created.worktree, "sub"));
   assert.equal(created.baseBranch, "main"); assert.equal(created.baseCommit, baseCommit);
   assert(created.workspaceWarning.includes("主工作区有 2 项未提交改动"));
+  assert(created.workspaceNotice.includes("工作树不包含被 git 忽略的文件"));
   assert.equal(readFileSync(join(created.worktree, "file.txt"), "utf8"), "base\n");
   assert(!existsSync(join(created.worktree, "local.txt"))); assert(!existsSync(join(repo, ".gitignore")));
   assert.equal(readFileSync(join(repo, ".git/info/exclude"), "utf8").split("\n").filter((line) => line === ".clef/").length, 1);
@@ -75,7 +76,70 @@ try {
   assert(worktrees.discardWorktree(fromLinked, true).cleaned);
   console.log("PASS worktrees create: repository path; slug/fallback; subdirectory cwd; source dirty notice without copying; common-dir exclude is idempotent for linked source; gitignore untouched");
 
+  const includeRepo = join(root, "include-repo"); mkdirSync(includeRepo); git(includeRepo, "init", "-q", "-b", "main");
+  put(join(includeRepo, ".gitignore"), ".env\nnode_modules/\nbig/\n"); put(join(includeRepo, "tracked.txt"), "tracked");
+  git(includeRepo, "add", "-A"); git(includeRepo, "commit", "-qm", "include base");
+  put(join(includeRepo, ".env"), "secret fixture"); put(join(includeRepo, "node_modules/pkg/index.js"), "dependency fixture");
+  put(join(includeRepo, "plain.txt"), "untracked code"); put(join(includeRepo, "big/file"), "large"); truncateSync(join(includeRepo, "big/file"), 10 * 1024 * 1024);
+  put(join(includeRepo, ".worktreeinclude"), ".env\n.env\nnode_modules\nplain.txt\ntracked.txt\n*.env\nnode_?\n../outside\n.git\n.git/info\n/absolute\n");
+  const included = make("included", includeRepo);
+  assert.equal(readFileSync(join(included.worktree, ".env"), "utf8"), "secret fixture");
+  assert.equal(readFileSync(join(included.worktree, "node_modules/pkg/index.js"), "utf8"), "dependency fixture");
+  assert(!existsSync(join(included.worktree, "plain.txt"))); assert.equal(readFileSync(join(included.worktree, "tracked.txt"), "utf8"), "tracked");
+  for (const path of ["plain.txt", "tracked.txt", "*.env", "node_?", "../outside", ".git", "/absolute"]) assert(included.workspaceNotice.includes(path));
+  put(join(includeRepo, ".worktreeinclude"), "");
+  const copied = make("fallback-copy", includeRepo);
+  put(join(includeRepo, ".worktreeinclude"), ".env\nnode_modules/\nbig/\n");
+  copied.workspaceNotice = worktrees.includeIgnoredFiles(includeRepo, copied.worktree, true, {
+    canClone: () => false, clone: () => assert.fail("non-APFS must never invoke cp -c"),
+  });
+  assert.equal(readFileSync(join(copied.worktree, ".env"), "utf8"), "secret fixture");
+  assert(existsSync(join(copied.worktree, "node_modules/pkg/index.js"))); assert(!existsSync(join(copied.worktree, "big")));
+  assert(copied.workspaceNotice.includes("普通复制 <10MB") && copied.workspaceNotice.includes("跳过 ≥10MB"));
+  assert(worktrees.discardWorktree(included, true).cleaned && worktrees.discardWorktree(copied, true).cleaned);
+  console.log("PASS P3 worktree includes: ignored literal paths cloned; untracked/tracked code and invalid paths skipped; duplicate entries preserve files; non-APFS copies small items and skips large directories with notices");
+
+  for (const detached of [false, true]) {
+    const path = join(root, detached ? "detached" : "empty"); mkdirSync(path); git(path, "init", "-q", "-b", "main");
+    if (detached) { put(join(path, "base"), "base"); git(path, "add", "-A"); git(path, "commit", "-qm", "base"); git(path, "checkout", "--detach"); }
+    const error = detached ? /detached HEAD/ : /尚无提交/;
+    assert.throws(() => runner.makeWorktree(path, "codex", "explicit", randomUUID()), error);
+    const forced = await runner.startWorkerSession({ provider: "codex", cwd: path, prompt: "explicit worktree", isolation: "worktree" });
+    assert(!forced.ok && error.test(forced.error));
+    const writer = await start({ cwd: path, prompt: "FIXTURE_GATE hold source" });
+    await until(() => store.getSessionMeta(writer.sessionId)?.dispatchAllowed);
+    const queued = await start({ cwd: path, prompt: "queued after unavailable worktree", conflictPolicy: "worktree" });
+    assert(queued.queued && !queued.isolation); assert(error.test(queued.workspaceNotice) && queued.workspaceNotice.includes("退回排队"));
+    const beforePromotion = JSON.stringify(store.readLiveState(queued.sessionId));
+    const promotion = await runner.promoteQueuedToWorktree(queued.sessionId);
+    assert(!promotion.ok && error.test(promotion.error));
+    assert.equal(JSON.stringify(store.readLiveState(queued.sessionId)), beforePromotion);
+    release(writer.sessionId); await done(writer.sessionId); await done(queued.sessionId);
+  }
+  console.log("PASS P4 worktree preflight: empty/detached repositories return clear explicit errors; conflicting automatic isolation queues and explains why");
+
+  const grants = make("sandbox-metadata"), common = realpathSync(join(repo, ".git"));
+  for (const [provider, path] of [["codex", "codex"], ["antigravity", "antigravity"], ["dsh", "dsh"]]) {
+    const adapter = await import(`../adapters/${path}.mjs`);
+    for (const permissionMode of ["auto", "accept-edits", "read-only", "turbo"]) for (const mode of ["new", "resume"]) {
+      const command = adapter.buildCommand({ prompt: "grant fixture", cwd: grants.cwd, permissionMode, mode, nativeSessionId: "fixture", capabilities: {} });
+      assert(!command.args.some((arg) => arg.includes(common)), `${provider}/${mode}/${permissionMode}: do not expose the main Git directory`);
+      if (provider === "codex") assert(!command.args.some((arg) => arg.startsWith("sandbox_workspace_write.writable_roots=")));
+    }
+  }
+  assert(worktrees.discardWorktree(grants, true).cleaned);
+  console.log("PASS review 2 Git metadata isolation: Codex/agy/dsh never add the main .git path to new/resumed argv in any permission mode");
+
+  const deletion = seed(make("delete-session"));
+  assert.equal((await post(`/api/delete?id=${deletion}`, {})).status, 409);
+  assert(runner.cleanupSessionWorktree({ sessionId: deletion, force: true }).cleaned);
+  assert.equal((await post(`/api/delete?id=${deletion}`, {})).status, 200);
+  console.log("PASS P6 worktree deletion: HTTP 409 until merged/discarded, then deletion succeeds");
+
   const successful = make("merge-success"), successId = seed(successful, "实现上传");
+  const blockedDelete = await post(`/api/delete?id=${successId}`, {});
+  assert.equal(blockedDelete.status, 409); assert(blockedDelete.data.error.includes("先合并或放弃工作树")); assert(store.getSessionMeta(successId));
+  assert(!store.deleteBridgeSession(successId), "bulk history deletion must preserve the worktree entry too");
   put(join(successful.worktree, "committed.txt"), "committed\n"); git(successful.worktree, "add", "-A"); git(successful.worktree, "commit", "-qm", "worker change");
   put(join(successful.worktree, "pending.txt"), "auto commit\n"); put(join(repo, "untouched.txt"), "unrelated source edit\n");
   const beforeHead = git(repo, "rev-parse", "HEAD");
@@ -123,9 +187,16 @@ try {
   assert(!existsSync(conflict.worktree)); assert(!git(repo, "branch", "--list", conflict.branch));
   console.log("PASS worktrees merge/discard: authenticated preview/confirmation; auto commit and no-ff merge; unrelated source edit preserved; branch/dirty-file refusal; conflict abort preserves checkout/branch; confirmed discard deletes both");
 
-  const resumed = await start({ sessionId: successId }); await done(resumed.sessionId);
+  let resumed;
+  git(repo, "checkout", "--detach", baseCommit);
+  try {
+    resumed = await start({ sessionId: successId }); await done(resumed.sessionId);
+    assert.equal(git(repo, "branch", "--show-current"), "");
+    assert.equal(git(repo, "rev-parse", "HEAD"), baseCommit);
+  } finally { git(repo, "checkout", "main"); }
   assert.equal(resumed.isolation.branch, successful.branch); assert.equal(resumed.isolation.worktree, successful.worktree);
   assert.equal(resumed.isolation.baseCommit, sourceHead); assert.equal(resumed.workspaceNotice, "已重新创建工作树");
+  assert.equal(resumed.isolation.workspaceNotice, "", "missing .worktreeinclude hint is only shown at first creation");
   assert(!resumed.isolation.mergedAtMs && !resumed.isolation.cleanedAtMs);
   assert(readFileSync(store.eventsPath(successId), "utf8").includes("已重新创建工作树"));
   assert(runner.cleanupSessionWorktree({ sessionId: successId, force: true }).cleaned);
@@ -137,11 +208,14 @@ try {
   const recreated = await start({ sessionId: missingId }); await done(recreated.sessionId);
   assert.equal(recreated.isolation.branch, `${missing.branch}-2`); assert(git(repo, "branch", "--list", missing.branch));
   assert(runner.cleanupSessionWorktree({ sessionId: missingId, force: true }).cleaned);
-  console.log("PASS worktrees resume: merged/discarded sessions recreate from latest base branch with visible event; retained branch gets a suffix");
+  console.log("PASS review 5 worktrees resume: detached source uses recorded baseBranch; missing include hint only at first creation; latest branch and retained-name suffix preserved");
 
 
   const parent = await start({ prompt: "FIXTURE_GATE root shared worktree", isolation: "worktree" });
   await until(() => store.getSessionMeta(parent.sessionId)?.dispatchAllowed);
+  await until(() => existsSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl")) && readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").includes(parent.sessionId));
+  const invocation = readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find((row) => row.session === parent.sessionId);
+  assert.equal(invocation.worktreePath, parent.isolation.worktree); assert.equal(invocation.repoPath, parent.isolation.repoCwd);
   const actor = { sessionId: parent.sessionId, rootSessionId: parent.sessionId, turnId: parent.turnId };
   const child = await start({ prompt: "descendant on root checkout", cwd: linked, isolation: "worktree", dispatchFrom: actor }); await done(child.sessionId);
   assert.equal(child.cwd, parent.cwd); assert.equal(child.isolation.worktree, parent.isolation.worktree); assert(!child.queued);

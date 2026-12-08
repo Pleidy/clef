@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { APP_ROOT, STATE_DIR, atomicWriteJson } from "../core/store-base.mjs";
+import { APP_ROOT, STATE_DIR, atomicWriteJson, configWritePath } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
@@ -116,7 +116,7 @@ const integration = {
     return { mcp: enabled, enabled, needsRepair: enabled && !mcpPathsExist(server?.command, server?.args) };
   },
   async change({ files, enabled, nodePath, serverPath, atomicJson }) {
-    const file = files.dsh, text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
+    const file = configWritePath(files.dsh), text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
     const { readSettings } = await import("../core/store.mjs");
     const policy = uploadPatch(readSettings().providers.dsh.allowSessionLogUpload);
     let json;

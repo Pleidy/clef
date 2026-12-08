@@ -90,6 +90,49 @@ assert.equal(actorRun.steps[0].sessionTag, "A·T1", "letters follow the first tu
 assert.equal(actorRun.steps.find(step => step.sessionId === actorB.sessionId).sessionTag, "B·T1");
 console.log("PASS UI v6 completion: returned results await master acceptance, legacy inference stops on activity, explicit runs require evidence and actor letters follow round order");
 
+const resumedOld = { ...older[0], status: "running", activeTurnId: "resumed-old", turnStartedAtMs: Date.now(),
+  collaborationTurns: [...older[0].collaborationTurns, { turnId: "resumed-old", index: 2, startedAtMs: Date.now(), status: "running", prompt: "续接早期任务" }] };
+const laterActive = { ...older[3], status: "running", activeTurnId: "later-active", turnStartedAtMs: Date.now(),
+  collaborationTurns: [...older[3].collaborationTurns, { turnId: "later-active", index: 2, startedAtMs: Date.now(), status: "running", prompt: "另一轮进行中" }] };
+const showRounds = (records) => {
+  fixture.setRows(records);
+  Object.assign(ui.state, { snapshot: { ...ui.state.snapshot, sessions: records }, selectedId: records[0].sessionId, hubDetails: {}, hubRuns: {}, viewMode: "hub" });
+  ui.renderHubBoard(records[0]);
+};
+showRounds([resumedOld, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 1 轮"));
+const selectedRound = board.querySelector(".v6-history-popover").querySelector(".hub-history-choice.selected");
+assert(selectedRound.textContent.startsWith("第 1 轮"));
+assert.equal(selectedRound.querySelector("i").textContent, "当前");
+assert([...board.querySelectorAll(".hub-history-choice")].filter((node) => !node.classList.contains("selected")).every((node) => !node.querySelector("i")));
+assert.equal(ui.autoSplitCandidates(resumedOld)[0].sessionId, resumedOld.sessionId);
+showRounds([resumedOld, laterActive, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"), "newest active round wins over later completed round");
+showRounds([older[0], legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"), "without activity use the latest round");
+const waitingOld = { ...resumedOld, status: "waiting_input", questionInfo: { riskLevel: "high", question: "等待旧轮确认", options: ["继续"] },
+  collaborationTurns: resumedOld.collaborationTurns.map((turn) => turn.turnId === resumedOld.activeTurnId ? { ...turn, status: "waiting_input" } : turn) };
+const waitingNew = { ...laterActive, status: "waiting_input", questionInfo: { riskLevel: "normal", question: "等待另一轮确认", options: ["继续"] },
+  collaborationTurns: laterActive.collaborationTurns.map((turn) => turn.turnId === laterActive.activeTurnId ? { ...turn, status: "waiting_input" } : turn) };
+showRounds([waitingOld, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 1 轮"));
+assert(board.querySelector(".hub-attention"), "the unresolved old round must keep its question visible");
+assert.equal(board.querySelector(".hub-history-choice.selected").querySelector("i").textContent, "当前");
+assert.equal(ui.autoSplitCandidates(waitingOld)[0].sessionId, waitingOld.sessionId);
+showRounds([waitingOld, laterActive, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"));
+showRounds([resumedOld, waitingNew, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 1 轮"), "running precedes a more recent question");
+showRounds([waitingOld, waitingNew, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"), "latest unresolved question wins when nothing runs");
+showRounds([{ ...waitingOld, status: "completed" }, legacy]);
+assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"), "a resolved old question does not steal current round");
+ui.updateSilenceBadge({ status: "running", updatedAtMs: Date.now() - 11 * 60_000 });
+assert.equal($("detail-silence").textContent, "已 11 分钟无输出"); assert(!$("detail-silence").classList.contains("hidden"));
+ui.updateSilenceBadge({ status: "completed", updatedAtMs: Date.now() - 11 * 60_000 });
+assert($("detail-silence").classList.contains("hidden"));
+console.log("PASS rounds/silence UI: running precedes unresolved waiting_input, then latest; resolved questions excluded; history badge and split agree; silence only informs");
+
 const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 for (let count = 1; count <= 14; count++) for (const state of [{ complete: true, allReturned: true }, { complete: false, allReturned: true }, { complete: false, allReturned: false }]) {
   const steps = Array.from({ length: count }, (_, i) => ({ number: i + 1, state: !state.allReturned && i === count - 1 ? "running" : "done" }));

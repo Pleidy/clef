@@ -13,7 +13,7 @@ import {
   eventsPath,
   findSessionByNativeId,
   getSessionMeta,
-  isPidAlive,
+  isWorkerAlive,
   parseBridgeEventsIncremental,
   readLiveState,
   truncateText,
@@ -70,7 +70,7 @@ function loadSessionSteps(inputId) {
   }
 
   let status = live?.status || meta?.status || (turns[turns.length - 1]?.status === "running" ? "running" : "completed");
-  if ((status === "running" || status === "starting") && live?.pid && !isPidAlive(live.pid)) {
+  if (["running", "starting", "interrupting"].includes(status) && live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid)) {
     status = "failed";
   }
   if (!meta && !live && !turns.length) status = "not_found";
