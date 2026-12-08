@@ -32,11 +32,13 @@ const LEGACY_CODEX_DB = join(homedir(), ".codex", "state_5.sqlite");
 let legacyCache = { mtimeMs: 0, size: 0, dbMtimeMs: 0, items: [] };
 import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
 import { PROVIDER_CATALOG, PROVIDER_IDS, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
-import { modelCatalog } from "../core/models.mjs";
+import { startDirectSession, recoverDirectSession } from "../core/direct-api.mjs";
+import { testProviderConnection } from "../core/provider-test.mjs";
+import { modelCatalog, createModelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
-import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
 import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
@@ -320,6 +322,7 @@ function loadSessionTimeline(meta, live) {
 }
 
 function buildSessionRecord(meta, { includeDetail = false } = {}) {
+  if (meta.runMode === "direct") recoverDirectSession(meta);
   const now = Date.now();
   const sid = meta.sessionId;
   const live = readLiveState(sid);
@@ -419,7 +422,8 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     sessionId: sid,
     nativeSessionId,
     provider,
-    providerLabel: PROVIDER_LABEL[provider] || provider,
+    providerLabel: meta.runMode === "direct" ? `${meta.providerName || "API"} · 直接 API` : PROVIDER_LABEL[provider] || provider,
+    runMode: meta.runMode || "cli", protocol: meta.protocol || "",
     masterCaller,
     masterCallerLabel: CALLER_LABEL[masterCaller] || masterCaller,
     masterSessionId: meta.masterSessionId || live?.masterSessionId || "",
@@ -455,6 +459,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     activeTurnId: live?.turnId || meta.activeTurnId || null,
     completedAtMs: live?.completedAtMs || meta.completedAtMs || lastTurn?.completedAtMs || null,
     userDecision: meta.userDecision || null,
+    resolvedReason: live?.resolvedReason || meta.resolvedReason || null, masterDecision: meta.masterDecision || null,
     lastPreview,
     deniedCount: deniedActions.length || meta.deniedActionsCount || 0,
     turnStartedAtMs: live?.turnStartedAtMs || lastTurn?.startedAtMs || meta.turnStartedAtMs || null,
@@ -758,7 +763,7 @@ export function providersPayload() {
     });
   return { ok: true, installActivation: INSTALL_ACTIVATION,
     providers: allProviders.filter((provider) => visible.includes(provider.id)), allProviders,
-    templates: CUSTOM_PROVIDER_TEMPLATES,
+    templates: [],
     protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)) })),
   };
 }
@@ -788,7 +793,7 @@ async function terminalCommand(body) {
 
 function settingsPayload(settings) {
   return { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG,
-    warnings: settings.customProviders.filter((provider) => !driversForProtocol(provider.protocol).some((id) => settings.providers[id].enabled))
+    warnings: settings.customProviders.filter((provider) => provider.runMode !== "direct" && !driversForProtocol(provider.protocol).some((id) => settings.providers[id].enabled))
       .map((provider) => ({ customProviderId: provider.id, message: "暂无已启用的兼容执行端；请在 Clef 设置 → 执行端中开启" })),
   };
 }
@@ -840,17 +845,19 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver"];
+      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
+      const runMode = cfg?.runMode ?? "cli";
+      if (!["cli", "direct"].includes(runMode)) throw new Error("无效的运行方式");
       const driver = cfg?.defaultDriver ?? driversForProtocol(protocol).find(enabled) ?? "";
-      const next = validateProfile(cfg, driver, extra);
+      const next = validateProfile(cfg, runMode === "direct" ? "" : driver, extra);
       if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || PROVIDER_IDS.includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
       if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
       if (typeof cfg.name !== "string" || !cfg.name.trim() || cfg.name.length > 80) throw new Error("服务商名称必须为 1–80 字符");
       if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new Error("无效的服务商协议");
       const drivers = driversForProtocol(protocol).filter(enabled);
-      if (typeof driver !== "string" || (driver && !drivers.includes(driver))) throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
-      next.name = cfg.name.trim(); next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
+      if (runMode === "cli" && (typeof driver !== "string" || (driver && !drivers.includes(driver)))) throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
+      next.name = cfg.name.trim(); next.runMode = runMode; next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
       if (cfg.apiKey !== undefined) {
         if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
         next.apiKey = cfg.apiKey;
@@ -867,11 +874,13 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
 
 export function validateStartRequest(body, settings = readSettings()) {
   objectFields(body, ["provider", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
-  if (body.provider && !PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
+  if (body.provider && body.provider !== "direct" && !PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
   if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
   if (body.model !== undefined) validateModel(body.model);
-  if (body.effort !== undefined) validateEffort(body.effort, body.provider);
+  if (body.effort !== undefined) validateEffort(body.effort, body.provider === "direct" ? "" : body.provider);
+  const custom = settings.customProviders.find((entry) => entry.id === body.customProviderId);
+  if (custom?.runMode === "direct") return { ...body, prompt: body.prompt.trim(), provider: "direct", cwd: "", asMaster: true, title: (body.title || "").trim() };
   const resolved = resolveSessionOptions(body, { settings });
   const asMaster = body.asMaster !== undefined ? body.asMaster : true;
   if (typeof asMaster !== "boolean") throw new Error("asMaster 必须是布尔值");
@@ -1353,6 +1362,26 @@ export const server = createServer(async (req, res) => {
       return sendJson(res, { ok: true, ...(refresh ? await modelCatalog.refresh(options) : modelCatalog.get(options)) });
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
+  if (req.method === "POST" && ["/api/provider/test", "/api/provider/models"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req);
+      objectFields(body, ["provider"], "服务商请求");
+      const settings = readSettings();
+      const input = validateSettingsUpdate({ customProviders: [body.provider] }, settings).customProviders[0];
+      const previous = settings.customProviders.find((entry) => entry.id === input.id);
+      const config = { ...previous, ...input, id: input.id || "draft", runMode: input.runMode || "cli",
+        apiKey: input.apiKey || previous?.apiKey || "", standard: { model: "", effort: "", ...previous?.standard, ...input.standard } };
+      if (p.endsWith("/test")) {
+        const result = await testProviderConnection(config);
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      const catalog = createModelCatalog({ settingsReader: () => ({ ...settings, customProviders: [config] }) });
+      const result = await catalog.refresh({ customProviderId: config.id });
+      const entry = result.catalog[config.id];
+      return sendJson(res, { ok: !entry.error, models: entry.models, error: entry.error }, entry.error ? 400 : 200);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "POST" && p === "/api/proxy-test") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
@@ -1439,6 +1468,7 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const body = validateStartRequest(await readJsonBody(req));
+      if (body.provider === "direct") { const result = startDirectSession(body); return sendJson(res, result, result.ok ? 200 : 400); }
       const role = body.asMaster ? "master" : "worker";
       const result = await startWorkerSession({
         provider: body.provider,
@@ -1477,6 +1507,11 @@ export const server = createServer(async (req, res) => {
           return sendJson(res, { ok: false, error: "旧桥历史会话暂不支持直接续接，请点「复制接管命令」在终端恢复。" }, 400);
         }
         const rec = buildSessionRecord(meta, { includeDetail: false });
+        if (meta.runMode === "direct") {
+          if (body.fork) throw new Error("直接 API 对话不支持 CLI 分叉");
+          const result = startDirectSession({ sessionId: meta.sessionId, prompt, model: body.model, effort: body.effort });
+          return sendJson(res, result, result.ok ? 200 : 400);
+        }
         if (body.questionTurnId && (rec.status !== "waiting_input" || rec.activeTurnId !== body.questionTurnId)) {
           return sendJson(res, { ok: false, error: "该问题已续接或结案，请刷新会话。" }, 409);
         }

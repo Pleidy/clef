@@ -867,3 +867,19 @@ tests/workspace-selftest.mjs
 - `listenerPids` 容忍监听退出时 pid 文件被删除的竞态。
 - 验证：宿主全量回归 19/21 首轮通过；`desktop-ui-smoke`（期望更新为 4 项待处理）与 `monitor-startup` 定向补跑通过；实际监听中 17a65e0a 不再卡在待确认，已结束轮次全部阶段显示完成。
 - 设计：`docs/design/ui-v4/`（侧栏 36px 紧凑行、中控指挥台、问题卡「其它」、新增服务商空白表单与 CLI 驱动/直接 API 两种运行方式），待用户确认后实施。
+
+
+## UI v4 与直接 API 对话（2026-12-08）
+
+- 按已批准的 ui-v4 01–04c 落地 36px 侧栏、22px 分组、中控 Logo 汇聚/分发/回收图、相邻问题选择与回执；保留分屏、diff、历史、依赖、工作树、嵌套和终止入口。
+- 服务商直接打开空白表单；新增 runMode=cli/direct，旧配置默认 CLI，已有会话运行方式不随配置转换。模型手填/显式拉取、字段错误、能力说明、上次测试及编辑后失效状态接入真实接口。
+- core/direct-api.mjs 用 Node 内置 fetch 实现 Anthropic Messages、OpenAI Responses、Chat Completions 与 SSE；保存纯文本多轮历史，使用 AbortController 停止，接入列表/详情/流式显示/用量。缺失字段保留 null 并显示未知，不创建原生 CLI ID。直接模式无文件、命令、工具或子派发，MCP 明确拒绝。
+- core/provider-test.mjs：直接模式走相同 API transport，CLI 模式通过实际 adapter 执行最小只读请求；仅用户点击时调用。所有协议回归仅用本地假服务，密钥不进入日志/事件/会话元信息。
+- 新增 direct-api-selftest.mjs、ui-v4-selftest.mjs；更新受影响的现有 UI/迁移断言。零 npm 依赖，未提交/推送，未改用户目录配置。
+- 协议依据：[Anthropic streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)、[Responses streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events)、[Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。
+- 验证：全量 `node tests/run-regressions.mjs all` 仅执行一次（23 项，初次 17 通过 / 6 失败）；修正并仅定向补跑后累计 **22 通过 / 1 需宿主补跑**。直接 API 三协议、本地 SSE、停止、多轮历史、错误、用量、密钥与真实 adapter 的 CLI 连接测试均通过；UI v4 / 原有 UI selftest、迁移与工作区等通过。
+- 真实浏览器：使用已有 headless shell（`CLEF_TEST_CHROME_BIN=/private/tmp/clef-installation-chrome-umvs1jyz/chrome-headless-shell-mac-arm64/chrome-headless-shell`，参数 `--single-process --in-process-gpu`），desktop-ui-smoke 通过浅/深主题与 36px 行高检查。截图检查发现排队节点操作过宽，移至节点「更多」后补充 footer 宽度断言，定向重验通过。
+- 剩余 `monitor-startup-selftest.mjs`：沙箱禁止 `/bin/ps`，安全监听进程识别无法完成，指纹变化后的重启等待 6 秒超时；没有放宽进程校验或绕过沙箱，留主会话宿主补跑。生产 43917 监听未重启。
+- 原始全量报告：`/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-nXLgto/results.json`。修复定向报告：`clef-v4-final-7yY2Ll`（direct-api）、`clef-v4-final-jKTt1z`（browser）、`clef-v4-fixes-upDGxR`（UI）、`clef-v4-fixes-6MflmO`（optimization）、`clef-v4-fixes-8DWeXU`（cli-install）、`clef-v4-fixes-ULFgHU`（worktrees）、`clef-v4-model-pull-mxuM7a`（UI v4）；目录均位于同一临时根下。
+
+主会话宿主验收（2026-12-08）：全量回归 21/23 首轮通过，`cli-install`、`worktrees` 为负载抖动，单独补跑通过；`monitor-startup`、`desktop-ui-smoke` 在宿主通过。实际监听中发现设置页被新加的 `.app:not(.sidebar-collapsed)` 栅格规则挤进 280px 列，已改为同时排除 `.settings-open`，并在 `ui-v4-selftest` 增加断言。

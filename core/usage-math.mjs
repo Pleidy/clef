@@ -4,7 +4,7 @@ const fields = ["input", "cacheRead", "cacheWrite", "output", "reasoning", "tota
 
 export function addUsage(a, b) {
   if (!a && !b) return null;
-  if (a?.estimatedOnly || b?.estimatedOnly) return { total: tokens(a?.total) + tokens(b?.total), estimatedOnly: true };
-  return { ...Object.fromEntries(fields.map((key) => [key, tokens(a?.[key]) + tokens(b?.[key])])),
+  if (a?.estimatedOnly || b?.estimatedOnly) return { total: a?.total === null || b?.total === null ? null : tokens(a?.total) + tokens(b?.total), estimatedOnly: true };
+  return { ...Object.fromEntries(fields.map((key) => [key, a?.[key] === null || b?.[key] === null ? null : tokens(a?.[key]) + tokens(b?.[key])])),
     ...(a?.costUsd !== undefined || b?.costUsd !== undefined ? { costUsd: tokens(a?.costUsd) + tokens(b?.costUsd) } : {}) };
 }

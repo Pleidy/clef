@@ -14,6 +14,7 @@ export const STATE_DIR = join(BRIDGE_ROOT, "state");
 export const SESSIONS_FILE = join(STATE_DIR, "sessions.json");
 export const LIVE_DIR = join(STATE_DIR, "live");
 export const EVENTS_DIR = join(STATE_DIR, "events");
+export const DIRECT_DIR = join(STATE_DIR, "direct");
 export const LOGS_DIR = join(STATE_DIR, "logs");
 export const QUEUE_DIR = join(STATE_DIR, "queue");
 export const JOBS_DIR = join(STATE_DIR, "jobs");
@@ -60,7 +61,7 @@ export function normalizeProviderBaseUrl(value, protocol = "") {
 
 
 export function ensureDirs() {
-  for (const d of [STATE_DIR, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, JOBS_DIR, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR]) {
+  for (const d of [STATE_DIR, LIVE_DIR, EVENTS_DIR, DIRECT_DIR, LOGS_DIR, QUEUE_DIR, JOBS_DIR, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR]) {
     mkdirSync(d, { recursive: true });
   }
   if (!existsSync(EMPTY_MCP_FILE)) {

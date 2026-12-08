@@ -62,10 +62,8 @@ try {
   const base = `http://127.0.0.1:${port}`;
   const metadata = await (await fetch(base + "/api/providers")).json();
   assert.deepEqual(metadata.protocols.map((protocol) => protocol.id), ["anthropic", "openai-responses", "openai-chat"]);
-  const template = metadata.templates.find((provider) => provider.id === "deepseek");
-  assert.equal(template.protocol, "anthropic"); assert.equal(template.defaultDriver, "claude");
-  assert.equal(template.baseUrl, "https://api.deepseek.com/anthropic"); assert.equal(template.apiKey, "");
-  assert.deepEqual(template.models, ["deepseek-v4-pro", "deepseek-flash"]);
+  assert.deepEqual(metadata.templates, [], "add provider no longer starts with template selection");
+  assert(settings.customProviders.every((provider) => provider.runMode === "cli"), "legacy profiles keep CLI mode");
   const token = (await (await fetch(base)).text()).match(/name="bridge-token" content="([a-f0-9]+)"/)[1];
   const response = await fetch(base + "/api/settings", { method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": token }, body: JSON.stringify({ customProviders: settings.customProviders }) });
   assert.equal(response.status, 200);

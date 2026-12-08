@@ -92,7 +92,7 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/` });
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
-  await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-current-run .hub-task-summary + .hub-task-grid .hub-task-card').length===4");
+  await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-current-run .hub-flow-tasks .hub-task-card').length===4");
   assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
   assert(await evaluate("document.querySelector('#provider-filters [data-provider=antigravity]').textContent==='Antigravity' && document.querySelector('#provider-filters [data-provider=antigravity]').title==='Antigravity'"));
   assert(await evaluate("[...document.querySelectorAll('#list-items > .list-section-head')].length===2 && [...document.querySelectorAll('#list-items > .list-section-head')].every(n=>n.textContent.includes('· 1'))"));
@@ -123,11 +123,12 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 4);
   assert(await evaluate("document.getElementById('hub-attention-normal-question').textContent.includes('待主会话确认') && document.getElementById('hub-attention-history-question').textContent.includes('待用户确认')"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-  assert(await evaluate("getComputedStyle(document.querySelector('.hub-current-run .hub-task-grid')).gridTemplateColumns.split(' ').length===2"));
+  assert(await evaluate("getComputedStyle(document.querySelector('.hub-current-run .hub-command-grid')).gridTemplateColumns.split(' ').length===2"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') `));
   assert(await evaluate("document.querySelector('.hub-history').querySelectorAll('[data-hub-action=auto-split]').length===0 && document.getElementById('hub-board').textContent.includes('待主会话确认')"));
-  assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===64 && n.children.length===2)"));
+  assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===36 && n.children.length===2)"));
+  assert(await evaluate("[...document.querySelectorAll('.hub-flow-tasks .hub-card-foot')].every(node=>node.scrollWidth<=node.clientWidth+1)"), "compact task actions must fit their node, including queued worktree actions");
   assert.equal(await evaluate("document.getElementById('split-view-label').textContent"), "分屏");
   await evaluate("document.querySelector('[data-workspace-view=split]').click()");
   assert(await evaluate("!document.getElementById('split-empty').classList.contains('hidden') && document.querySelectorAll('.live-pane').length===0 && document.getElementById('split-empty-title').textContent.includes('4 个会话')"));
@@ -173,10 +174,10 @@ try {
   await evaluate("document.getElementById('btn-bridge-info').click()");
   await waitFor("document.querySelectorAll('.integration-row').length===3");
   assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('[data-guardrails-text]').length===6"));
-  assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker').open"));
+  assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker')"));
   await evaluate("document.getElementById('btn-add-custom-provider').click()");
-  assert(await evaluate("document.getElementById('custom-provider-picker').open && document.querySelector('[data-custom-template=deepseek]')?.textContent==='DeepSeek' && document.querySelectorAll('[data-custom-template]').length===2"));
-  await evaluate("document.getElementById('custom-provider-picker').close()");
+  assert(await evaluate("!document.getElementById('custom-provider-picker') && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=name]').value==='' && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=runMode]').value==='cli'"));
+  await evaluate("document.querySelector('[data-cli-action=close-detail]').click()");
   await evaluate("document.querySelector('[data-settings-tab=general]').click()");
   assert(await evaluate("!document.getElementById('settings-pane-general').classList.contains('hidden') && document.getElementById('settings-conflict-policy').closest('section').id==='settings-pane-general' && !document.getElementById('settings-default-provider') && !document.getElementById('btn-save-general').classList.contains('hidden')"));
   assert(await evaluate("document.getElementById('settings-dispatch-allow').checked && document.getElementById('settings-dispatch-budget').value==='16' && document.getElementById('settings-dispatch-depth').value==='3'"));
@@ -217,7 +218,7 @@ try {
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
   mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
   writeFileSync(join(fixtureRoot, "screenshots/ui-smoke.png"), Buffer.from(screenshot.data, "base64"));
-  console.log("PASS browser and desktop-mock UI: UI v3 stage progress and flat cards; 1/7/16/32 wrapped filters at 312/260/200px without clipping/full titles, 64px shared rows, filter popup, readable detail/pane questions, template popup; general tab, empty/explicit split; dynamic 2/4 panes; horizontal/grid/single preserve DOM/scroll; compact 40px toolbar/32px pane heads; cross-master zero orphans; maximize, tiers/guardrails, settings, directory picker, sessionId-only terminal, start whitelist; 0 JS exceptions");
+  console.log("PASS browser and desktop-mock UI: UI v3 stage progress and flat cards; 1/7/16/32 wrapped filters at 312/260/200px without clipping/full titles, 36px shared rows, filter popup, readable detail/pane questions, direct blank provider form; general tab, empty/explicit split; dynamic 2/4 panes; horizontal/grid/single preserve DOM/scroll; compact 40px toolbar/32px pane heads; cross-master zero orphans; maximize, tiers/guardrails, settings, directory picker, sessionId-only terminal, start whitelist; 0 JS exceptions");
   console.log(`Screenshot: ${join(fixtureRoot, "screenshots/ui-smoke.png")}`);
 } finally {
   socket?.close();

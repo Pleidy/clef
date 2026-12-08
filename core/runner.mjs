@@ -6,6 +6,7 @@
  *  - ensureMonitorRunning (on-demand single-instance HTTP monitor)
  */
 
+import { interruptDirectSession } from "./direct-api.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, openSync, closeSync, writeFileSync, realpathSync } from "node:fs";
@@ -139,6 +140,7 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
   if (typeof customProviderId !== "string") throw new Error("customProviderId 必须是已保存的服务商 ID 或空字符串");
   const custom = customProviderId ? settings.customProviders.find((p) => p.id === customProviderId) : null;
   if (customProviderId && !custom) throw new Error("找不到已保存的 customProviderId");
+  if (custom?.runMode === "direct" && (!existing || existing.runMode === "direct")) throw new Error("直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发");
   const enabled = visibleProviderIds(settings);
   const candidates = custom ? driversForProtocol(custom.protocol).filter((id) => enabled.includes(id)) : enabled;
   const provider = normalizeProvider(input.provider || existing?.provider || (custom && candidates.includes(custom.defaultDriver) ? custom.defaultDriver : candidates[0]));
@@ -472,6 +474,7 @@ export async function startWorkerSession({
   if (!prompt || !String(prompt).trim()) return { ok: false, error: "缺少 prompt 参数。" };
   if (!["auto", "worktree", "shared"].includes(isolation) || !["auto", "queue", "worktree", "shared"].includes(conflictPolicy) || !["write", "analysis"].includes(taskIntent)) return { ok: false, error: "工作区策略或任务意图无效" };
   const existing = inputSessionId ? getSessionMeta(inputSessionId) || findSessionByNativeId(inputSessionId) : null;
+  if (existing?.runMode === "direct" || ((!existing || fork || reserved) && readSettings().customProviders.find((item) => item.id === customProviderId)?.runMode === "direct")) return { ok: false, error: "直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发；请在 Clef 新建直接 API 对话。" };
   if (dispatchFrom && existing) { const error = checkDispatchTarget(dispatchFrom, existing.sessionId); if (error) return { ok: false, error }; }
   const isResume = Boolean(inputSessionId && !fork), isFork = Boolean(inputSessionId && fork), isNewSession = !isResume;
   if (existing && isResume && masterReply) {
@@ -539,7 +542,7 @@ export async function startWorkerSession({
     n: reservedNumber > 0 ? reservedNumber : reserveTitleNumber(counterKey(effectiveMasterSessionId, masterTitle, effectiveMasterCaller)), project });
   const effectiveMasterTitle = effectiveRole === "master" && isNewSession ? masterTitle || finalTitle : masterTitle || existing?.masterTitle || "";
   const startedAtMs = Date.now(), effectiveSandbox = effectiveReadOnly ? "read-only" : effectivePermission === "turbo" ? "danger-full-access" : "workspace-write";
-  const job = { sessionId, turnId, rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,
+  const job = { sessionId, turnId, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,
     prompt, title: finalTitle, readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
     customProviderId: effectiveCustomProviderId, sandbox: effectiveSandbox, model: effectiveModel, effort: effectiveEffort,
     allowMcp: allowMcp.length ? allowMcp : existing?.allowMcp || [], masterCaller: effectiveMasterCaller, masterSessionId: effectiveMasterSessionId,
@@ -1075,6 +1078,7 @@ export function activeDescendants(sessionId) {
 }
 export function interruptSession(sessionId, options = {}) {
   const meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
+  if (meta?.runMode === "direct") return interruptDirectSession(meta.sessionId);
   if (!meta || isDispatchMaster(meta)) return interruptOneSession(sessionId, options);
   if (options.expectedTurnId && readLiveState(meta.sessionId)?.turnId !== options.expectedTurnId) return { ok: false, turnChanged: true, error: "会话已进入下一轮" };
   const children = activeDescendants(meta.sessionId);

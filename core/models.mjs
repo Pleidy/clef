@@ -45,9 +45,9 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       const custom = settingsReader().customProviders.find((p) => p.id === customProviderId);
       if (!custom) throw new Error("仅接受已保存的 customProviderId");
       const driver = provider || custom.defaultDriver || "";
-      if (driver && !driversForProtocol(custom.protocol).includes(driver)) throw new Error("自定义服务商与执行端不匹配");
+      if (custom.runMode !== "direct" && driver && !driversForProtocol(custom.protocol).includes(driver)) throw new Error("自定义服务商与执行端不匹配");
       const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.apiKey])).digest("hex");
-      return { provider: driver, custom, key: `custom:${custom.id}:${digest}` };
+      return { provider: custom.runMode === "direct" ? "direct" : driver, custom, key: `custom:${custom.id}:${digest}` };
     }
     if (!Object.hasOwn(PROVIDER_CATALOG, provider)) throw new Error("无效的模型服务商");
     return { provider, key: provider };
@@ -64,7 +64,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
           : { Authorization: `Bearer ${src.custom.apiKey}` };
         const response = await fetchImpl(modelsEndpoint(src.custom), { headers, redirect: "error", signal: ctrl.signal });
         const data = await readLimitedJson(response);
-        return (Array.isArray(data.data) ? data.data : []).filter((x) => validModel(x.id) && x.id).map((x) => item(x.id));
+        return (Array.isArray(data.data) ? data.data : []).filter((x) => validModel(x.id) && x.id).map((x) => item(x.id, x.name || x.id, Array.isArray(x.efforts) ? x.efforts : Array.isArray(x.supported_reasoning_efforts) ? x.supported_reasoning_efforts : []));
       } finally { clearTimeout(timer); }
     }
     return getDescriptor(src.provider).listModels({ home, codexHome, run, item, validModel, maxBytes: MAX_MODELS_BYTES });
@@ -94,14 +94,14 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
   }
   function sources({ provider = "", customProviderId = "" } = {}) {
     if (customProviderId || provider) return [source(provider, customProviderId)];
-    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.defaultDriver).map((p) => source("", p.id))];
+    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.runMode === "direct" || p.defaultDriver).map((p) => source("", p.id))];
   }
   return {
     get(options = {}) {
       const catalog = {};
       for (const src of sources(options)) {
         const entry = result(src);
-        if (entry.stale) void refreshOne(src);
+        if (entry.stale && !src.custom) void refreshOne(src);
         catalog[src.custom?.id || src.provider] = result(src);
       }
       return { catalog };

@@ -10,8 +10,8 @@ A local MCP bridge, live collaboration monitor, and native macOS app for **Codex
 
 Choose these two independently:
 
-- **Execution driver**: the CLI that runs tools, manages context, and resumes the session.
-- **Model source**: that CLI's local account/configuration, or a custom API Key provider saved in Clef.
+- **Execution mode**: a CLI for tools and project work, or direct API for text-only conversations.
+- **Model source**: a CLI local account/configuration, or an API Key provider saved in Clef.
 
 For example, Claude Code can execute a task using DeepSeek's Anthropic-compatible API; OpenCode or pi can execute the same task using DeepSeek's OpenAI Chat-compatible API. A provider's **driver CLI** (`defaultDriver`) selects a compatible CLI. The new-session picker lists each provider and enabled compatible driver as a separate choice; a local CLI source already identifies its driver.
 
@@ -32,13 +32,13 @@ Manage all six CLIs in **Settings → Drivers**. New installations start with ev
 
 Existing settings without any per-driver `enabled` fields migrate once: Codex, Claude Code and Antigravity remain enabled; OpenCode, pi and dsh retain the old experimental-switch intent. Existing model presets, permissions and API Key providers are preserved. Each driver now stores `settings.providers[id].enabled`; the old global switch is discarded.
 
-There is no global default execution driver. Explicit `provider` wins; a continuation keeps its original CLI, and a new task with no driver uses the first enabled driver in registry order. Custom API Key providers use only enabled compatible CLIs. With no candidate, Clef reports the existing enable-driver error; it never enables a driver or silently switches to Codex. Existing running sessions and managed resumes remain available when their driver is disabled. Old `defaultProvider` fields are ignored and disappear on the next settings save.
+There is no global default execution driver. Explicit `provider` wins; a continuation keeps its original CLI, and a new task with no driver uses the first enabled driver in registry order. CLI-driven API Key providers use only enabled compatible CLIs; direct API conversations need no CLI. With no candidate, Clef reports the existing enable-driver error; it never enables a driver or silently switches to Codex. Existing running sessions and managed resumes remain available when their driver is disabled. Old `defaultProvider` fields are ignored and disappear on the next settings save.
 
 dsh requires **Node.js ≥24.9** for its CLI. **Allow dsh to upload session logs** defaults to **off**; Clef explicitly disables its session-log upload and session telemetry until you opt in. It is labeled Developer Preview without an extra confirmation dialog.
 
 ### Custom Providers & DeepSeek
 
-In Settings, select **+ Add API Key provider → DeepSeek** to create a draft with:
+In Settings, select **+ Add API Key provider** to open a blank form. To use DeepSeek through a CLI, enter the following example values:
 
 - Protocol `anthropic`, Base URL `https://api.deepseek.com/anthropic`, driver CLI `claude`.
 - Models `deepseek-v4-pro` / `deepseek-flash`.
@@ -52,7 +52,7 @@ Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and Op
 | `openai-responses` | OpenAI Responses | Codex, OpenCode, pi, dsh |
 | `openai-chat` | OpenAI Chat Completions | OpenCode, pi, dsh |
 
-A custom provider stores its protocol and `defaultDriver` separately; the selected driver must be enabled and support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. An unspecified driver uses the first enabled compatible CLI; with none enabled, the provider can be saved with an empty driver and used after enabling a compatible CLI. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
+A CLI-driven custom provider stores its protocol and `defaultDriver` separately; the selected driver must be enabled and support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. An unspecified driver uses the first enabled compatible CLI; with none enabled, the provider can be saved with an empty driver and used after enabling a compatible CLI. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
 
 ## Permissions: Follow Your Configuration
 
@@ -88,17 +88,28 @@ Session details and hub cards offer **Merge back to <baseBranch>** and **Discard
 
 ## Hub, Split View & Settings
 
-The **hub** puts workspace actions first, followed by **Needs your attention**, the current round, and expandable historical rounds. It uses a four-stage status line, parallel task cards and an acceptance row; missing stage data never becomes a fabricated completion or percentage. Questions from every round include their full options and impact, with answer and mark-handled actions. Nested tasks, dispatch budgets, dependencies and worktree actions remain available.
+The **hub command desk** places the master session and quick actions above four global readings, a four-stage status line, and a task dispatch map inspired by the Clef logo. Solid paths distribute actual child tasks; dashed paths return completed results. Four compact nodes are visible and further tasks fold away. Questions and decision receipts sit beside the map; historical rounds expand below. Completed rounds can show master-owned design, review and acceptance without inventing child sessions. Questions from every round include their full options and impact, with answer and mark-handled actions. Nested tasks, dispatch budgets, dependencies and worktree actions remain available.
 
-The sidebar gives every master chain, active, waiting, historical, native and legacy session the same 64px two-line row. One filter button opens three groups: source, driver and status. Defaults are **Bridge / All drivers / All statuses**. Explicit URL filters take precedence over `clef.sidebarFilters` in localStorage; search text is never saved. Reset restores those three defaults and keeps the search.
+The sidebar gives every master chain, active, waiting, historical, native and legacy session the same 36px two-line row (43.75% shorter), with 22px group headings and a 2px selection edge. One filter button opens three groups: source, driver and status. Defaults are **Bridge / All drivers / All statuses**. Explicit URL filters take precedence over `clef.sidebarFilters` in localStorage; search text is never saved. Reset restores those three defaults and keeps the search.
 
-The **new master session** page has one writing surface with an optional title, a shared folder menu and a bottom bar ordered **permission → driver → model → effort → send**. Model choices follow the selected driver/API provider+CLI combination. Each model selection resets effort to that model's first catalog entry, including a raw empty value; models without effort options have no effort menu. Folder names and recent full paths share one menu with the desktop folder picker and manual path entry. Every session created here is a Master, including Read-only; read-only execution restrictions remain in force and saved orchestration-off preferences do not demote it.
+The **new master session** page has one writing surface with an optional title, a shared folder menu and a bottom bar ordered **permission → driver → model → effort → send**. Model choices follow the selected local CLI, API provider+CLI combination, or direct API provider. Each model selection resets effort to that model's first catalog entry, including a raw empty value; models without effort options have no effort menu. Folder names and recent full paths share one menu with the desktop folder picker and manual path entry. Every session created here is a Master, including Read-only; read-only execution restrictions remain in force and saved orchestration-off preferences do not demote it.
 
-After a successful creation, `clef.newSession.lastUsed` stores the local driver/provider+CLI choice, directory and per-choice models. It restores only available choices, otherwise using the first enabled driver or first catalog model. The current workspace/session directory takes precedence over the remembered directory. Prompts, keys, Turbo and effort are not saved. MCP never reads this browser memory. With every driver off, the page keeps the draft and folder and links directly to driver settings.
+After a successful creation, `clef.newSession.lastUsed` stores the local CLI/direct API choice, run mode, last CLI directory and per-choice models. It restores only available choices, otherwise using the first enabled driver or first catalog model. The current workspace/session directory takes precedence over the remembered directory. Prompts, keys, Turbo and effort are not saved. MCP never reads this browser memory. With every CLI off, a configured direct API provider can still start text conversations. With no available choice, the page keeps the draft and links to driver/provider settings.
 
 **Split view** has up to four independent live panes. Its label shows exactly the open-pane count; opening zero panes displays an empty state. Use **Split current round** or add/replace panes explicitly. Layout, maximize, and close operations preserve the other panes' content and scroll position.
 
 **Settings → General** contains workspace conflict policy and nested dispatch settings. **Settings → Drivers** manages per-driver enable switches, installation and updates, with presets, permissions, authentication and Guardrails in the detail drawer; **MCP integrations** installs Clef into the chosen CLI. Existing Claude proxy preferences and Codex/Claude passive quota readings remain available; Antigravity also supports active quota refresh.
+
+## API Key providers: CLI or direct API
+
+**Add provider** opens a blank form directly: name, Anthropic / OpenAI Responses / OpenAI Chat-compatible protocol, Base URL, API Key, model list (fetch explicitly or enter IDs), default model, supported reasoning effort, and execution mode. CLI mode lists only enabled compatible drivers; unavailable drivers have a reason and a settings link. Existing profiles without `runMode` remain CLI profiles and retain `defaultDriver` compatibility.
+
+- **CLI driven** (`runMode: "cli"`): the selected CLI calls the model and supplies file/command tools under its existing permissions.
+- **Direct API** (`runMode: "direct"`): Clef uses built-in Node `fetch` for text-only conversations, streamed replies, AbortController stop, multi-turn continuation, local persistence and returned token usage. There are no tools, files, shell commands, MCP or child dispatch. New-session choices say **Direct API · Chat only** and hide directory/permission controls. MCP dispatch tools reject direct API providers.
+
+Execution mode is frozen when a session is created. Changing a saved provider affects new sessions; existing CLI/direct conversations keep their original mode. Direct sessions have no native CLI session ID. Keys remain in backend provider settings and are redacted from conversation events, streams, errors and logs. Missing usage fields display **unknown** instead of fabricated zeroes.
+
+Model fetching and connection testing happen only after a click. A CLI connection test sends a minimal read-only request through the selected CLI; a direct test uses Clef's API transport. Both may consume a small amount of model usage. A previous test retains its tested URL/mode and is marked stale after edits; it is not evidence that the new draft works. All automated protocol tests use local fake HTTP services and fake CLIs.
 
 ## Requirements & Installation
 

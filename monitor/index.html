@@ -266,7 +266,7 @@
                 <div id="new-manual-cwd" class="new-manual-cwd hidden"><label for="new-cwd">工作目录</label><div><input id="new-cwd" type="text" placeholder="输入已存在的绝对目录路径" autocomplete="off" /><button type="button" id="btn-new-apply-cwd" class="copy-btn">选择</button></div></div>
               </div>
             </div>
-            <div id="new-provider-empty" class="cli-new-empty hidden"><span class="new-empty-icon" aria-hidden="true">⌘</span><div><h2>还没有已启用的执行端</h2><p>先开启一个本机 CLI；API Key 服务商也需要兼容的已启用端。</p></div><button type="button" class="link-btn" data-action="open-settings-tab" data-tab="providers">前往执行端设置 →</button></div>
+            <div id="new-provider-empty" class="cli-new-empty hidden"><span class="new-empty-icon" aria-hidden="true">⌘</span><div><h2>还没有已启用的执行端</h2><p>开启一个本机 CLI，或添加直接 API 对话服务商。</p></div><button type="button" class="link-btn" data-action="open-settings-tab" data-tab="providers">前往执行端设置 →</button></div>
             <div class="new-chat-composer-wrap">
               <div class="new-chat-composer">
                 <button type="button" id="btn-new-title" class="new-add-title" aria-expanded="false" aria-controls="new-title">＋ 添加标题（可选）</button>
@@ -283,7 +283,7 @@
                   <button id="btn-start-session" type="submit" class="new-send" aria-label="发起主会话" title="发送（⌘↵）"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
                 </div>
               </div>
-              <div class="new-send-hint"><span>⇧↵ 换行</span><span>⌘↵ 发送</span></div>
+              <div id="new-capability-hint" class="new-capability-hint"></div><div class="new-send-hint"><span>⇧↵ 换行</span><span>⌘↵ 发送</span></div>
               <div id="new-session-error" class="form-error hidden" role="alert"></div>
             </div>
           </div>
@@ -324,13 +324,7 @@
             <div class="snav-divider"></div><p class="nav-note">本机 CLI 与 API Key 服务商<br>在「执行端」中统一管理。</p>
           </nav>
 
-          <dialog id="custom-provider-picker" class="split-picker provider-template-picker" aria-labelledby="custom-provider-picker-title">
-            <form method="dialog">
-              <h3 id="custom-provider-picker-title">新增 API Key 服务商</h3>
-              <div id="custom-provider-templates" class="custom-template-options" aria-label="选择服务商模板"></div>
-              <div class="hub-actions"><button class="copy-btn" value="cancel">取消</button></div>
-            </form>
-          </dialog>
+
 
           <!-- Right Focused Content Column -->
           <div class="settings-main">
@@ -356,7 +350,7 @@
                   <div class="cli-section-head"><h2>本机 CLI <span class="count">6 个执行端</span></h2><button type="button" class="cli-link quiet" data-cli-action="detect-all">↻ 检测全部</button></div>
                   <div id="settings-cli-table" class="cli-table"></div>
                   <div class="cli-footnote"><span>未登录不影响开启；未安装或版本不满足时，开关保持关闭。</span><span>启用状态自动保存</span></div>
-                  <section class="cli-custom"><div class="cli-section-head"><div><h2>自定义 API Key 服务商</h2><p>使用自己的 API Key，仍需选择一个已启用且兼容的执行端。</p></div><button id="btn-add-custom-provider" type="button" class="copy-btn cli-btn">+ 新增服务商</button></div><div id="settings-custom-list"></div></section>
+                  <section class="cli-custom"><div class="cli-section-head"><div><h2>自定义 API Key 服务商</h2><p>使用自己的 API Key，选择 CLI 驱动或直接 API 对话。</p></div><button id="btn-add-custom-provider" type="button" class="copy-btn cli-btn">+ 新增服务商</button></div><div id="settings-custom-list"></div></section>
                 </section>
 
                 <section id="settings-pane-integrations" class="settings-pane hidden">

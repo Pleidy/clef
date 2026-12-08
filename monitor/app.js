@@ -532,7 +532,7 @@
   const compareSessions = (a, b) => sessionPriority(b) - sessionPriority(a) || (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
   const chronological = (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || (a.updatedAtMs || 0) - (b.updatedAtMs || 0) || a.sessionId.localeCompare(b.sessionId);
   const isPlatformMaster = (s) => Boolean(s && s.sessionRole === "master" && s.masterSessionId === s.sessionId);
-  const canQueueSession = (s) => Boolean(s && isBridgeSession(s) && !s.legacy && (!s.masterSessionId || isPlatformMaster(s)));
+  const canQueueSession = (s) => Boolean(s && s.runMode !== "direct" && isBridgeSession(s) && !s.legacy && (!s.masterSessionId || isPlatformMaster(s)));
   const chronologicalChain = (a, b) => {
     const am = isPlatformMaster(a) ? 1 : 0;
     const bm = isPlatformMaster(b) ? 1 : 0;
@@ -558,6 +558,7 @@
 
   function formatPermissionBadge(session) {
     if (!session || session.readonlyNative || session.source === "native" || session.legacy) return null;
+    if (session.runMode === "direct") return { label: "直接 API · 仅对话", cls: "is-direct", title: "无工具、无文件访问或修改、无命令" };
     const rawMode = String(session.permissionMode || "").trim();
     const rawSandbox = String(session.sandbox || "").trim();
     if (!rawMode && !rawSandbox && !session.readOnly) return null;
@@ -625,8 +626,8 @@
     return sessions.reduce((sum, s) => {
       const usage = s.usage;
       if (!usage) return sum;
-      if (sum?.estimatedOnly || usage.estimatedOnly) return { total: (sum?.total || 0) + usage.total, estimatedOnly: true };
-      return Object.fromEntries(["input", "cacheRead", "cacheWrite", "output", "reasoning", "total"].map((key) => [key, (sum?.[key] || 0) + (usage[key] || 0)]));
+      if (sum?.estimatedOnly || usage.estimatedOnly) return { total: sum?.total === null || usage.total === null ? null : (sum?.total || 0) + usage.total, estimatedOnly: true };
+      return Object.fromEntries(["input", "cacheRead", "cacheWrite", "output", "reasoning", "total"].map((key) => [key, sum?.[key] === null || usage[key] === null ? null : (sum?.[key] || 0) + (usage[key] || 0)]));
     }, null);
   }
 
@@ -676,15 +677,16 @@
   }
 
   function formatTokens(value) {
+    if (value === null || value === undefined) return "未知";
     for (const [scale, suffix, digits] of [[1e9, "B", 2], [1e6, "M", 2], [1e3, "K", 1]]) {
       if (value >= scale) return `${Number((value / scale).toFixed(digits))}${suffix}`;
     }
     return String(value);
   }
 
-  const exactTokens = (value) => (value || 0).toLocaleString("en-US");
+  const exactTokens = (value) => value === null ? "未知" : (value || 0).toLocaleString("en-US");
   const usagePercent = (value, total) => total > 0 ? value / total * 100 : 0;
-  const newInput = (usage) => Math.max(0, (Number(usage?.input) || 0) - (Number(usage?.cacheRead) || 0) - (Number(usage?.cacheWrite) || 0));
+  const newInput = (usage) => usage?.input === null ? null : Math.max(0, (Number(usage?.input) || 0) - (Number(usage?.cacheRead) || 0) - (Number(usage?.cacheWrite) || 0));
 
   function usageTitle(usage) {
     if (usage.estimatedOnly) return `总计约 ${exactTokens(usage.total)} Token`;
@@ -722,7 +724,7 @@
     if (!btn) return;
     clearTimeout(btn._confirmTimer);
     btn.classList.remove("confirming");
-    if (!state.composerSending) btn.textContent = isBusySession(getSelectedSession()) ? "排队发送" : "发送续接";
+    if (!state.composerSending) btn.textContent = isBusySession(getSelectedSession()) ? getSelectedSession()?.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
   }
 
   function selectSession(id) {
@@ -806,15 +808,16 @@
   function compactSessionRow({ session, title, provider, providerLabel, meta, usage, selected, running, attributes, extraClass = "", actions = "" }) {
     const waiting = session.status === "waiting_input";
     const status = needsUserInput(session) ? "待确认" : waiting ? "待主会话确认" : session.status === "queued" ? "排队中" : running ? "进行中" : "";
-    const right = status ? `<span class="row-state ${waiting || session.status === "queued" ? "is-waiting" : ""}">${status}</span>` : `<time class="row-time">${esc(formatRelativeTime(session.updatedAtMs))}</time>`;
+    const right = status ? `<span class="row-state ${waiting || session.status === "queued" ? "is-waiting" : ""}">${status}</span>` : "";
+    const compactMeta = `${formatRelativeTime(session.updatedAtMs)}${usage ? ` · ${formatTokens(usage.total)}` : ""}`;
     return `<div class="session-row compact-session-row ${extraClass} ${selected ? "is-selected" : ""} ${running ? "is-running-card" : ""} ${waiting ? "is-high-alert" : ""}" role="listitem" tabindex="0" ${attributes}>
       <div class="row-top"><div class="row-title-wrap"><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="row-title ${extraClass ? "chain-title" : ""}" title="${esc(title)}">${esc(title)}</span></div>${right}</div>
-      <div class="row-bottom"><div class="row-meta-line"><span class="chain-provider row-provider" style="${esc(providerStyle(provider))}" title="${esc(providerLabel)}">${providerMark(provider, "tiny")}<span>${esc(providerLabel)}</span></span><span>·</span><span class="row-meta-text" title="${esc(usage ? usageTitle(usage) : meta)}">${esc(meta)}</span></div>${actions ? `<div class="row-hover-actions">${actions}</div>` : ""}</div>
+      <div class="row-bottom"><div class="row-meta-line"><span class="chain-provider row-provider" style="${esc(providerStyle(provider))}" title="${esc(providerLabel)}">${providerMark(provider, "tiny")}<span>${esc(providerLabel)}</span></span><span class="row-meta-text" title="${esc([usage ? usageTitle(usage) : "", meta].filter(Boolean).join(" · "))}">${esc(compactMeta)}</span></div>${actions ? `<div class="row-hover-actions">${actions}</div>` : ""}</div>
     </div>`;
   }
   function renderSessionRow(s, chainIndex = null) {
     const running = isBusySession(s), isMaster = isPlatformMaster(s);
-    const providerLabel = s.readonlyNative ? s.providerLabel : chainIndex !== null || isMaster ? s.providerLabel : `${s.masterCallerLabel} → ${s.providerLabel}`;
+    const providerLabel = s.readonlyNative || s.runMode === "direct" ? s.providerLabel : chainIndex !== null || isMaster ? s.providerLabel : `${s.masterCallerLabel} → ${s.providerLabel}`;
     const meta = [s.readonlyNative ? "原生" : s.legacy ? "旧桥" : isMaster ? "主会话" : "", s.project && s.project !== "无" ? s.project : "", chainIndex !== null ? `#${chainIndex + 1}` : "", s.totalTurns ? `${s.totalTurns} 轮` : "",
       s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)}` : "", s.usage?.input > 0 && !s.usage.estimatedOnly ? `缓存 ${usagePercent(s.usage.cacheRead, s.usage.input).toFixed(0)}%` : "", s.lastDurationMs ? formatDuration(s.lastDurationMs) : ""].filter(Boolean).join(" · ");
     const actions = `${s.takeoverCommand ? `<button type="button" class="row-mini-btn" data-action="copy" data-text="${esc(s.takeoverCommand)}" title="复制终端接管命令">复制</button>` : ""}${!running ? `<button type="button" class="row-mini-btn danger" data-action="delete-session" data-id="${esc(s.sessionId)}" data-compact="1" title="${s.readonlyNative ? "隐藏原生会话（保留原文件）" : s.legacy ? "移除旧桥历史记录" : "删除此会话记录"}">删</button>` : ""}`;
@@ -1490,15 +1493,15 @@
     const fresh = newInput(usage);
     const inputShare = usagePercent(usage.input, usage.total).toFixed(1);
     const outputShare = usagePercent(usage.output, usage.total).toFixed(1);
-    const cacheRate = usagePercent(usage.cacheRead, usage.input).toFixed(1);
+    const cacheRate = usage.cacheRead === null || usage.input === null ? "未知" : `${usagePercent(usage.cacheRead, usage.input).toFixed(1)}%`;
     const stats = [
       total,
-      stat("输入", `${formatTokens(usage.input)} (${inputShare}%)`, `输入 ${exactTokens(usage.input)} Token（含缓存）`),
+      stat("输入", `${formatTokens(usage.input)}${usage.input === null || usage.total === null ? "" : ` (${inputShare}%)`}`, `输入 ${exactTokens(usage.input)} Token（含缓存）`),
       stat("新输入", formatTokens(fresh), `新输入 ${exactTokens(fresh)} Token`),
-      stat("缓存命中", `${cacheRate}%`, `缓存命中 ${exactTokens(usage.cacheRead)} / 输入 ${exactTokens(usage.input)} Token`),
+      stat("缓存命中", cacheRate, `缓存命中 ${exactTokens(usage.cacheRead)} / 输入 ${exactTokens(usage.input)} Token`),
     ];
     if (usage.cacheWrite > 0) stats.push(stat("缓存写", formatTokens(usage.cacheWrite), `缓存写 ${exactTokens(usage.cacheWrite)} Token`));
-    stats.push(stat("输出", `${formatTokens(usage.output)} (${outputShare}%)${usage.reasoning > 0 ? ` · 思考 ${formatTokens(usage.reasoning)}` : ""}`, `输出 ${exactTokens(usage.output)} Token（含思考 ${exactTokens(usage.reasoning)}）`));
+    stats.push(stat("输出", `${formatTokens(usage.output)}${usage.output === null || usage.total === null ? "" : ` (${outputShare}%)`}${usage.reasoning > 0 ? ` · 思考 ${formatTokens(usage.reasoning)}` : ""}`, `输出 ${exactTokens(usage.output)} Token（含思考 ${exactTokens(usage.reasoning)}）`));
     if (usage.mainThreadOnly) stats.push('<span class="usage-scope">仅主线程</span>');
     const segment = (kind, value, title) => `<span class="usage-segment usage-${kind}" style="width:${usagePercent(value, usage.total).toFixed(4)}%" title="${esc(title)}"></span>`;
     bar.innerHTML = `<div class="usage-stats">${stats.join("")}</div><div class="usage-ratio" role="img" aria-label="${esc(usageTitle(usage))}">${segment("cache", usage.cacheRead, `缓存命中 ${exactTokens(usage.cacheRead)} Token`)}${segment("input", fresh + usage.cacheWrite, `新输入 ${exactTokens(fresh)} · 缓存写 ${exactTokens(usage.cacheWrite)} Token`)}${segment("output", usage.output, `输出 ${exactTokens(usage.output)} Token（含思考 ${exactTokens(usage.reasoning)}）`)}</div>`;
@@ -1728,7 +1731,9 @@
     } else if (session.userDecision && session.status !== "failed") {
       alertEl.className = "detail-alert is-normal question-decision-receipt";
       alertEl.dataset.sig = "";
-      alertEl.innerHTML = `<div class="alert-title">用户已选择，已告知主会话</div><div>${esc(session.userDecision.text || session.userDecision.choice)} · 已按用户选择续接</div>`;
+      alertEl.innerHTML = renderDecisionReceipt(session);
+    } else if (session.resolvedReason) {
+      alertEl.className = "detail-alert is-normal"; alertEl.dataset.sig = ""; alertEl.innerHTML = renderDecisionReceipt(session);
     } else if (session.status === "failed" && session.stopCause) {
       const cause = session.stopCause;
       const advice = { quota_exceeded: "等待额度重置后再续接", signed_out: "前往设置重新授权后再续接", open_elsewhere: "关闭占用此会话的终端或窗口后再续接", context_full: "新建会话并提供必要摘要", network: "检查网络连接后再续接", refused: "调整请求内容后再续接" }[cause.cause] || "检查日志后再续接";
@@ -1748,7 +1753,7 @@
     composerEl.classList.toggle("hidden", !canReply);
     $("composer-input").disabled = composerBlocked;
     $("btn-composer-send").disabled = composerBlocked || state.composerSending;
-    if (!state.composerSending) $("btn-composer-send").textContent = isRunning ? "排队发送" : "发送续接";
+    if (!state.composerSending) $("btn-composer-send").textContent = isRunning ? session.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
     renderQueuedMessages(session);
     if (canReply) {
       const modeBadge = permBadge || {
@@ -1766,11 +1771,11 @@
             <span class="mode-badge ${modeBadge.cls}" title="${esc(modeBadge.title)}">${esc(modeBadge.label)}</span>
             ${modelLabel ? `<span>继承 ${esc(modelLabel)}</span>` : ""}
           </span>
-          <span>${composerBlocked ? "外部主会话正在等待此轮完成，请通过主会话续接" : isRunning ? "完成后自动发送 · ⌘↩ 立即打断重发" : "直连子会话 · 不会同步至主会话上下文"}</span>
+          <span>${session.runMode === "direct" ? "直接 API · 仅对话 · 保留多轮历史" : composerBlocked ? "外部主会话正在等待此轮完成，请通过主会话续接" : isRunning ? "完成后自动发送 · ⌘↩ 立即打断重发" : "直连子会话 · 不会同步至主会话上下文"}</span>
         `;
       }
       $("composer-input").placeholder =
-        composerBlocked ? "由外部主会话控制，运行中暂不支持排队" : isRunning ? "输入消息排队，或按 ⌘↩ 立即打断重发…" : session.status === "waiting_input"
+        composerBlocked ? session.runMode === "direct" ? "模型正在回复，请等待完成或先停止" : "由外部主会话控制，运行中暂不支持排队" : isRunning ? "输入消息排队，或按 ⌘↩ 立即打断重发…" : session.status === "waiting_input"
           ? "输入自定义回复或补充说明，发送后立即续接此会话…"
           : isRo
             ? "向此只读会话发送追问（不会修改文件）…"
@@ -1968,7 +1973,9 @@
   function hubSessionActions(s) {
     const id = esc(s.sessionId), queued = s.status === "queued";
     const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "终止")}</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
-    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button>${queued ? `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "取消排队")}</button>` : `<details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${extra}</div></details>`}</div>`;
+    const records = `${s.isolation?.worktree ? `<div class="hub-branch">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</div>` : ""}${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<p class="worktree-note">${esc(text)}</p>`).join("")}${hubNestedSessions(s, workspaceSessions(s))}${s.dispatchBudget ? `<span class="hub-node-budget">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${id}">追加 8 个额度</button>` : ""}` : ""}`;
+    const queuedActions = `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "取消排队")}</button>`;
+    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button><details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${queued ? queuedActions : extra}${records}</div></details></div>`;
   }
   function hubNestedSessions(s, sessions, level = 0) {
     const children = sessions.filter((child) => child.parentSessionId === s.sessionId && child.rootSessionId === s.rootSessionId && child.depth > 1).sort(chronological);
@@ -1985,14 +1992,12 @@
     const badge = formatPermissionBadge(s);
     const label = cleanHubTitle(s.roleLabel || s.title).replace(/^B\d+\s*[·.、:：-]?\s*/, "");
     const preview = needsUserInput(s) ? "需要你的决定，点击查看上方问题" : s.status === "waiting_input" ? "由主会话继续处理" : s.status === "queued" ? "等待工作区释放" : cleanHubTitle(isBusySession(s) ? formatSummaryStatus(s) : s.lastPreview || s.roleLabel || s.title);
-    return `<article class="hub-task-card ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}"${needsUserInput(s) ? ` data-hub-action="attention" data-id="${esc(s.sessionId)}" tabindex="0" role="button"` : ""}>
-      <div class="hub-card-title"><strong>${taskNumber ? `<span class="hub-task-number">${esc(taskNumber)}</span> ` : `<span class="hub-stage-number">${stageNumber(stage)}</span> `}${esc(label)}</strong></div>
-      <div class="hub-card-tags"><span class="hub-card-provider">${providerMark(s.provider, "tiny")}${esc(providerInfo(s.provider)?.label || s.provider)}</span>${badge ? `<span class="hub-permission">${esc(badge.label)}</span>` : ""}${s.isolation?.worktree ? `<span class="hub-branch" title="${esc(s.isolation.worktree)}">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</span>` : ""}<span class="hub-card-time">${esc(sessionTime(s))}</span>${wait ? `<span class="hub-waits">${wait}</span>` : ""}</div>
-      ${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}
-      <p class="hub-card-preview">${esc(preview)}</p>
-      <div class="hub-card-foot"><span>${s.totalCommands ? `${s.totalCommands} 命令 · ` : ""}${s.usage ? `${s.usage.estimatedOnly ? "约 " : ""}${formatTokens(s.usage.total)} tokens` : ""}</span>${hubStatus(s)}${hubSessionActions(s)}</div>${s.depth === 1 && s.rootSessionId === s.sessionId && s.dispatchBudget ? `<div class="hub-node-budget"><span class="hub-pill" title="此会话后代的派发额度，当前会话不计入">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${esc(s.sessionId)}">追加 8 个额度</button>` : ""}</div>` : ""}${hubNestedSessions(s, sessions)}
+    return `<article class="hub-task-card hub-dispatch-node ${needsUserInput(s) ? "is-high-alert" : ""} ${s.status === "queued" ? "is-queued" : ""}" style="${esc(providerStyle(s.provider))}" data-flow-session="${esc(s.sessionId)}" data-parent-session="${esc(s.parentSessionId || s.masterSessionId || "")}" title="${esc(preview)}">
+      <div class="hub-card-title"><strong><span class="hub-task-number">${esc(taskNumber || stageNumber(stage))}</span> ${esc(label)}</strong>${hubStatus(s)}</div>
+      <div class="hub-card-foot"><span class="hub-card-provider" title="${esc(s.providerLabel || providerInfo(s.provider)?.label || s.provider)}">${providerMark(s.provider, "tiny")}<span>${esc(providerInfo(s.provider)?.shortLabel || s.providerLabel || providerInfo(s.provider)?.label || s.provider)}</span></span><span class="hub-card-time">${esc(sessionTime(s))}</span><span class="hub-node-usage">${s.usage ? `${formatTokens(s.usage.total)} tokens` : ""}</span>${hubSessionActions(s)}</div>${wait ? `<div class="hub-node-dependency">${wait}</div>` : ""}
     </article>`;
   }
+
   function collaborationRuns(sessions) {
     const runs = [], byId = new Map(); let wave = 0, last = null;
     const masterId = sessions.find((s) => s.masterSessionId === s.sessionId || s.sessionRole === "master")?.sessionId;
@@ -2027,6 +2032,21 @@
     const usage = sumUsage(sessions);
     return usage ? `<span class="hub-token-total" title="${esc(usageTitle(usage))}">${usage.estimatedOnly ? "约 " : ""}${formatTokens(usage.total)} <small>tokens</small></span>${usage.input > 0 && !usage.estimatedOnly ? `<span class="hub-cache">缓存 ${usagePercent(usage.cacheRead, usage.input).toFixed(0)}%</span>` : ""}` : "";
   }
+  function renderDecisionReceipt(session) {
+    const decision = session.userDecision, masterDecision = session.masterDecision;
+    const title = decision ? "用户已选择，已告知主会话" : session.resolvedReason === "master" ? "主会话已处理" : "问题已结案";
+    const text = decision?.text || masterDecision?.decision || masterDecision?.note || (session.resolvedReason === "superseded" ? "主会话已继续处理后续任务" : "已标为已处理");
+    return `<section class="question-decision-receipt"><h3>✓ ${title}</h3><small>${esc(session.roleLabel || session.title)} · ${esc(formatRelativeTime(decision?.atMs || masterDecision?.atMs || session.completedAtMs))}</small><p>${esc(text)}</p><span>${decision ? "已按用户选择续接；决定将随主会话工具结果传回" : "旧问题已关闭，无需再次选择"}</span><button class="copy-btn" data-action="select" data-id="${esc(session.sessionId)}">查看会话 ↗</button></section>`;
+  }
+  function renderHubAttention(sessions) {
+    const attention = sessions.filter((item) => item.status === "waiting_input" && item.questionInfo).sort(compareSessions);
+    if (attention.length) return `<section class="hub-attention" aria-label="需要你处理"><header><h2>需要你处理 <span>${attention.length}</span></h2></header>${attention.map((item) => {
+      const q = questionDetails(item);
+      return `<article class="hub-attention-item" id="hub-attention-${esc(item.sessionId)}"><div class="hub-attention-meta"><strong>${esc(item.roleLabel || item.title)}</strong><span>${q.riskLevel === "normal" ? "待主会话确认" : "待用户确认"}</span></div><p class="hub-attention-question">${esc(q.question)}</p>${q.impact ? `<p class="hub-question-impact">${esc(q.impact)}</p>` : ""}${renderQuestionChoices(item)}<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${esc(item.sessionId)}">进入会话</button>${!item.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${esc(item.sessionId)}">标为已处理</button>` : ""}</div></article>`;
+    }).join("")}</section>`;
+    const latest = sessions.filter((item) => item.userDecision || item.resolvedReason).sort((a, b) => (b.userDecision?.atMs || b.completedAtMs || 0) - (a.userDecision?.atMs || a.completedAtMs || 0))[0];
+    return latest ? renderDecisionReceipt(latest) : '<section class="question-decision-receipt"><h3>✓ 暂无待处理事项</h3><p>任务状态与回收结果在调度图中同步。</p></section>';
+  }
   function renderHubRun(run, sessions, master = null) {
     const members = run.sessions.slice();
     if (master?.workflowStage && master.runId === run.id && !members.some((session) => sessionStage(session) === master.workflowStage)) members.unshift(master);
@@ -2050,12 +2070,25 @@
     }).join("");
     const preliminary = members.filter((session) => ["design", "review"].includes(sessionStage(session)));
     const acceptance = members.filter((session) => sessionStage(session) === "verify");
+    const nodes = tasks.length ? tasks : run.sessions;
+    const visible = nodes.slice(0, 4), ownerId = master?.sessionId || run.sessions[0]?.masterSessionId || "";
+    const height = Math.max(300, visible.length * 73 + 70);
+    const lines = visible.map((item, index) => {
+      const parentId = item.parentSessionId || item.masterSessionId;
+      if (!parentId || parentId !== ownerId) return "";
+      const y = 35 + index * 73 + 30;
+      return `<g style="${esc(providerStyle(item.provider))}" data-from="${esc(parentId)}" data-to="${esc(item.sessionId)}"><path class="hub-route ${item.status === "queued" ? "is-queued" : ""}" d="M228 170 C270 170 270 172 306 172 S380 ${y} 413 ${y}"/>${["completed", "failed", "interrupted"].includes(item.status) ? `<path class="hub-return" d="M683 ${y} L691 ${y} L691 ${height - 30} L128 ${height - 30} L128 242"/>` : ""}</g>`;
+    }).join("");
+    const currentRun = collaborationRuns(sessions).at(-1)?.id === run.id;
     return `<div class="hub-run-content" data-run="${esc(run.id)}"><div class="hub-stage-progress" aria-label="本轮阶段">${stepper}</div>
-      ${preliminary.length ? `<details class="hub-stage-records" data-preserve="stages-${esc(run.id)}" ${!tasks.length ? "open" : ""}><summary>方案与审核 · ${preliminary.length} 个会话</summary><div class="hub-task-grid">${preliminary.map((session) => hubTaskCard(session, { sessions })).join("")}</div></details>` : ""}
-      ${tasks.length ? `<div class="hub-task-summary"><strong>${tasks.length > 1 ? "并行任务" : "执行任务"}</strong><span>${tasks.filter((session) => session.status === "completed").length} 已完成</span>${hubCounts(tasks)}</div><div class="hub-task-grid">${tasks.slice(0, 8).map((session, i) => hubTaskCard(session, { taskNumber: `B${i + 1}`, sessions, tasks })).join("")}</div>${tasks.length > 8 ? `<details class="hub-overflow-tasks" data-preserve="more-${esc(run.id)}"><summary>+${tasks.length - 8} 个任务</summary><div class="hub-task-grid">${tasks.slice(8).map((session, i) => hubTaskCard(session, { taskNumber: `B${i + 9}`, sessions, tasks })).join("")}</div></details>` : ""}` : ""}
-      ${acceptance.length ? acceptance.map((session) => `<div class="hub-acceptance" style="${esc(providerStyle(session.provider))}" data-flow-session="${esc(session.sessionId)}"><span class="hub-acceptance-icon">✓</span><div><strong>${esc(stageLabel("verify"))}</strong><p>${providerMark(session.provider, "tiny")}${esc(providerInfo(session.provider)?.label || session.provider)} · ${esc(cleanHubTitle(session.roleLabel || session.title))}${session.usage ? ` · ${formatTokens(session.usage.total)} tokens` : ""} · ${esc(sessionTime(session))}</p>${[session.workspaceWarning, session.workspaceNotice, worktreeFeedback(session)].filter(Boolean).map((text) => `<div class="worktree-note">${esc(text)}</div>`).join("")}${hubNestedSessions(session, sessions)}</div>${hubStatus(session)}${hubSessionActions(session)}</div>`).join("") : tasks.length ? `<div class="hub-acceptance ${finished ? "is-done" : "is-future"}"><span class="hub-acceptance-icon">✓</span><div><strong>验收与整合</strong><p>${finished ? "主会话验收" : "等待执行完成后开始。"}</p></div><span>${finished ? "已完成" : "未开始"}</span></div>` : ""}
+      <div class="hub-command-grid ${currentRun ? "" : "is-history"}"><div class="hub-dispatch-map" style="--flow-height:${height}px"><div class="hub-flow-legend"><span>任务分发</span><span>结果回收</span></div><svg class="hub-flow-lines" viewBox="0 0 700 ${height}" preserveAspectRatio="none" aria-label="主会话与子会话任务流">${lines}</svg><div class="hub-master-node" data-master-id="${esc(ownerId)}"><header><img src="/favicon.png" alt="Clef"><strong>主会话</strong></header><p>${esc(cleanHubTitle(master?.title || run.sessions[0]?.masterTitle || "外部主会话"))}</p><small>${esc(sessions.find((item) => item.sessionId === ownerId)?.providerLabel || run.sessions[0]?.masterCaller || "外部主会话")}</small><span class="hub-pill ${finished ? "is-running" : ""}">${finished ? "✓ 已验收 · 本轮完成" : "↗ 调度中 · 等待结果"}</span></div><span class="hub-dispatch-cross"></span><span class="hub-dispatch-label">CLEF / DISPATCH</span><div class="hub-flow-tasks">${visible.map((item, index) => hubTaskCard(item, { taskNumber: `B${index + 1}`, sessions, tasks: nodes })).join("")}</div><div class="hub-flow-caption">任务摘要悬停查看 · 进入会话查看完整记录</div></div>${currentRun ? renderHubAttention(sessions) : ""}</div>
+      ${nodes.length > 4 ? `<details class="hub-overflow-tasks" data-preserve="more-${esc(run.id)}"><summary>+${nodes.length - 4} 个任务</summary><div class="hub-task-grid">${nodes.slice(4).map((item, index) => hubTaskCard(item, { taskNumber: `B${index + 5}`, sessions, tasks: nodes })).join("")}</div></details>` : ""}
+      ${preliminary.length && tasks.length ? `<details class="hub-stage-records" data-preserve="stages-${esc(run.id)}"><summary>方案与审核 · ${preliminary.length} 个会话</summary><div class="hub-task-grid">${preliminary.map((item) => hubTaskCard(item, { sessions })).join("")}</div></details>` : ""}
+      <div class="hub-result-summary"><strong>${finished ? "✓ 主会话验收" : "↳ 结果回收"}</strong><span>${nodes.filter((item) => item.status === "completed").length} / ${nodes.length} 项已完成${finished ? " · 本轮已整合" : " · 等待其余任务返回"}</span><button class="hub-text-button" data-action="select" data-id="${esc(ownerId || run.sessions[0]?.sessionId)}">查看执行记录 ↗</button></div>
+      ${acceptance.length ? `<details class="hub-stage-records" data-preserve="acceptance-${esc(run.id)}"><summary>验收与整合 · ${acceptance.length} 个会话</summary><div class="hub-task-grid">${acceptance.map((item) => hubTaskCard(item, { sessions })).join("")}</div></details>` : !finished && tasks.length ? '<div class="hub-acceptance is-future"><span>验收与整合</span><span>等待执行完成后开始。 · 未开始</span></div>' : ""}
     </div>`;
   }
+
   function hubRunDuration(run) {
     const start = Math.min(...run.sessions.map((s) => s.createdAtMs || s.turnStartedAtMs || 0));
     const end = run.sessions.some(isBusySession) ? Date.now() : Math.max(...run.sessions.map((s) => s.updatedAtMs || 0));
@@ -2067,12 +2100,8 @@
     const master = sessions.find((s) => s.sessionId === masterId);
     const provider = master?.provider || session.masterCaller || session.provider;
     const runs = collaborationRuns(sessions), current = runs.at(-1), attention = sessions.filter((s) => s.status === "waiting_input" && s.questionInfo).sort(compareSessions);
-    const html = `<header class="hub-summary"><div class="hub-summary-top"><div><h1><span class="status-dot ${esc(dotStatusClass(hubPrimarySession(sessions) || session))}"></span>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="hub-summary-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(providerInfo(provider)?.label || provider)} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code>${!master ? '<span class="hub-external-master">外部主会话</span>' : ""}</div></div><div class="hub-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button><button class="copy-btn" data-hub-action="diff">查看 diff</button><details class="hub-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></div><div class="hub-summary-bottom"><div class="hub-usage">${hubUsage(sessions)}<span class="hub-total-duration">累计耗时 <strong>${esc(formatDuration(sessions.reduce((total, item) => total + (isBusySession(item) && item.turnStartedAtMs ? Date.now() - item.turnStartedAtMs : item.lastDurationMs || 0), 0)))}</strong></span></div></div></header>
-      ${attention.length ? `<section class="hub-attention" aria-label="需要你处理"><header><h2>需要你处理 <span>${attention.length}</span></h2><span>汇总主会话与所有轮次中的待确认事项</span></header>${attention.map((s) => {
-        const q = questionDetails(s), run = runs.find((r) => r.sessions.some((item) => item.sessionId === s.sessionId));
-        return `<article class="hub-attention-item" id="hub-attention-${esc(s.sessionId)}"><div class="hub-attention-meta"><span class="chain-provider" style="${esc(providerStyle(s.provider))}">${esc(providerInfo(s.provider)?.label || s.provider)}</span><strong>${esc(cleanHubTitle(s.roleLabel || s.title))}</strong><span>${run ? `第 ${run.number} 轮` : "主会话"} · ${q.riskLevel === "normal" ? "待主会话确认" : "待用户确认"}</span></div><p class="hub-attention-question">${esc(q.question || "等待你的确认")}</p>${q.impact ? `<p class="hub-question-impact">${esc(q.impact)}</p>` : ""}${renderQuestionChoices(s)}<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${esc(s.sessionId)}">进入会话</button>${!s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${esc(s.sessionId)}">标为已处理</button>` : ""}</div></article>`;
-      }).join("")}</section>` : ""}
-      ${current ? `<section class="hub-current-run"><div class="hub-section-kicker">当前轮</div><header class="hub-run-heading"><h2>${esc(hubRunTitle(current))}</h2><span>${current.sessions.length} 个会话${hubRunDuration(current) ? ` · ${hubRunDuration(current)}` : ""}${current.sessions.some((s) => isBusySession(s)) ? " · 执行中" : ""}</span><div class="hub-usage">${hubUsage(current.sessions)}</div></header>${renderHubRun(current, sessions, master)}</section>` : '<p class="hub-empty">此主会话尚无子任务</p>'}
+    const html = `<header class="hub-summary"><div class="hub-summary-top"><div><h1><span class="status-dot ${esc(dotStatusClass(hubPrimarySession(sessions) || session))}"></span>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="hub-summary-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(providerInfo(provider)?.label || provider)} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code>${!master ? '<span class="hub-external-master">外部主会话</span>' : ""}</div></div><div class="hub-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button><button class="copy-btn" data-hub-action="diff">查看 diff</button><details class="hub-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></div><div class="hub-global-stats"><div><small>当前轮 · 第 ${current?.number || 0} 轮</small><strong>${current?.sessions.filter((item) => item.status === "completed").length || 0} / ${current?.sessions.length || 0}<span>任务完成</span></strong></div><div><small>任务状态</small><div class="hub-global-counts">${hubCounts(current?.sessions || sessions) || '<span class="hub-pill is-running">全部完成</span>'}</div></div><div><small>累计用量 · 缓存 ${sumUsage(sessions)?.cacheRead !== null && sumUsage(sessions)?.input > 0 ? usagePercent(sumUsage(sessions).cacheRead, sumUsage(sessions).input).toFixed(0) + "%" : "未知"}</small><strong>${sumUsage(sessions) ? formatTokens(sumUsage(sessions).total) : "未知"}<span>tokens</span></strong></div><div><small>本轮耗时 / 累计耗时</small><strong>${current ? hubRunDuration(current) : "—"}<span>/ ${esc(formatDuration(sessions.reduce((total, item) => total + (isBusySession(item) && item.turnStartedAtMs ? Date.now() - item.turnStartedAtMs : item.lastDurationMs || 0), 0)))}</span></strong></div></div></header>
+      ${current ? `<section class="hub-current-run"><div class="hub-section-kicker">当前轮</div><header class="hub-run-heading"><h2>${esc(hubRunTitle(current))}</h2><span>${current.sessions.length} 个会话${hubRunDuration(current) ? ` · ${hubRunDuration(current)}` : ""}${current.sessions.some((s) => isBusySession(s)) ? " · 执行中" : ""}</span><div class="hub-usage">${hubUsage(current.sessions)}</div></header>${renderHubRun(current, sessions, master)}</section>` : `<p class="hub-empty">${session.runMode === "direct" ? "直接 API · 仅对话，无子任务" : "此主会话尚无子任务"}</p>${renderHubAttention(sessions)}`}
       ${runs.length > 1 ? `<section class="hub-history"><h2>历史轮次 <span>${runs.length - 1}</span></h2>${runs.slice(0, -1).reverse().map((run) => `<details class="hub-history-run" data-preserve="history-${esc(run.id)}"><summary><strong>${esc(hubRunTitle(run))}</strong><span>${run.sessions.length} 个会话${hubRunDuration(run) ? ` · ${hubRunDuration(run)}` : ""}</span>${hubCounts(run.sessions)}<span>${sumUsage(run.sessions) ? formatTokens(sumUsage(run.sessions).total) + " tokens" : ""}</span></summary><div class="hub-history-content">${renderHubRun(run, sessions, master)}</div></details>`).join("")}</section>` : ""}`;
     const board = $("hub-board");
     const signature = JSON.stringify([sessions, state.providers, state.settings.workspaceConflictPolicy]);
@@ -2361,7 +2390,6 @@
       state.protocols = data.protocols;
       state.providerTemplates = data.templates || [];
       if (state.provider !== "all" && !settingsProviderIds().includes(state.provider)) state.provider = "all";
-      $("custom-provider-templates").innerHTML = '<button type="button" class="custom-template-option" data-custom-template="">空白服务商</button>' + state.providerTemplates.map((template) => `<button type="button" class="custom-template-option" data-custom-template="${esc(template.id)}">${esc(template.name)}</button>`).join("");
       Object.assign(DEFAULT_CATALOG, Object.fromEntries(state.installProviders.map((provider) => [provider.id, { label: provider.label, ...provider.catalog }])));
       Object.assign(DEFAULT_SETTINGS, { providers: Object.fromEntries(state.installProviders.map((provider) => [provider.id, {
         enabled: false, deep: { model: provider.catalog.defaultModel, effort: provider.catalog.defaultEffort },
@@ -2407,11 +2435,14 @@
 
   function formatEffortLabel(val) { return val ? `思考：${val}` : "思考强度：跟随默认"; }
   function newProviderChoices() {
-    return providerIds().map((provider) => ({ value: provider, provider, customProviderId: "", label: providerInfo(provider)?.label || provider }))
-      .concat((state.settings.customProviders || []).flatMap((custom) => compatibleDrivers(custom.protocol).map((driver) => ({
-        value: `custom:${custom.id}:${driver}`, provider: driver, customProviderId: custom.id,
-        label: `${custom.name} · ${providerInfo(driver)?.label || driver}`,
-        description: `${protocolLabel(custom.protocol)} · 由 ${providerInfo(driver)?.label || driver} 驱动`,
+    return providerIds().map((provider) => ({ value: provider, provider, runMode: "cli", customProviderId: "", label: providerInfo(provider)?.label || provider }))
+      .concat((state.settings.customProviders || []).flatMap((custom) => custom.runMode === "direct" ? [{
+        value: `custom:${custom.id}:direct`, provider: "direct", runMode: "direct", customProviderId: custom.id,
+        label: `${custom.name} · 直接 API`, description: "仅对话 · 无工具、无文件访问或修改",
+      }] : compatibleDrivers(custom.protocol).map((driver) => ({
+        value: `custom:${custom.id}:${driver}`, provider: driver, runMode: "cli", customProviderId: custom.id,
+        label: `${custom.name} · ${providerInfo(driver)?.label || driver} 驱动`,
+        description: `${protocolLabel(custom.protocol)} · 可使用工具`,
       }))));
   }
   function providerChoice(value) {
@@ -2424,7 +2455,7 @@
   function populateProviderChoices() {
     const select = $("new-provider"), choices = newProviderChoices(), previous = select.value;
     const last = state.newLastUsed;
-    const remembered = last.customProviderId ? `custom:${last.customProviderId}:${last.driver || last.provider}` : last.provider;
+    const remembered = last.customProviderId ? `custom:${last.customProviderId}:${last.runMode === "direct" ? "direct" : last.driver || last.provider}` : last.provider;
     select.innerHTML = choices.map((entry) => `<option value="${esc(entry.value)}">${esc(entry.label)}</option>`).join("");
     select.value = choices.some((entry) => entry.value === previous) ? previous : choices.some((entry) => entry.value === remembered) ? remembered : choices[0]?.value || "";
     populateNewChatControlsForProvider(select.value, { preserveModel: state.newChoice === select.value });
@@ -2520,7 +2551,7 @@
   function modelOptions(key, provider, desired, extraModels = []) {
     const list = [...modelList(key, provider)];
     for (const id of extraModels) if (!list.some((model) => model.id === id)) list.push({ id, label: id });
-    const options = [{ id: "", label: "跟随 CLI 默认" }, ...list.filter((m) => m.id !== "")];
+    const options = [{ id: "", label: key !== provider ? "请选择或输入模型" : "跟随 CLI 默认" }, ...list.filter((m) => m.id !== "")];
     const known = options.some((m) => m.id === desired);
     return options.map((m) => `<option value="${esc(m.id)}" ${m.id === desired ? "selected" : ""}>${esc(m.label || m.id || "跟随 CLI 默认")}</option>`).join("") +
       `<option value="__custom__" ${!known && desired ? "selected" : ""}>自定义模型…</option>`;
@@ -2535,7 +2566,7 @@
       supported = selected.efforts;
     } else {
       supported = custom ? [] : state.catalog?.[provider]?.efforts || DEFAULT_CATALOG[provider]?.efforts || [];
-      if (desired && !supported.includes(desired)) supported = [...supported, desired];
+      if (!custom && desired && !supported.includes(desired)) supported = [...supported, desired];
     }
     return [...new Set(["", ...supported])];
   }
@@ -2653,6 +2684,13 @@
     $("new-permission-button").innerHTML = `${newUiIcon(permissions.find((entry) => entry[0] === permission)?.[3] || "shield")}<span>${permissions.find((entry) => entry[0] === permission)?.[1] || "自动"}</span>${chevron}`;
     $("new-permission-button").classList.toggle("turbo", permission === "turbo");
     $("new-permission-menu").innerHTML = '<div class="new-menu-label">执行权限</div>' + permissions.map(([value, label, description, icon]) => newOption(value, label, { selected: value === permission, icon: newUiIcon(icon), description, kind: "permission", tone: value === "turbo" ? "turbo" : "" })).join("");
+    const direct = choice.runMode === "direct";
+    $("new-folder-button").closest(".new-folder-row")?.classList.toggle("hidden", direct);
+    $("new-permission-button").closest(".permission-picker")?.classList.toggle("hidden", direct);
+    $("new-project-name").disabled = direct;
+    if (direct) $("new-project-name").textContent = "Clef";
+    else updateNewDirectory();
+    $("new-capability-hint").textContent = direct ? "直接 API · 仅对话 · 无工具、无文件访问或修改" : "CLI 驱动 · 可读写文件、执行命令";
     renderNewModelOptions();
     syncNewSessionAvailability();
   }
@@ -2683,7 +2721,7 @@
   }
   function saveNewSessionLastUsed(choice, cwd, model) {
     state.newModelsByChoice[choice.value] = model;
-    state.newLastUsed = { provider: choice.provider, customProviderId: choice.customProviderId, driver: choice.provider, cwd, modelsByChoice: { ...state.newModelsByChoice } };
+    state.newLastUsed = { provider: choice.provider, customProviderId: choice.customProviderId, driver: choice.provider, runMode: choice.runMode, cwd: choice.runMode === "direct" ? state.newLastUsed.cwd || "" : cwd, modelsByChoice: { ...state.newModelsByChoice } };
     try { globalThis.localStorage?.setItem("clef.newSession.lastUsed", JSON.stringify(state.newLastUsed)); } catch {}
   }
   function newUiIcon(name) {
@@ -2819,33 +2857,69 @@
     </div>`;
   }
   function renderCustomProvider(cfg = {}, draft = "") {
-    const key = cfg.id || draft, protocol = cfg.protocol || state.protocols[0]?.id;
-    const drivers = compatibleDrivers(protocol);
-    const provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
-    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(cfg.id || "")}" data-models="${esc(JSON.stringify(cfg.models || []))}" data-driver="${esc(provider)}">
-      <div class="sp-hero">
-        <div class="sp-hero-title"><h2>${esc(cfg.name || "新增 API Key 服务商")}</h2><span class="cli-ver-pill">${esc(protocolLabel(protocol))}</span></div>
-        <button type="button" class="copy-btn danger-btn" data-action="remove-custom-provider">移除服务商</button>
-      </div>
-      <div class="scard">
-        <div class="scard-head"><div class="scard-title">连接与凭据</div></div>
-        <div class="custom-fields-grid">
-          <label class="zone-field"><span class="field-lbl">名称</span><input data-custom-field="name" maxlength="80" value="${esc(cfg.name || "")}" placeholder="如 DeepSeek / 自建中转" /></label>
-          <label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label>
-          <label class="zone-field"><span class="field-lbl">驱动 CLI</span><select data-custom-field="defaultDriver" ${drivers.length ? "" : "disabled"}>${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><span data-driver-hint class="form-hint">${drivers.length ? "" : esc(driverUnavailable(protocol))}</span></label>
-          <label class="zone-field"><span class="field-lbl">Base URL</span><input class="mono" data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com" /></label>
-          <label class="zone-field"><span class="field-lbl">API Key</span><input type="password" autocomplete="new-password" data-custom-field="apiKey" value="" placeholder="${cfg.hasApiKey ? "已保存 · 留空保留原密钥" : "输入 API Key"}" /></label>
-        </div>
-      </div>
-      <div class="scard">
-        <div class="scard-head">
-          <div><div class="scard-title">模型与思考强度预设</div><div class="scard-sub">「烧脑模式」与「劳工模式」仅为两组快捷模型预设，不限制执行权限（均可构建或出方案）；保存后可刷新接口模型</div></div>
-          <button type="button" class="copy-btn nowrap-btn" data-action="refresh-zone-models" ${key.startsWith("draft-") ? 'disabled title="请先保存服务商"' : ""}>↻ 刷新模型列表</button>
-        </div>
-        <div class="preset-grid">${presetFields(key, provider, cfg, "deep")}${presetFields(key, provider, cfg, "standard")}</div>
-      </div>
-      <details class="zone-advanced"><summary>高级配置（默认继承服务商配置）</summary><div class="advanced-inner">${advancedFields(key, provider, cfg, true)}</div></details>${guardrailsFields(cfg)}
+    const key = cfg.id || draft, protocol = cfg.protocol || "openai-responses", runMode = cfg.runMode || "cli";
+    const drivers = compatibleDrivers(protocol), provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
+    const field = (name, label, placeholder, value = "", type = "text") => `<label class="zone-field"><span class="field-lbl">${label}</span><input type="${type}" data-custom-field="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${name === "apiKey" ? 'autocomplete="new-password"' : ""}/><small class="custom-field-error" data-custom-error="${name}"></small></label>`;
+    const preset = presetFields(key, provider, cfg, "standard").replace('disabled title="请先保存服务商"', 'title="拉取模型列表"').replace('>模型</span>', '>默认模型</span>');
+    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(cfg.id || "")}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-models="${esc(JSON.stringify(cfg.models || []))}" data-driver="${esc(provider)}">
+      <div class="sp-hero"><div class="sp-hero-title"><h2>${esc(cfg.name || "新增服务商")}</h2><span class="cli-ver-pill">${esc(protocolLabel(protocol))}</span></div><button type="button" class="copy-btn danger-btn" data-action="remove-custom-provider">移除服务商</button></div>
+      <div class="custom-provider-layout"><div class="custom-provider-form"><div class="custom-form-heading"><h2>${esc(cfg.name || "新增服务商")}</h2><p>填写连接信息，并选择运行方式。</p></div><div class="custom-fields-grid">
+      ${field("name", "名称", "例如：团队模型服务", cfg.name)}
+      <label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label>
+      ${field("baseUrl", "Base URL", "https://api.example.com/v1", cfg.baseUrl)}
+      ${field("apiKey", "API Key", cfg.hasApiKey ? "已保存 · 留空保留原密钥" : "输入 API Key", "", "password")}
+      <label class="zone-field custom-model-list"><span class="field-lbl">模型 <small>拉取列表或手动填写，以空格或逗号分隔</small></span><span class="zone-field-row"><input data-custom-field="models" value="${esc((cfg.models || []).join(", "))}" placeholder="输入模型 ID，或拉取模型列表"/><button type="button" class="copy-btn" data-action="refresh-zone-models">↻ 拉取模型</button></span></label></div>
+      <div class="custom-default-model">${preset}<small class="custom-field-error" data-custom-error="model"></small></div>
+      <h3 class="custom-mode-title">运行方式</h3><select class="hidden" data-custom-field="runMode"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select><div class="custom-mode-cards"><button type="button" data-action="set-run-mode" data-run-mode="cli" class="${runMode === "cli" ? "selected" : ""}">使用 CLI 驱动<small>文件、命令与对话</small></button><button type="button" data-action="set-run-mode" data-run-mode="direct" class="${runMode === "direct" ? "selected" : ""}">不使用 CLI，直接 API 请求<small>仅对话 · 无工具</small></button></div>
+      <div data-cli-driver class="custom-cli-driver ${runMode === "direct" ? "hidden" : ""}"><label class="zone-field"><span class="field-lbl">驱动 CLI</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select></label><small class="custom-field-error" data-custom-error="defaultDriver"></small><p data-driver-hint class="form-hint">${renderCustomDriverHint(protocol)}</p><button type="button" class="link-btn" data-action="manage-provider-driver">管理执行端 ↗</button></div>
+      <div class="custom-capability-note" data-custom-capability>${runMode === "direct" ? "仅对话，无工具与文件修改。Clef 自身调用模型 API，不执行命令、不派发子任务。" : "CLI 驱动可读写文件、执行命令。API Key 与模型交给所选 CLI，沿用该 CLI 的权限设置。"}</div><details class="zone-advanced custom-cli-advanced ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><summary>CLI 权限与高级配置（默认继承）</summary><div class="advanced-inner">${advancedFields(key, provider, cfg, true)}${guardrailsFields(cfg)}</div></details><div class="custom-test-actions"><small>点击测试才发请求，会产生少量模型用量。</small><button type="button" class="copy-btn" data-action="test-custom-provider">测试连接</button></div></div>
+      <aside class="custom-provider-preview"><h3>新建会话中的选择器</h3><p>按服务商与运行方式标识能力。</p><div class="custom-choice-preview" data-custom-preview>${renderCustomChoicePreview(cfg.name, runMode, provider)}</div><section class="custom-connection-result hidden" data-custom-test-result role="status"></section><div class="custom-preview-note">运行方式变更只影响新会话；已有会话保留创建时的方式。直接 API 仅支持纯文本对话、停止与多轮续接。</div></aside></div>
     </div>`;
+  }
+  function renderCustomDriverHint(protocol) {
+    return settingsProviderIds().filter((id) => id !== "antigravity").map((id) => {
+      const compatible = providerInfo(id)?.customProtocols?.includes(protocol);
+      return compatible && state.settings.providers[id]?.enabled ? "" : `${providerInfo(id)?.label || id}：${compatible ? "尚未启用" : "协议不兼容"}`;
+    }).filter(Boolean).join(" · ");
+  }
+  function renderCustomChoicePreview(name, mode, provider) {
+    return `<span class="custom-preview-group">API Key 服务商</span><strong>${esc(name || "服务商名称")}</strong><small>${mode === "direct" ? "直接 API · 仅对话" : `${esc(providerInfo(provider)?.label || "未选择 CLI")} 驱动 · 可使用工具`}</small><p>${mode === "direct" ? "无工具、无文件访问或修改；新建时无需目录与权限。" : "新建时可选工作目录、权限、模型与思考强度。"}</p>`;
+  }
+  function collectCustomProvider(card, validate = true, forModels = false) {
+    const value = (key) => card.querySelector(`[data-custom-field="${key}"]`).value.trim();
+    const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey", "defaultDriver", "runMode"].map((key) => [key, value(key)]));
+    const standard = collectPreset(card.querySelector('[data-mode="standard"]'));
+    const errors = {};
+    if (!fields.name || fields.name.length > 80) errors.name = "请填写 1–80 字符的名称";
+    try { const url = new URL(fields.baseUrl); if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw 0; } catch { errors.baseUrl = "请输入不含凭据的完整 HTTP(S) 地址"; }
+    if ((!fields.apiKey && card.dataset.hasApiKey !== "true") || /[\x00-\x20\x7f]/.test(fields.apiKey) || fields.apiKey.length > 4096) errors.apiKey = "请填写不含空白的 API Key";
+    if (standard.model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(standard.model)) errors.model = "模型 ID 格式无效";
+    if (!forModels && (fields.runMode === "direct" || fields.protocol === "openai-responses") && !standard.model) errors.model = "请填写默认模型";
+    if (fields.runMode === "cli" && !compatibleDrivers(fields.protocol).includes(fields.defaultDriver)) errors.defaultDriver = "请选择已启用且协议兼容的 CLI";
+    for (const key of ["name", "baseUrl", "apiKey", "model", "defaultDriver"]) {
+      const node = card.querySelector(`[data-custom-error="${key}"]`);
+      if (node) node.textContent = validate ? errors[key] || "" : "";
+      const input = card.querySelector(`[data-custom-field="${key}"]`);
+      if (input) input.setAttribute("aria-invalid", String(validate && Boolean(errors[key])));
+    }
+    if (validate && Object.keys(errors).length) throw new Error(Object.values(errors).join("；"));
+    return { ...fields, models: [...new Set(value("models").split(/[,;\s]+/).filter(Boolean))], standard,
+      ...(fields.runMode === "cli" ? { permissionMode: card.querySelector('[data-zone-field="permissionMode"]').value,
+        defaultCwd: card.querySelector('[data-zone-field="defaultCwd"]').value.trim(),
+        allowMasterOrchestration: card.querySelector('[data-zone-field="allowMasterOrchestration"]').value === "inherit" ? null : card.querySelector('[data-zone-field="allowMasterOrchestration"]').value === "true",
+        guardrails: { enabled: card.querySelector('[data-guardrails-enabled]').checked, text: card.querySelector('[data-guardrails-text]').value } } : {}),
+      ...(card.dataset.customId ? { id: card.dataset.customId } : {}) };
+  }
+  function updateCustomProvider(card) {
+    const field = (name) => card.querySelector(`[data-custom-field="${name}"]`), mode = field("runMode").value;
+    for (const button of card.querySelectorAll('[data-action="set-run-mode"]')) button.classList.toggle("selected", button.dataset.runMode === mode);
+    for (const node of card.querySelectorAll("[data-cli-driver]")) node.classList.toggle("hidden", mode === "direct");
+    card.querySelector("[data-custom-capability]").textContent = mode === "direct" ? "仅对话，无工具与文件修改。Clef 自身调用模型 API，不执行命令、不派发子任务。" : "CLI 驱动可读写文件、执行命令。API Key 与模型交给所选 CLI，沿用该 CLI 的权限设置。";
+    card.querySelector("[data-custom-preview]").innerHTML = renderCustomChoicePreview(field("name").value, mode, field("defaultDriver").value);
+    if (card.querySelector("[data-custom-test-result]").dataset.testedAt) {
+      card.dataset.testStale = "1";
+      const stale = card.querySelector("[data-test-stale]"); if (stale) stale.textContent = "输入已更改，修正后请重新测试。";
+    }
   }
   function cliMarkIcon(id) {
     const paths = {
@@ -2925,7 +2999,7 @@
       const value = (field) => card.querySelector(`[data-custom-field="${field}"]`)?.value || "";
       const name = value("name") || "新服务商", id = card.dataset.zone;
       const saved = state.settings.customProviders.find((item) => item.id === id);
-      return `<div class="cli-custom-card"><div class="cli-identity"><span class="cli-mark cli-custom-mark">${cliMarkIcon("")}</span><div><div class="cli-name">${esc(name)} <span class="cli-pill">${esc(protocolLabel(value("protocol")))}</span></div><span class="cli-caption">${esc(value("baseUrl"))} · API Key ${saved?.hasApiKey || value("apiKey") ? "已配置" : "未配置"}</span></div></div><div class="cli-custom-meta"><span>由 ${providerMark(value("defaultDriver"), "tiny")} ${esc(providerInfo(value("defaultDriver"))?.label || "未启用兼容端")} 驱动</span>${cliButton("配置 ›", "detail", id, "", "")}</div></div>`;
+      return `<div class="cli-custom-card"><div class="cli-identity"><span class="cli-mark cli-custom-mark">${cliMarkIcon("")}</span><div><div class="cli-name">${esc(name)} <span class="cli-pill">${esc(protocolLabel(value("protocol")))}</span></div><span class="cli-caption">${esc(value("baseUrl"))} · API Key ${saved?.hasApiKey || value("apiKey") ? "已配置" : "未配置"}</span></div></div><div class="cli-custom-meta"><span>${value("runMode") === "direct" ? "直接 API · 仅对话" : `由 ${providerMark(value("defaultDriver"), "tiny")} ${esc(providerInfo(value("defaultDriver"))?.label || "未启用兼容端")} 驱动 · 可使用工具`}</span>${cliButton("配置 ›", "detail", id, "", "")}</div></div>`;
     }).join("") : '<div class="cli-custom-empty">还没有 API Key 服务商<span class="cli-caption">可先配置服务商，使用时需启用兼容 CLI。</span></div>';
   }
   async function cliRequest(path, body) {
@@ -3043,6 +3117,7 @@
     for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) card.classList.toggle("is-active-panel", card.dataset.zone === state.settingsDetail);
     const open = tab === "providers" && Boolean(state.settingsDetail);
     $("cli-detail-drawer").classList.toggle("hidden", !open);
+    $("cli-detail-drawer").classList.toggle("is-custom-provider", open && !settingsProviderIds().includes(state.settingsDetail));
     $("cli-drawer-shade").classList.toggle("hidden", !open);
     if (open) {
       const key = state.settingsDetail, info = providerInfo(key), card = [...document.querySelectorAll(".provider-zone-card[data-zone]")].find((item) => item.dataset.zone === key);
@@ -3357,10 +3432,7 @@
         if (key === "claude") Object.assign(payload.providers[key], { authMode: card.querySelector('[data-zone-field="authMode"]').value, proxyGuard: collectProxyGuard(card) });
         if (key === "dsh") payload.providers[key].allowSessionLogUpload = card.querySelector('[data-zone-field="allowSessionLogUpload"]').checked;
       }
-      payload.customProviders = [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")].map((card) => {
-        const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey", "defaultDriver"].map((key) => [key, card.querySelector(`[data-custom-field="${key}"]`).value.trim()]));
-        return { ...fields, models: JSON.parse(card.dataset.models || "[]"), ...collectProfile(card), ...(card.dataset.customId ? { id: card.dataset.customId } : {}) };
-      });
+      payload.customProviders = [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")].map((card) => collectCustomProvider(card));
       const res = await apiPost("/api/settings", payload);
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
@@ -3557,23 +3629,10 @@
   $("btn-settings-back").addEventListener("click", backToList);
   $("btn-new-back").addEventListener("click", backToList);
   $("btn-add-custom-provider").addEventListener("click", () => {
-    $("custom-provider-picker").showModal();
-  });
-  $("custom-provider-templates").addEventListener("click", (event) => {
-    const choice = event.target.closest("[data-custom-template]");
-    if (!choice) return;
-    $("custom-provider-picker").close();
-    const draftKey = `draft-${Date.now()}`;
-    const wrap = document.createElement("div");
-    const template = state.providerTemplates.find((entry) => entry.id === choice.dataset.customTemplate);
-    const { id: _templateId, ...defaults } = template || {};
-    wrap.innerHTML = renderCustomProvider(defaults, draftKey);
+    const draftKey = `draft-${Date.now()}`, wrap = document.createElement("div");
+    wrap.innerHTML = renderCustomProvider({}, draftKey);
     const card = wrap.firstElementChild;
-    if (card) {
-      $("settings-custom-providers-body").appendChild(card);
-      applySettingsTab(draftKey);
-      renderCliOverview();
-    }
+    if (card) { $("settings-custom-providers-body").appendChild(card); applySettingsTab(draftKey); renderCliOverview(); }
   });
   $("settings-nav")?.addEventListener("click", (event) => {
     const btn = event.target.closest("[data-settings-tab]");
@@ -3584,6 +3643,7 @@
     desktopFeedback("已重置未保存的修改");
   });
   function updateZoneNotice(card) {
+    if (card.classList.contains("custom-provider-card")) { updateCustomProvider(card); return; }
     const permission = card.querySelector('[data-zone-field="permissionMode"]').value || "auto";
     for (const seg of card.querySelectorAll(".perm-seg[data-permission]")) {
       seg.classList.toggle("active", seg.dataset.permission === permission);
@@ -3606,6 +3666,22 @@
       state.settingsDetail = "";
       applySettingsTab("providers");
       renderCliOverview();
+      return;
+    }
+    const mode = event.target.closest('[data-action="set-run-mode"]');
+    if (mode) { card.querySelector('[data-custom-field="runMode"]').value = mode.dataset.runMode; updateCustomProvider(card); renderCliOverview(); return; }
+    if (event.target.closest('[data-action="manage-provider-driver"]')) { state.settingsDetail = ""; applySettingsTab("providers"); return; }
+    const connection = event.target.closest('[data-action="test-custom-provider"]');
+    if (connection) {
+      const result = card.querySelector("[data-custom-test-result]");
+      try {
+        const config = collectCustomProvider(card); connection.disabled = true; card.dataset.testStale = "";
+        result.classList.remove("hidden"); result.textContent = "连接测试中…";
+        const response = await apiPost("/api/provider/test", { provider: config }); const data = await response.json();
+        result.dataset.testedAt = String(data.testedAtMs || Date.now());
+        result.innerHTML = `<h3>上次连接测试 · ${data.ok ? "成功" : "未通过"}</h3><p>${esc(config.baseUrl)}</p><p>${esc(config.runMode === "direct" ? "直接 API" : config.defaultDriver)} · ${esc(formatDuration(data.durationMs || 0))}</p><p>${esc(data.message || data.error)}</p><small data-test-stale>${card.dataset.testStale ? "输入已更改，修正后请重新测试。" : "以本次测试时的配置为准"}</small>`;
+      } catch (error) { result.classList.remove("hidden"); result.textContent = error.message; }
+      finally { connection.disabled = false; }
       return;
     }
     const permSeg = event.target.closest('[data-action="pick-zone-permission"]');
@@ -3631,7 +3707,15 @@
     if (refresh) {
       refresh.disabled = true;
       try {
-        const data = await loadModelCatalog({ provider: card.dataset.driver, customProviderId: card.dataset.customId || "" }, true);
+        let data;
+        if (card.classList.contains("custom-provider-card")) {
+          const response = await apiPost("/api/provider/models", { provider: collectCustomProvider(card, true, true) });
+          const models = await response.json(); if (!response.ok || !models.ok) throw new Error(models.error || "模型拉取失败");
+          state.modelCatalog[card.dataset.zone] = { models: models.models, updatedAtMs: Date.now(), stale: false };
+          card.dataset.models = JSON.stringify(models.models.map((item) => item.id));
+          card.querySelector('[data-custom-field="models"]').value = models.models.map((item) => item.id).join(", ");
+          data = { catalog: { [card.dataset.zone]: state.modelCatalog[card.dataset.zone] } };
+        } else data = await loadModelCatalog({ provider: card.dataset.driver }, true);
         for (const preset of card.querySelectorAll(".model-preset")) {
           const current = collectPreset(preset), select = preset.querySelector("[data-model-select]");
           select.innerHTML = modelOptions(card.dataset.zone, card.dataset.driver, current.model);
@@ -3661,6 +3745,7 @@
   function handleZoneChange(event) {
     const card = event.target.closest(".provider-zone-card");
     if (!card) return;
+    if (card.classList.contains("custom-provider-card") && event.target.matches('[data-custom-field="protocol"], [data-custom-field="baseUrl"]')) delete state.modelCatalog[card.dataset.zone];
     if (event.target.matches('[data-custom-field="protocol"]')) {
       const drivers = compatibleDrivers(event.target.value), select = card.querySelector('[data-custom-field="defaultDriver"]');
       const previous = select.value;
@@ -3668,17 +3753,24 @@
       select.value = drivers.includes(previous) ? previous : drivers[0] || "";
       select.disabled = !drivers.length;
       card.dataset.driver = select.value;
-      card.querySelector("[data-driver-hint]").textContent = drivers.length ? "" : driverUnavailable(event.target.value);
+      card.querySelector("[data-driver-hint]").textContent = renderCustomDriverHint(event.target.value);
       const pill = card.querySelector(".cli-ver-pill");
       if (pill) pill.textContent = protocolLabel(event.target.value);
     }
     if (event.target.matches('[data-custom-field="defaultDriver"]')) card.dataset.driver = event.target.value;
+    if (event.target.matches('[data-custom-field="models"]')) {
+      const models = event.target.value.split(/[,;\s]+/).filter(Boolean);
+      card.dataset.models = JSON.stringify(models);
+      state.modelCatalog[card.dataset.zone] = { models: models.map((id) => ({ id, label: id, efforts: [] })) };
+      const preset = card.querySelector('[data-mode="standard"]'), current = collectPreset(preset);
+      preset.querySelector('[data-model-select]').innerHTML = modelOptions(card.dataset.zone, card.dataset.driver, current.model, models);
+    }
     if (event.target.matches('[data-custom-field="name"]')) {
       const h2 = card.querySelector(".sp-hero-title h2");
       if (h2) h2.textContent = event.target.value.trim() || "新增 API Key 服务商";
       renderCliOverview();
     }
-    if (event.target.matches("[data-model-select], [data-model-custom], [data-custom-field=protocol], [data-custom-field=defaultDriver]")) {
+    if (event.target.matches("[data-model-select], [data-model-custom], [data-custom-field=protocol], [data-custom-field=baseUrl], [data-custom-field=defaultDriver]")) {
       for (const preset of card.querySelectorAll(".model-preset")) {
         const current = collectPreset(preset);
         preset.querySelector("[data-model-custom]").classList.toggle("hidden", preset.querySelector("[data-model-select]").value !== "__custom__");
@@ -3781,7 +3873,7 @@
       state.composerSending = false;
       if (sendBtn) {
         sendBtn.disabled = isBusySession(getSelectedSession()) && !canQueueSession(getSelectedSession());
-        sendBtn.textContent = isBusySession(getSelectedSession()) ? "排队发送" : "发送续接";
+        sendBtn.textContent = isBusySession(getSelectedSession()) ? getSelectedSession()?.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
       }
       for (const btn of $("detail-alert")?.querySelectorAll(".quick-reply-btn") || []) btn.disabled = false;
       if (sourceBtn) {
@@ -4445,12 +4537,12 @@
     error.classList.add("hidden");
     try {
       const modelVal = $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value;
-      const choice = providerChoice($("new-provider").value), cwd = $("new-cwd").value.trim();
+      const choice = providerChoice($("new-provider").value), cwd = choice.runMode === "direct" ? "" : $("new-cwd").value.trim();
       if (!choice.provider) throw new Error("暂无兼容执行端");
       const response = await apiPost("/api/start", {
         provider: choice.provider,
         customProviderId: choice.customProviderId,
-        permissionMode: $("new-permission").value,
+        ...(choice.runMode === "direct" ? {} : { permissionMode: $("new-permission").value }),
         prompt: $("new-prompt").value.trim(),
         cwd,
         title: $("new-title").value.trim(),

@@ -36,7 +36,7 @@ class Element {
       this.value = (this.options.find((m) => m.selected) || this.options[0])?.value || "";
     } else if (this.id === "provider-filters") {
       parseFormHTML(this, value); groups.provider = this.children;
-    } else if (this.id.startsWith("new-") || this.id === "hub-board" || this.id === "settings-cli-table" || this.id === "settings-custom-list" || this.id === "custom-provider-templates" || this.classList.contains("sp-hero-actions") || value.includes("provider-zone-card")) parseFormHTML(this, value);
+    } else if (this.id.startsWith("new-") || this.id === "hub-board" || this.id === "settings-cli-table" || this.id === "settings-custom-list" || this.classList.contains("custom-connection-result") || this.classList.contains("sp-hero-actions") || value.includes("provider-zone-card")) parseFormHTML(this, value);
   }
   get innerHTML() { return this._html || ""; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
@@ -216,7 +216,7 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/providers") return response({ ok: true, allProviders: [...PROVIDER_IDS.map((id) => getDescriptor(id)), { ...getDescriptor("codex"), id: "fake", label: "Fixture Driver" }], providers: [
     ...PROVIDER_IDS.filter((id) => window.__testUi?.state?.settings?.providers?.[id]?.enabled ?? !getDescriptor(id).experimental).map((id) => ({ ...getDescriptor(id), enabled: true })),
     { ...getDescriptor("codex"), id: "fake", enabled: true, aliases: [], label: "Fixture Driver", customProtocols: ["anthropic"], capabilities: { ...getDescriptor("codex").capabilities, master: false } },
-  ], templates: CUSTOM_PROVIDER_TEMPLATES, protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
+  ], templates: [], protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
   if (url.pathname === "/api/settings") {
     const settings = {
       customProviders: [{ id: "fixture-custom", name: "Fixture Messages", protocol: "anthropic", defaultDriver: "claude", baseUrl: "https://fixture.invalid", hasApiKey: true, apiKeyMasked: "••••••••", deep: { model: "custom-plan", effort: "" }, standard: { model: "custom-build", effort: "" } }],
@@ -242,6 +242,8 @@ const fetch = async (path, options = {}) => {
       "fixture-custom": { models: [{ id: "custom-plan", efforts: [] }, { id: "custom-build", efforts: [] }] },
     } });
   }
+  if (url.pathname === "/api/provider/test") return response({ ok: true, message: "直接 API 请求成功", durationMs: 200, testedAtMs: Date.now() });
+  if (url.pathname === "/api/provider/models") return response({ ok: true, models: [{ id: "pulled-model", efforts: ["low", "high"] }] });
   if (url.pathname === "/api/proxy-test") return response({ ok: true, region: "US" });
   if (url.pathname === "/api/bridge-info") return response({ port: 43917, pid: 123, codexHome: "/fixture", authHardened: true });
   if (url.pathname === "/api/integrations/toggle") { integrationEnabled = JSON.parse(options.body).enabled; return response({ ok: true }); }
@@ -258,8 +260,8 @@ function boot(search = "", width = 1300, { persist = false } = {}) {
   window.innerWidth = width;
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
-  const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, loadProviderTasks };})();");
+  const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -541,10 +543,8 @@ assert(customCard.querySelector('[data-custom-field="apiKey"]').placeholder.incl
 assert(customCard.querySelector(".zone-advanced") && !customCard.querySelector(".zone-advanced").open);
 assert(customCard.querySelector('[data-custom-field="protocol"]').children.length === 3);
 await $("btn-add-custom-provider").emit("click");
-assert($("custom-provider-picker").open);
-assert.equal($("settings-custom-providers-body").querySelectorAll(".custom-provider-card").length, 1, "opening the picker does not create a draft");
-await $("custom-provider-templates").querySelector('[data-custom-template=""]').emit("click");
-assert(!$("custom-provider-picker").open);
+assert(!html.includes('id="custom-provider-picker"'));
+assert.equal($("settings-custom-providers-body").querySelectorAll(".custom-provider-card").length, 2, "add opens a blank form directly");
 const added = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
 assert.notEqual(added, customCard);
 added.querySelector('[data-custom-field="name"]').value = "New responses";
@@ -568,21 +568,28 @@ assert.equal(saved.customProviders[0].apiKey, ""); assert.equal(saved.customProv
 assert.equal(saved.customProviders[1].standard.model, "new-custom");
 assert.equal(saved.customProviders[0].defaultDriver, "fake");
 assert.equal(saved.customProviders[1].defaultDriver, "codex");
+const requestCountBeforeDirect = requests.filter((item) => item.path === "/api/provider/test").length;
 await $("btn-add-custom-provider").emit("click");
-await $("custom-provider-templates").querySelector('[data-custom-template="deepseek"]').emit("click");
-assert(!html.includes('id="custom-provider-template"'), "the navigation has no template select");
-const deepseek = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
-assert.equal(deepseek.querySelector('[data-custom-field="name"]').value, "DeepSeek");
-assert.equal(deepseek.querySelector('[data-custom-field="protocol"]').value, "anthropic");
-assert.equal(deepseek.querySelector('[data-custom-field="baseUrl"]').value, "https://api.deepseek.com/anthropic");
-assert.equal(deepseek.querySelector('[data-custom-field="defaultDriver"]').value, "claude");
-assert.equal(deepseek.querySelector('[data-custom-field="apiKey"]').value, "");
-assert.equal(deepseek.querySelector('[data-mode="deep"]').querySelector('[data-model-select]').value, "deepseek-v4-pro");
-assert.equal(deepseek.querySelector('[data-mode="standard"]').querySelector('[data-model-select]').value, "deepseek-flash");
+const directCard = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
+assert.equal(directCard.querySelector('[data-custom-field="name"]').value, "");
+assert.equal(requests.filter((item) => item.path === "/api/provider/test").length, requestCountBeforeDirect);
+directCard.querySelector('[data-custom-field="name"]').value = "Direct fixture";
+directCard.querySelector('[data-custom-field="protocol"]').value = "openai-chat";
+await directCard.querySelector('[data-custom-field="protocol"]').emit("change");
+await directCard.querySelector('[data-run-mode="direct"]').emit("click");
+directCard.querySelector('[data-custom-field="baseUrl"]').value = "https://direct.invalid/v1";
+directCard.querySelector('[data-custom-field="apiKey"]').value = "fixture-direct-key";
+directCard.querySelector('[data-mode="standard"]').querySelector('[data-model-select]').value = "__custom__";
+directCard.querySelector('[data-mode="standard"]').querySelector('[data-model-custom]').value = "direct-model";
+assert(directCard.querySelector('[data-cli-driver]').classList.contains("hidden"));
+await directCard.querySelector('[data-action="test-custom-provider"]').emit("click");
+assert(directCard.querySelector('[data-custom-test-result]').innerHTML.includes("上次连接测试"));
+await directCard.querySelector('[data-custom-field="baseUrl"]').emit("input");
+assert(directCard.querySelector('[data-test-stale]').textContent.includes("已更改"));
 await $("btn-save-settings").emit("click");
-const templateSaved = JSON.parse(requests.filter((request) => request.path === "/api/settings" && request.method === "POST").at(-1).body).customProviders.find((provider) => provider.name === "DeepSeek");
-assert.deepEqual(templateSaved.models, ["deepseek-v4-pro", "deepseek-flash"]);
-assert.equal(templateSaved.apiKey, "");
+const directSaved = JSON.parse(requests.filter((item) => item.path === "/api/settings" && item.method === "POST").at(-1).body).customProviders.find((item) => item.name === "Direct fixture");
+assert.equal(directSaved.runMode, "direct"); assert.equal(directSaved.standard.model, "direct-model");
+console.log("PASS UI v4 providers: direct blank form, CLI compatibility, direct mode, explicit connection test, previous-test stale state and saved mode/model");
 await window.__agentBridgeNewSession();
 window.__testUi.state.settings.customProviders.push({ id: "chat", name: "Chat", protocol: "openai-chat", defaultDriver: "", deep: { model: "chat-model", effort: "" }, standard: { model: "chat-model", effort: "" } });
 window.__testUi.populateProviderChoices();
@@ -898,10 +905,10 @@ const board = $("hub-board").innerHTML;
 assert($("list-items").innerHTML.includes(`style="--provider-color:var(--provider-codex, ${getDescriptor("codex").color})" title="Codex">`), "root provider wins over its desktop caller");
 assert.equal($("hub-board").querySelectorAll(".hub-attention-item").length, 4, "master, current, historical and normal-risk questions are actionable");
 assert(board.includes("确认主会话方案？") && !board.includes('&quot;question&quot;:'));
-assert(board.slice(board.indexOf('<section class="hub-attention"'), board.indexOf('<section class="hub-current-run"')).includes("普通问题交给主会话"));
+assert(board.includes("普通问题交给主会话") && board.includes("hub-command-grid"));
 assert(board.includes("待主会话确认") && !board.includes("派发 0/") && !board.includes("hub-descendants"));
 assert.equal($("hub-board").querySelectorAll(".hub-stage-progress").length, 2);
-assert.equal($("hub-board").querySelectorAll(".hub-flow-lines").length, 0);
+assert.equal($("hub-board").querySelectorAll(".hub-flow-lines").length, 2);
 assert($("hub-board").querySelectorAll(".hub-task-grid").length >= 2);
 assert.equal($("hub-board").querySelectorAll(".hub-stage-step").length, 8);
 assert(board.includes('data-hub-action="highlight" data-id="pane-1">等 B'));

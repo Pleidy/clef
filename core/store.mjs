@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { addUsage } from "./usage-math.mjs";
 import { randomUUID } from "node:crypto";
 import { resolvePermissionMode } from "./permissions.mjs";
 import {
@@ -16,7 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
 import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
 import {
-  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isPidAlive
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isPidAlive
 } from "./store-base.mjs";
 export * from "./store-base.mjs";
 
@@ -88,7 +89,7 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
     .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
     .map((p) => ({
-      id: p.id, name: String(p.name || ""), protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "", baseUrl: String(p.baseUrl || ""),
+      id: p.id, name: String(p.name || ""), runMode: p.runMode === "direct" ? "direct" : "cli", protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "", baseUrl: String(p.baseUrl || ""),
       apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
       deep: { model: p.deep?.model ?? p.plan?.model ?? p.model ?? "", effort: p.deep?.effort ?? p.plan?.effort ?? p.effort ?? "" },
       standard: { model: p.standard?.model ?? p.build?.model ?? p.model ?? "", effort: p.standard?.effort ?? p.build?.effort ?? p.effort ?? "" },
@@ -99,6 +100,7 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
       models: Array.isArray(p.models) ? p.models.filter((m) => typeof m === "string") : [],
     }));
   for (const custom of customProviders) {
+    if (custom.runMode === "direct") continue;
     const drivers = driversForProtocol(custom.protocol).filter((id) => providers[id].enabled);
     if (!custom.defaultDriver) custom.defaultDriver = drivers[0] || "";
     else if (!drivers.includes(custom.defaultDriver)) custom.defaultDriver = "";
@@ -161,10 +163,11 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       if (!item.defaultCwd) delete item.defaultCwd;
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
+      item.runMode = item.runMode === "direct" ? "direct" : "cli";
       const drivers = driversForProtocol(item.protocol).filter((id) => merged.providers[id].enabled);
       item.defaultDriver = patch.defaultDriver ?? previous?.defaultDriver ?? drivers[0] ?? "";
       if (!CUSTOM_PROTOCOLS.includes(item.protocol)) throw new Error("无效的服务商协议");
-      if (typeof item.defaultDriver !== "string" || (item.defaultDriver && !drivers.includes(item.defaultDriver))) {
+      if (item.runMode === "cli" && (typeof item.defaultDriver !== "string" || (item.defaultDriver && !drivers.includes(item.defaultDriver)))) {
         throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
       }
       item.apiKey = typeof patch.apiKey === "string" && patch.apiKey !== "" ? patch.apiKey : previous?.apiKey || "";
@@ -310,7 +313,7 @@ export function isTurnActive(live, meta) {
   if (live?.status === "queued") return { active: true, status: "queued", pid: null };
   const now = Date.now();
   if (["starting", "running", "interrupting"].includes(live?.status)) {
-    const active = live.pid ? isPidAlive(live.pid) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
+    const active = live.runMode === "direct" ? true : live.pid ? isPidAlive(live.pid) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
     return { active, status: live.status, pid: live.pid || null };
   }
   return { active: meta?.status === "starting" && now - (meta.updatedAtMs || meta.turnStartedAtMs || 0) < 30_000 && live?.turnId !== meta.activeTurnId, status: "starting" };
@@ -387,7 +390,7 @@ export function isPlatformMaster(session) {
 }
 
 export function canQueueSession(session) {
-  return Boolean(session && !session.readonlyNative && (!session.masterSessionId || isPlatformMaster(session)));
+  return Boolean(session && session.runMode !== "direct" && !session.readonlyNative && (!session.masterSessionId || isPlatformMaster(session)));
 }
 
 export function queuePath(sessionId) {
@@ -497,7 +500,7 @@ export function deleteBridgeSession(sessionId) {
       removed = true;
     }
   });
-  for (const fp of [livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
+  for (const fp of [join(DIRECT_DIR, `${sessionId}.json`), livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
     try { rmSync(fp, { force: true }); } catch {}
   }
   try {
@@ -772,7 +775,8 @@ function applyBridgeEvent(entry, ev) {
     if (ev.usage) {
       const prov = entry.provider || ev.provider || "";
       const merged = getDescriptor(prov)?.mergeUsage?.({ usage: entry.usage }, ev.usage);
-      if (merged?.usage) entry.usage = merged.usage;
+      if (prov === "direct") { t.usage = ev.usage; entry.usage = addUsage(entry.usage, ev.usage); }
+      else if (merged?.usage) entry.usage = merged.usage;
     }
   }
 }

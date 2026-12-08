@@ -142,7 +142,7 @@ for (const identity of $("settings-cli-table").querySelectorAll(".cli-identity")
 }
 assert(css.slice(css.lastIndexOf(".cli-identity {")).split("}")[0].includes("grid-template-columns: 36px minmax(0, 1fr)"));
 assert(css.includes(".cli-identity > :nth-child(2) { grid-column: 2"));
-assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 64px;/.test(css));
+assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 36px;/.test(css));
 assert(css.includes("--cli-blue: #74a7ff") && css.includes("@media (prefers-color-scheme: dark)"));
 assert(!css.includes("docs/design/") && !html.includes("docs/design/"));
 console.log("PASS UI v3 structure/theme: all session kinds share two-line geometry; settings marks and names occupy separate grid columns; shared SVG geometry; both themes live in product CSS");
