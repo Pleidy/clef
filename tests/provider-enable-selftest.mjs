@@ -78,6 +78,7 @@ try {
 console.log("PASS enable sessions/API: disabled new/batch/fork rejected, managed resume allowed, registration-order fallback without a global default, enabled custom drivers, strict HTTP ID/field validation");
 
 let status = { status: "missing", summary: "fixture missing", detail: "fixture", requirements: [], installSource: "npm" };
+let envRefreshes = 0;
 let clears = 0, resets = 0, npmQueries = 0, nodeVersion = "24.10.0";
 const marker = join(root, "installed"), secret = "fixture-install-api-key";
 const auth = { clearCache() { clears++; }, async inspect({ provider }) { return { auth: { [provider]: existsSync(marker) ? { ...status, status: "unauthenticated", summary: "fixture installed", version: "1.2.3" } : { ...status } } }; } };
@@ -87,7 +88,7 @@ const run = async (_bin, args, options) => {
   if (args[1].startsWith("command -v ")) return { stdout: "/fixture/tool" };
   assert.equal(args[1], "node -p process.versions.node"); return { stdout: nodeVersion };
 };
-const installer = createProviderInstaller({ auth, resetIntegrations: () => resets++, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh", INSTALL_API_KEY: secret } });
+const installer = createProviderInstaller({ auth, probeEnv: async (options) => { if (options?.refresh) envRefreshes++; }, resetIntegrations: () => resets++, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh", INSTALL_API_KEY: secret } });
 store.writeSettings({ providers: { codex: { enabled: false } } });
 for (const state of ["missing", "version-unmet"]) {
   status.status = state; const result = await installer.enable({ provider: "codex", enabled: true });
@@ -128,13 +129,13 @@ try {
   const task = await installer.start({ provider: "codex", methodId: "script", action: "install", enableAfter: true });
   await assert.rejects(installer.start({ provider: "codex", methodId: "script", action: "install" }), /进行中/);
   await until(() => installer.get(task.id).completedAtMs);
-  const done = installer.get(task.id); assert.equal(done.state, "succeeded"); assert.equal(done.exitCode, 0);
+  const done = installer.get(task.id); assert(envRefreshes > 0, "install completion refreshes the login-shell cache"); assert.equal(done.state, "succeeded"); assert.equal(done.exitCode, 0);
   assert(done.log.includes("fixture output") && done.log.includes("[REDACTED]") && !done.log.includes(secret));
   assert(store.readSettings().providers.codex.enabled); assert.equal(done.auth.status, "unauthenticated");
   assert.equal(installer.list().at(-1).id, task.id, "reopening settings can read final logs");
   status = { ...status, status: "version-unmet", summary: "still too old", requirements: [] };
   const blockedAuth = { ...auth, async inspect({ provider }) { return { auth: { [provider]: status } }; } };
-  const blockedInstaller = createProviderInstaller({ auth: blockedAuth, resetIntegrations() {}, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh", INSTALL_API_KEY: secret } });
+  const blockedInstaller = createProviderInstaller({ auth: blockedAuth, probeEnv: async () => {}, resetIntegrations() {}, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh", INSTALL_API_KEY: secret } });
   store.writeSettings({ providers: { codex: { enabled: false } } });
   const bad = await blockedInstaller.start({ provider: "codex", methodId: "script", action: "install", enableAfter: true });
   await until(() => blockedInstaller.get(bad.id).completedAtMs); assert.equal(blockedInstaller.get(bad.id).state, "failed"); assert(!store.readSettings().providers.codex.enabled);
@@ -142,7 +143,7 @@ try {
   method.command = `${quote(process.execPath)} ${quote(held)}`;
   const cancelled = await installer.start({ provider: "codex", methodId: "script", action: "install" });
   installer.cancel(cancelled.id); await until(() => installer.get(cancelled.id).completedAtMs); assert.equal(installer.get(cancelled.id).state, "cancelled");
-  const fastTimeout = createProviderInstaller({ auth, resetIntegrations() {}, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh" }, timeoutMs: 80 });
+  const fastTimeout = createProviderInstaller({ auth, probeEnv: async () => {}, resetIntegrations() {}, run, env: { PATH: process.env.PATH, SHELL: "/bin/sh" }, timeoutMs: 80 });
   const timed = await fastTimeout.start({ provider: "codex", methodId: "script", action: "install" });
   await until(() => fastTimeout.get(timed.id).completedAtMs); assert.equal(fastTimeout.get(timed.id).state, "timed-out");
   assert(!store.readSettings().providers.codex.enabled);

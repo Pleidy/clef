@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 
 const ps = (args) => execFileSync(process.env.CLEF_PS_BIN || "ps", args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
 
-export function isWorkerExecPid(pid, runPs = ps) {
+export function isWorkerExecPid(pid, runPs = ps, sessionId = "") {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     const command = runPs(["-o", "command=", "-p", String(pid)]).trim();
-    return /^(?:\S*\/)?node\s+\S*\/worker-exec\.mjs(?:\s|$)/.test(command);
+    return /(?:^|\/)worker-exec\.mjs\s+.+/.test(command) &&
+      (!sessionId || command.includes(`agent-bridge-job-${sessionId}-`));
   } catch { return false; }
 }
 

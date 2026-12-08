@@ -159,6 +159,7 @@ const { CLI_INSTALL } = await import("../core/cli-install.mjs");
 const children = [], commands = [], probes = []; let source = "npm", probeStatus = "ok";
 const settings = { providers: Object.fromEntries(["codex", "claude", "antigravity", "opencode", "pi", "dsh"].map(id => [id, { enabled: false }])), customProviders: [] };
 const installer = createProviderInstaller({
+  probeEnv: async () => {},
   auth: { clearCache() {}, async inspect({ provider }) { probes.push(provider); return { auth: { [provider]: { status: probeStatus, installSource: source, version: "1.2.3", requirements: [] } } }; } },
   settingsReader: () => settings, settingsWriter: value => { for (const [id, profile] of Object.entries(value.providers || {})) Object.assign(settings.providers[id], profile); return settings; }, resetIntegrations() {},
   env: { SHELL: "/bin/sh", SAMPLE_API_KEY: "v6-secret-chunks" },

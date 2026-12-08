@@ -4,7 +4,7 @@
  * and incremental byte-offset JSONL event reader.
  */
 
-import { execFileSync } from "node:child_process";
+import { execGit } from "./git.mjs";
 import { addUsage } from "./usage-math.mjs";
 import { randomUUID } from "node:crypto";
 import { resolvePermissionMode } from "./permissions.mjs";
@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS = {
       deep: { model: catalog.defaultModel, effort: catalog.defaultEffort },
       standard: { model: catalog.defaultModel, effort: catalog.defaultEffort },
       guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode,
-      defaultCwd: "", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
+      binPath: "", defaultCwd: "", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
     }];
   })),
 };
@@ -77,6 +77,7 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
     const def = DEFAULT_SETTINGS.providers[key];
     const src = raw?.providers?.[key] || {};
     providers[key] = normalizeProfile(src, def);
+    providers[key].binPath = typeof src.binPath === "string" ? src.binPath : "";
     providers[key].enabled = migrateEnabled
       ? !getDescriptor(key).experimental || raw.experimentalProviders === true
       : src.enabled === true;
@@ -204,7 +205,7 @@ export function projectName(cwd) {
 
 function resolveProjectName(dir) {
   try {
-    const common = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    const common = execGit(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,

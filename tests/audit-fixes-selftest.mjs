@@ -31,7 +31,7 @@ const codex = await import("../adapters/codex.mjs"), pi = await import("../adapt
 const { evaluateToolCall } = await import("../core/policy.mjs");
 const { parseResetTime } = await import("../core/stop-cause.mjs");
 const { probeInstallation } = await import("../core/cli-install.mjs");
-const { createIntegrations } = await import("../core/integrations.mjs");
+const { createIntegrations, probeIntegrationVersions } = await import("../core/integrations.mjs");
 const { waitForTargets } = await import("../core/wait.mjs");
 const { resolvePermissionMode } = await import("../core/permissions.mjs");
 const source = (file) => readFileSync(join(repo, file), "utf8");
@@ -196,7 +196,7 @@ try {
 
   for (const error of [Object.assign(new Error("exit"), { code: 127 }), Object.assign(new Error("exit"), { stderr: "env: node: No such file or directory" })]) {
     const installation = await probeInstallation(registry.getDescriptor("codex"), { env: process.env, home: root, run: async () => { throw error; } });
-    assert.equal(installation.status, "missing"); assert.equal(installation.installed, false); assert.match(installation.detail, /PATH.*nvm|nvm.*PATH/);
+    assert.equal(installation.status, "missing"); assert.equal(installation.installed, false); assert.match(installation.detail, /安装 Node.*重新检测/);
   }
   const config = { mcp: { clef: { enabled: true }, servers: { clef: { enabled: true }, keep: {} } } }; let output;
   await opencode.descriptor.integration.change({ files: { opencode: "ignored" }, enabled: false, cli: { path: null }, readObject: () => structuredClone(config),
@@ -275,7 +275,7 @@ try {
     const calls = [], task = { worktree: "/repo/.clef/worktrees/audit", repoCwd: "/repo", branch: "clef/audit", baseBranch: "main" };
     const context = { randomUUID, basename: () => "audit", dirname, join, relative, resolve, sep, WORKTREES_DIR: "/state/worktrees", withDirLock: (_, fn) => fn(),
       existsSync: (path) => path === task.worktree ? !missing : false,
-      execFileSync: (_, args) => {
+      execGit: (args) => {
         const at = args.indexOf("-C"), cwd = args[at + 1], command = args.slice(at + 2); calls.push({ cwd, command });
         if (command[0] === "status") return "";
         if (command[0] === "branch" && command[1] === "--show-current") return cwd === task.worktree ? workerBranch : "main";
@@ -311,7 +311,7 @@ try {
   async function launchFixture(matches) {
     let time = 0; const output = [], exits = [], halt = new Error("exit");
     const context = { process: { argv: ["node", "launch"], exit: (code) => { exits.push(code); throw halt; } },
-      performance: { now: () => time }, Date: { now: () => time }, URLSearchParams, AbortSignal,
+      performance: { now: () => time }, Date: { now: () => time }, URL, URLSearchParams, AbortSignal,
       ensureMonitorRunning: async () => true, MONITOR_URL: "http://fixture", monitorIdentity: () => ({ version: "1", fingerprint: "disk" }), logStartupTiming() {},
       fetch: async () => ({ ok: true, json: async () => ({ version: "1", fingerprint: matches ? "disk" : "old" }) }),
       setTimeout: (fn, ms) => { time += ms; fn(); }, console: { log: (v) => output.push(v), error: (v) => output.push(v) } };
@@ -364,11 +364,17 @@ try {
   pass("B4/O5 desktop navigation/retry and favicon opt-in contracts; updater cleans every failed staging phase");
   console.log(`PASS audit completed: ${groups} groups`);
 } finally {
-  for (const client of clients) client.close();
+  await Promise.all(clients.map((client) => new Promise((resolve) => {
+    if (client.child.exitCode !== null || client.child.signalCode !== null) return resolve();
+    client.child.once("close", resolve); client.close();
+  })));
   for (const meta of Object.values(store.readSessionsIndex().sessions)) {
     const live = store.readLiveState(meta.sessionId);
     if (live?.pid && live.pid !== process.pid && store.isPidAlive(live.pid)) runner.interruptSession(meta.sessionId);
   }
   server.closeAllConnections(); await new Promise((r) => server.close(r));
+  // Settings writes start version probes in the background; let those fixture CLIs
+  // exit before removing the directory they create on startup.
+  await probeIntegrationVersions();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }

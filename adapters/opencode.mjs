@@ -2,7 +2,7 @@ import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { join } from "node:path";
 import { resolvePermissionMode, PERMISSION_MODES } from "../core/permissions.mjs";
 import { APP_ROOT } from "../core/store-base.mjs";
-import { quoteShell, resolveCliBin } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS, CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
@@ -77,7 +77,7 @@ export function parseStreamLine(raw, ctx) {
 }
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} opencode ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
 export async function prepareEnv({ run, childEnv, job, custom }) {
-  const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 5000, env: childEnv });
+  const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
   if (custom && !model) throw new Error("OpenCode 自定义服务商需要指定模型");
   return { commandOptions: { cliVersion: String(result.stdout).match(/\d+\.\d+\.\d+/)?.[0] || "1.2.9", model } };
@@ -88,7 +88,7 @@ export async function listModels({ run, item, validModel }) {
 }
 export async function authProbe({ run, env, home }) {
   const loginCommand = descriptor.loginCommand();
-  try { const result = await run(resolveOpenCodeBin({ env, home }), ["auth", "list"], { env, encoding: "utf8", timeout: 5000 });
+  try { const result = await run(resolveOpenCodeBin({ env, home }), ["auth", "list"], { env, encoding: "utf8", timeout: 10_000 });
     const loggedIn = /[1-9]\d* credentials?|●|✓/.test(result.stdout || "");
     return { provider: "opencode", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "本机已配置服务商" : "尚未配置 OpenCode 服务商", detail: "使用本机 OpenCode 配置，或选择 Clef API Key 服务商。", canAuthorize: true, loginLabel: "终端登录", loginCommand };
   } catch (error) {
@@ -99,9 +99,10 @@ export async function authProbe({ run, env, home }) {
 }
 const integration = {
   files: (home) => ({ opencode: join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "opencode/opencode.json") }),
-  state: ({ read }) => { const config = read("opencode"), server = config.mcp?.servers?.clef || config.mcp?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false && server.disabled !== true }; },
+  state: ({ read }) => { const config = read("opencode"), server = config.mcp?.servers?.clef || config.mcp?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false && server.disabled !== true,
+    needsRepair: Boolean(server) && !mcpPathsExist(server.command?.[0], server.command?.slice(1)) }; },
   async change({ files, enabled, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson }) {
-    const result = cli.path ? await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, env: cliEnvironment() }) : { stdout: "" };
+    const result = cli.path ? await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 10_000, env: cliEnvironment() }) : { stdout: "" };
     const v2 = Number(String(result.stdout).match(/\d+/)?.[0]) >= 2, config = readObject(files.opencode);
     config.mcp ||= {}; const servers = v2 ? (config.mcp.servers ||= {}) : config.mcp;
     if (enabled) servers.clef = { type: "local", command: [nodePath, serverPath], environment: { AGENT_BRIDGE_CALLER: "opencode" }, ...(v2 ? { timeout: { execution: 43_200_000 }, protocol: "legacy" } : { timeout: 43_200_000 }) };

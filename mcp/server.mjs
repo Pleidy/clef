@@ -24,7 +24,9 @@ import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta,
 import { viewSession } from "../core/view.mjs";
 import { waitForTargets } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
+import { loginShellEnv } from "../core/shell.mjs";
 
+void loginShellEnv().catch(() => {});
 const CALLER = process.env.AGENT_BRIDGE_CALLER || "cli";
 const PINNED_MASTER_SESSION =
   process.env.AGENT_BRIDGE_ROLE === "master" ? String(process.env.AGENT_BRIDGE_MASTER_SESSION || "").trim() : "";

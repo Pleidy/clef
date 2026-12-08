@@ -6,6 +6,19 @@
 
 A local MCP bridge, live collaboration monitor, and native macOS app for **Codex, Claude Code, Antigravity (`agy`), OpenCode, pi, and dsh**. Clef's bridge and monitor have no external npm dependencies; install your chosen CLIs separately.
 
+## Quick start · 30 seconds
+
+1. On an Apple Silicon Mac with macOS 13+, run:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh | sh
+   ```
+
+2. Open `Clef.app` from Applications (or `~/Applications` when `/Applications` is not writable).
+3. Enable an installed CLI from the new-session card or **Settings → Drivers**, then create a session. If none is installed, use the installation entries there.
+
+Clef uses an existing Node.js ≥22.13. If none is available, the startup page offers **Download Node.js** and **Retry**; downloads require a click and use the latest compatible LTS. There are no automatic Node upgrades. Downloads support `NODEJS_ORG_MIRROR` / `NVM_NODEJS_ORG_MIRROR`; SHA-256 checksums always come from nodejs.org. Release packages support Apple Silicon only; Intel Macs are not currently supported (source builds are possible).
+
 ## Execution Drivers × Model Sources
 
 Choose these two independently:
@@ -28,7 +41,7 @@ All six support new sessions, resume, Master orchestration, and the four Clef pe
 | pi | Yes | Yes | TUI | Token deltas | All four |
 | dsh · Developer Preview | No | Yes | Headless CLI | Completed blocks | All four |
 
-Manage all six CLIs in **Settings → Drivers**. New installations start with every driver **off**. Turning one on checks installation and version; missing or incompatible CLIs stay off, while an unconfirmed login shows a notice. Rows have compact **Install / Update to vX** buttons, visible **Details**, and a **⋯** menu for re-detection and documentation. Details open in a drawer; detailed changes use **Save configuration**, while enable switches save immediately.
+Manage all six CLIs in **Settings → Drivers**. New installations start with every driver **off**. Turning one on checks installation and version; missing or incompatible CLIs stay off, while an unconfirmed login shows a notice. Rows have compact **Install / Update to vX** buttons, visible **Details**, and a **⋯** menu for re-detection and documentation. Details open in a drawer, including an optional **Executable path** that takes priority over environment variables and PATH. Installation and re-detection refresh the login-shell environment without a restart; detailed changes use **Save configuration**, while enable switches save immediately.
 
 Installation and updates open a confirmation dialog showing the detected source, registered method, read-only command, write location, network/script notice and estimated time. Choose **Cancel**, **Copy command to install/update manually**, or **Continue**. npm, Homebrew and official-script methods run automatically using only commands registered in `core/cli-install.mjs`; the server accepts method IDs, never browser-supplied commands. Progress shows redacted live logs and cancellation, followed by automatic re-detection. Failures keep the reason and manual command; dismissing the dialog leaves an active task running, with **View progress** / **Installation records** available to reopen it. Cancelling stops the process group; files already written may remain. Homebrew targets use the registered formula/cask and tap; an unconfirmed latest version is shown as unknown.
 
@@ -118,19 +131,23 @@ Model fetching and connection testing happen only after a click. A CLI connectio
 ## Requirements & Installation
 
 - macOS 13+ for the desktop app; Apple Silicon release bundles, or build from source on Intel.
-- Node.js 22.5+ for Clef; dsh's CLI needs Node.js ≥24.9.
+- Node.js 22.13+ for Clef (the app can download it when needed); dsh's CLI needs Node.js ≥24.9.
 - At least one supported CLI installed. `CLEF_CODEX_BIN`, `CLEF_CLAUDE_BIN`, `CLEF_AGY_BIN`, `CLEF_OPENCODE_BIN`, `CLEF_PI_BIN`, and `CLEF_DSH_BIN` can select executables; new adapters also search PATH.
 
 Download an available `Clef-vX.Y.Z-macos-arm64.zip` from [GitHub Releases](https://github.com/Pleidy/clef/releases), unzip, and move `Clef.app` to `/Applications/`. For ad-hoc signed releases, use **System Settings → Privacy & Security → Open Anyway** if needed. To build and install from source:
 
+Source builds require Node.js ≥22.13 and Xcode Command Line Tools (`xcode-select --install`).
+
 ```bash
 git clone https://github.com/Pleidy/clef.git
 cd clef
-bash desktop/build.sh --install
+bash desktop/build.sh --standalone --install
 open -a /Applications/Clef.app
 ```
 
-Run `bash desktop/build.sh` without `--install` to compile only. The build reads `package.json` for the app version. Runtime settings, credentials, indexes, and logs live under `~/.clef/` (or `CLEF_HOME`), separate from the checkout and app bundle; settings containing credentials use mode 0600.
+Run `bash desktop/build.sh --standalone` without `--install` to compile only. The build reads `package.json` for the app version. Runtime settings, credentials, indexes, and logs live under `~/.clef/` (or `CLEF_HOME`), separate from the checkout and app bundle; settings containing credentials use mode 0600.
+
+For local development, `bash desktop/build.sh` builds an app linked to the checkout.
 
 ## MCP Tools & Daily Commands
 

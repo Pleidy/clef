@@ -6,6 +6,19 @@
 
 本地 MCP 桥接工具、实时协作监听面板与原生 macOS 桌面端，支持 **Codex、Claude Code、Antigravity（`agy`）、OpenCode、pi 和 dsh**。Clef 桥接与监听服务没有外部 npm 依赖；各执行端 CLI 单独安装。
 
+## 30 秒快速开始
+
+1. 在 macOS 13+ 的 Apple Silicon Mac 上运行：
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh | sh
+   ```
+
+2. 打开「应用程序」里的 `Clef.app`（`/Applications` 不可写时会安装到 `~/Applications`）。
+3. 在新建会话卡片或**设置 → 执行端**启用一个已安装的 CLI，然后创建会话；未安装时使用页面上的安装入口。
+
+已有 Node.js ≥22.13 时直接使用；没有时，启动页提供「下载 Node.js」与「重试」，点击下载后才安装最新兼容 LTS，不自动升级。支持 `NODEJS_ORG_MIRROR` / `NVM_NODEJS_ORG_MIRROR`，SHA-256 校验值始终从 nodejs.org 获取。发布包仅支持 Apple Silicon，Intel Mac 暂不支持，可自行从源码构建。
+
 ## 执行端 × 模型来源
 
 这两个维度可以独立选择：
@@ -28,7 +41,7 @@
 | pi | 支持 | 支持 | TUI | Token 增量 | 四档均支持 |
 | dsh · 开发者预览 | 不支持 | 支持 | Headless CLI | 完整块 | 四档均支持 |
 
-在**设置 → 执行端**统一管理六个本机 CLI。全新安装六端默认**全部关闭**；打开开关后检测安装与版本，缺失或不满足要求时保持关闭，未登录仅提示。五列固定对齐，紧凑「安装 / 更新到 vX」按钮旁常显「详情」，⋯ 仅放重新检测与文档。详情在抽屉中展示，详细配置仍需点「保存配置」，启用开关即时保存。
+在**设置 → 执行端**统一管理六个本机 CLI。全新安装六端默认**全部关闭**；打开开关后检测安装与版本，缺失或不满足要求时保持关闭，未登录仅提示。五列固定对齐，紧凑「安装 / 更新到 vX」按钮旁常显「详情」，⋯ 仅放重新检测与文档。详情抽屉提供优先于环境变量和 PATH 的「可执行文件路径」；安装完成与重新检测会刷新登录 shell 环境，无需重启。详细配置仍需点「保存配置」，启用开关即时保存。
 
 安装与更新先弹确认对话框：展示自动识别的来源、登记方式、只读命令、写入位置、网络/远程脚本提示及预计耗时，可「取消」「复制命令自行安装/更新」或「继续」。npm、Homebrew、官方脚本均可自动执行，后端只接受登记的方式 ID，只执行 `core/cli-install.mjs` 中的命令，不接受浏览器传命令。执行中展示脱敏实时日志并可取消，结束后自动重新检测；失败保留原因和手动命令。收起窗口后任务继续，可从「查看进度」或详情抽屉「安装记录」重开。取消会停止进程组，已写入的文件可能保留；Homebrew 沿用登记的 formula/cask 与 tap，未能确认的最新版本显示未知。
 
@@ -120,19 +133,21 @@ Git 工作树位于 `<仓库>/.clef/worktrees/<名称>`，分支为 `clef/<任�
 ## 环境要求与安装
 
 - 桌面端需要 macOS 13+；提供 Apple Silicon 发布包，Intel 可源码构建。
-- Clef 需要 Node.js 22.5+；dsh CLI 需要 Node.js ≥24.9。
+- Clef 需要 Node.js 22.13+（缺少时可由应用下载）；dsh CLI 需要 Node.js ≥24.9。
 - 至少安装一个支持的 CLI。`CLEF_CODEX_BIN`、`CLEF_CLAUDE_BIN`、`CLEF_AGY_BIN`、`CLEF_OPENCODE_BIN`、`CLEF_PI_BIN`、`CLEF_DSH_BIN` 可指定可执行文件，新 adapter 也会查找 PATH。
 
-在 [GitHub Releases](https://github.com/Pleidy/clef/releases) 下载已有的 `Clef-vX.Y.Z-macos-arm64.zip`，解压并把 `Clef.app` 移到 `/Applications/`。使用 ad-hoc 签名的包如被拦截，可在**系统设置 → 隐私与安全性 → 仍要打开**中启动。源码构建安装：
+在 [GitHub Releases](https://github.com/Pleidy/clef/releases) 下载已有的 `Clef-vX.Y.Z-macos-arm64.zip`，解压并把 `Clef.app` 移到 `/Applications/`。使用 ad-hoc 签名的包如被拦截，可在**系统设置 → 隐私与安全性 → 仍要打开**中启动。源码构建需要 Node.js ≥22.13 和 Xcode 命令行工具（`xcode-select --install`）。构建安装：
 
 ```bash
 git clone https://github.com/Pleidy/clef.git
 cd clef
-bash desktop/build.sh --install
+bash desktop/build.sh --standalone --install
 open -a /Applications/Clef.app
 ```
 
-只编译、不安装时，运行 `bash desktop/build.sh`，构建版本取自 `package.json`。运行时设置、凭据、索引与日志放在 `~/.clef/`（或 `CLEF_HOME`），与源码、应用包分离；含凭据的设置文件使用 0600 权限。
+只编译、不安装时，运行 `bash desktop/build.sh --standalone`，构建版本取自 `package.json`。运行时设置、凭据、索引与日志放在 `~/.clef/`（或 `CLEF_HOME`），与源码、应用包分离；含凭据的设置文件使用 0600 权限。
+
+本地开发可使用 `bash desktop/build.sh`，生成的 App 会关联当前源码目录。
 
 ## MCP 工具与日常命令
 

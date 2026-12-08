@@ -12,10 +12,12 @@
  *   POST /api/interrupt        interrupt a running worker by sessionId
  */
 
+import { execGit, gitExecutable, resetGitCache } from "../core/git.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import net from "node:net";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +49,7 @@ import { nativeSessions } from "../core/native-sessions.mjs";
 import { getIntegrations, toggleIntegration, resetIntegrationCache } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
 import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
+import { loginShellEnv } from "../core/shell.mjs";
 import { providerInstaller } from "../core/provider-install.mjs";
 import { monitorIdentity } from "../core/monitor-runtime.mjs";
 import { logStartupTiming } from "../core/startup-timing.mjs";
@@ -75,6 +78,8 @@ import {
 } from "../core/store.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+net.setDefaultAutoSelectFamilyAttemptTimeout(1000);
+void loginShellEnv().then(() => { resetIntegrationCache(); }).catch(() => {});
 const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
 const HOST = "127.0.0.1";
 const MONITOR_IDENTITY = monitorIdentity();
@@ -611,14 +616,14 @@ function inspectWorktreeDiff(task) {
   let shortstat = "";
   let files = [];
   try {
-    shortstat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
+    shortstat = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
     }).trim();
   } catch {}
   try {
-    const raw = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "status", "--short"], {
+    const raw = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "status", "--short"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
@@ -859,9 +864,10 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
       const descriptor = getDescriptor(key);
-      const extra = ["enabled", ...Object.keys(descriptor.defaults.extraProfileFields)];
+      const extra = ["enabled", "binPath", ...Object.keys(descriptor.defaults.extraProfileFields)];
       const next = validateProfile(cfg, key, extra);
       if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
+      if (cfg.binPath !== undefined && typeof cfg.binPath !== "string") throw new Error("可执行文件路径必须是文本");
       for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
       Object.assign(next, descriptor.validateProfile?.(cfg));
       out.providers[key] = next;
@@ -1335,6 +1341,9 @@ export const server = createServer(async (req, res) => {
       appRoot: APP_ROOT,
       dataRoot: DATA_ROOT,
       codexHome: BRIDGE_CODEX_HOME,
+      nodePath: process.env.CLEF_NODE_PATH || process.execPath,
+      nodeVersion: process.versions.node,
+      gitAvailable: Boolean(gitExecutable()),
       sessionsCount: Object.keys(idx.sessions || {}).length,
       batchesCount: batchCount,
       authHardened: true,
@@ -1371,8 +1380,9 @@ export const server = createServer(async (req, res) => {
       const provider = (url.searchParams.get("provider") || "").trim();
       const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
       const all = url.searchParams.get("all") === "1";
-      if (force) { cliAuth.clearCache(provider); resetIntegrationCache(); }
-      const data = await cliAuth.inspect({ provider, force, all });
+      const shellEnv = force ? loginShellEnv({ refresh: true }) : undefined;
+      if (force) { await shellEnv.catch(() => {}); resetGitCache(); cliAuth.clearCache(provider); resetIntegrationCache(); }
+      const data = await cliAuth.inspect({ provider, force, all, shellEnv });
       return sendJson(res, { ok: true, ...data });
     } catch (error) {
       return sendJson(res, { ok: false, error: error.message }, 400);

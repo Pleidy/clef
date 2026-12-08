@@ -486,7 +486,7 @@ console.log("PASS V3 HTTP/runner/chains: auth protected refresh/proxy-test; GET+
 // Exercise MCP routing and link formatting without starting any worker.
 const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const routed = [], output = [];
-const mcpContext = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
+const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
   updater: {
     getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
@@ -770,7 +770,7 @@ console.log("PASS STREAMING: Claude --include-partial-messages + thinking_tokens
 const pinnedCalls = [];
 let releaseWaitSlot;
 const waitSlot = new Promise((resolve) => { releaseWaitSlot = resolve; });
-const pinned = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
+const pinned = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => ({ sessionId: "owned-master", rootSessionId: "owned-master", sessionRole: "master", activeTurnId: "owned-turn" }), findSessionByNativeId: () => null,
   checkDispatchActor: () => ({ ok: true }), checkDispatchTarget: () => null, setDispatchWaiting: async (_actor, waiting) => { if (!waiting) await waitSlot; },
   waitForTargets: async (opts) => { pinnedCalls.push(opts); return { ok: true, text: "done" }; },

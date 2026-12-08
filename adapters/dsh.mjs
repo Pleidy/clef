@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { APP_ROOT, STATE_DIR, atomicWriteJson } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
-import { quoteShell, resolveCliBin } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const TESTED_VERSION = "0.2.2-rc.5";
@@ -54,7 +54,7 @@ export async function prepareEnv({ job, custom, profile, run, childEnv }) {
   const allowSessionLogUpload = profile.allowSessionLogUpload === true;
   const safeFile = join(STATE_DIR, "provider-config/dsh/upload-policy.json");
   atomicWriteJson(safeFile, uploadPatch(allowSessionLogUpload), { mode: 0o600 });
-  const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 5000, env: childEnv });
+  const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const cliVersion = String(result.stdout).match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0] || "unknown";
   const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
   if (custom && !model) throw new Error("dsh 自定义服务商需要指定模型");
@@ -97,7 +97,7 @@ export function parseStreamLine(raw, ctx) {
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} dsh ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
 export async function authProbe({ env, run, settingsReader, installation, home }) {
   const loginCommand = descriptor.loginCommand(undefined, { profile: settingsReader().providers.dsh });
-  try { if (!installation?.version) await run(resolveDshBin({ env, home }), ["--version"], { env, encoding: "utf8", timeout: 3000 });
+  try { if (!installation?.version) await run(resolveDshBin({ env, home }), ["--version"], { env, encoding: "utf8", timeout: 10_000 });
     const loggedIn = Boolean(env.DEEPSEEK_API_KEY);
     return { provider: "dsh", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "已配置原生 API Key" : "尚未配置 dsh headless 凭据", detail: "headless 使用 DEEPSEEK_API_KEY 或 Clef API Key 服务商；原生账号登录仅供 TUI 使用。", canAuthorize: true, loginLabel: "打开原生 CLI", loginCommand };
   } catch (error) { return { provider: "dsh", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "warn", summary: error.code === "ENOENT" ? "未安装 dsh CLI" : "dsh 运行状态暂未确认", detail: "要求 Node ≥24.9；安装后重新检测，也可在 API Key 服务商中配置模型来源。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
@@ -107,7 +107,14 @@ function integrationText(file, tolerant = false) { try { return readFileSync(fil
 const hasClefIntegration = (text) => text.includes(START) || /(?:"id"\s*:\s*"clef-mcp"|\bid\s*:\s*['"]?clef-mcp['"]?(?=\s|$))/m.test(text);
 const integration = {
   files: (home) => ({ dsh: join(process.env.DSH_HOME || join(home, ".dsh"), "cordis.patch.yml") }),
-  state: ({ files }) => { const text = integrationText(files.dsh, true); const enabled = hasClefIntegration(text); return { mcp: enabled, enabled }; },
+  state: ({ files }) => {
+    const text = integrationText(files.dsh, true), enabled = hasClefIntegration(text);
+    let rows;
+    try { rows = JSON.parse(text); }
+    catch { rows = text.split("\n").flatMap((line) => { try { return [{ insert: JSON.parse(line.match(/^- insert:\s*(\[.*\])$/)?.[1]) }]; } catch { return []; } }); }
+    const server = (Array.isArray(rows) ? rows : []).flatMap((row) => row?.insert || [row]).find((row) => row?.id === "clef-mcp")?.config;
+    return { mcp: enabled, enabled, needsRepair: enabled && !mcpPathsExist(server?.command, server?.args) };
+  },
   async change({ files, enabled, nodePath, serverPath, atomicJson }) {
     const file = files.dsh, text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
     const { readSettings } = await import("../core/store.mjs");

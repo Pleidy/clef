@@ -8,7 +8,8 @@ import { getAdapter, getDescriptor } from "../adapters/index.mjs";
 import { readHiddenLegacySet, truncateText } from "./store.mjs";
 import { addUsage, normalizeUsage } from "./usage.mjs";
 
-const { DatabaseSync } = await import("node:sqlite");
+let DatabaseSync;
+try { ({ DatabaseSync } = await import("node:sqlite")); } catch {}
 const ID_RE = /^[0-9a-fA-F-]{8,64}$/;
 const UUID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const HEAD_BYTES = 16 * 1024;
@@ -206,6 +207,7 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
   const diagnostics = { summaryBytesRead: 0, detailBytesRead: 0, codexQueries: 0 };
 
   function codexRows() {
+    if (!DatabaseSync) return [];
     let signature;
     try {
       const dbStat = statSync(dbPath);

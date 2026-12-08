@@ -136,6 +136,7 @@ const bridgeID = "12345678-abcd-1234-abcd-123456789012";
 const nativeID = "abcdef12-abcd-1234-abcd-123456789012";
 let modelRevision = 0;
 let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
+let integrationNeedsRepair = false;
 let cleanupNeedsConfirm = false, paneDeferred = null;
 let allInstallProviders = false, cliAuthFixture = null;
 let enableProbeStatus = "ok", providerTasks = [], cliAuthDeferred = null;
@@ -194,6 +195,7 @@ const fetch = async (path, options = {}) => {
   }
   if (url.pathname === "/api/providers" && registryFailure) return { ok: false, json: async () => { throw new SyntaxError("Unexpected token <"); } };
   if (url.pathname === "/api/cli-auth") {
+    if (cliAuthFixture === false) throw new Error("fixture detection unavailable");
     if (cliAuthDeferred) return new Promise((resolve) => cliAuthDeferred.push(resolve));
     return response({ ok: true, auth: cliAuthFixture || {} });
   }
@@ -250,9 +252,9 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/provider/test") return response({ ok: true, message: "直接 API 请求成功", durationMs: 200, testedAtMs: Date.now() });
   if (url.pathname === "/api/provider/models") return response({ ok: true, models: [{ id: "pulled-model", efforts: ["low", "high"] }] });
   if (url.pathname === "/api/proxy-test") return response({ ok: true, region: "US" });
-  if (url.pathname === "/api/bridge-info") return response({ port: 43917, pid: 123, codexHome: "/fixture", authHardened: true });
-  if (url.pathname === "/api/integrations/toggle") { integrationEnabled = JSON.parse(options.body).enabled; return response({ ok: true }); }
-  if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
+  if (url.pathname === "/api/bridge-info") return response({ port: 43917, pid: 123, codexHome: "/fixture", authHardened: true, nodeVersion: "22.13.0", nodePath: "/fixture/runtime/current/bin/node", gitAvailable: false });
+  if (url.pathname === "/api/integrations/toggle") { integrationEnabled = JSON.parse(options.body).enabled; integrationNeedsRepair = false; return response({ ok: true }); }
+  if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, needsRepair: target === "codex" && integrationNeedsRepair, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
   return response({ ok: true });
 };
 let registryFailure = false;
@@ -297,11 +299,18 @@ await settle();
 const payload = calls.find((c) => c.action === "openTerminal");
 assert.deepEqual(Object.keys(payload).sort(), ["action", "sessionId"]);
 assert(html.indexOf('id="log-drawer"') < html.indexOf('id="detail-usage-bar"') && html.indexOf('id="detail-usage-bar"') < html.indexOf('id="detail-composer"'));
+integrationNeedsRepair = true;
 await $("btn-bridge-info").emit("click");
 await settle();
 assert(!$("detail-settings").classList.contains("hidden"));
 assert.equal(($("settings-integrations-body").innerHTML.match(/class="integration-row"/g) || []).length, 3);
 assert.equal(($("settings-providers-body").innerHTML.match(/class="provider-zone-card/g) || []).length, 7);
+assert($("settings-integrations-body").innerHTML.includes("需要修复") && $("settings-integrations-body").innerHTML.includes("重新接入"));
+assert($("settings-system-body").innerHTML.includes("22.13.0") && $("settings-system-body").innerHTML.includes("未检测到 Git，工作树功能不可用"));
+const repair = new Element(); repair.dataset = { action: "toggle-integration", target: "codex", enabled: "false" };
+await listeners.click({ target: repair }); await settle();
+assert(requests.some((request) => request.path === "/api/integrations/toggle" && JSON.parse(request.body).enabled === true));
+assert(!$("settings-integrations-body").innerHTML.includes("需要修复"));
 await $("btn-close-settings").emit("click");
 assert($("detail-settings").classList.contains("hidden"));
 bridgeStatus = "completed";
@@ -538,6 +547,7 @@ codexPlan.querySelector("[data-model-custom]").value = "manual-codex";
 await codexPlan.querySelector('[data-action="refresh-zone-models"]').emit("click");
 assert.equal(codexPlan.querySelector("[data-model-custom]").value, "manual-codex");
 codexCard.querySelector('[data-zone-field="permissionMode"]').value = "turbo";
+codexCard.querySelector('[data-zone-field="binPath"]').value = "/fixture/My CLI/codex";
 await codexCard.querySelector('[data-zone-field="permissionMode"]').emit("change");
 assert(codexCard.querySelector("[data-permission-notice]").classList.contains("permission-danger"));
 const claudeCard = cards.find((card) => card.dataset.zone === "claude");
@@ -571,7 +581,9 @@ await customCard.querySelector('[data-custom-field="defaultDriver"]').emit("chan
 await $("btn-save-settings").emit("click");
 const savedRequest = requests.filter((r) => r.path === "/api/settings" && r.method === "POST").at(-1);
 const saved = JSON.parse(savedRequest.body);
+assert(requests.some((request) => request.path.startsWith("/api/cli-auth?") && request.path.includes("force=1") && request.path.includes("all=1")), "saving executable paths rechecks disabled drivers too");
 assert.equal(saved.providers.codex.deep.model, "manual-codex");
+assert.equal(saved.providers.codex.binPath, "/fixture/My CLI/codex");
 assert.equal(saved.providers.codex.permissionMode, "turbo");
 assert.equal(saved.providers.claude.authMode, "native_env");
 assert.deepEqual(saved.providers.claude.proxyGuard.allowedRegions, ["US", "JP"]);
@@ -1241,6 +1253,21 @@ await window.__agentBridgeNewSession(); assert.equal($("new-provider").value, "c
 for (const profile of Object.values(auditUi.state.settings.providers)) profile.enabled = false;
 await auditUi.loadProviderRegistry(true); auditUi.populateProviderChoices(); auditUi.syncNewSessionAvailability();
 assert(!$("new-provider-empty").classList.contains("hidden")); assert($("btn-start-session").disabled);
+auditUi.state.cliAuth = { codex: { installed: true, status: "version-unmet" } }; auditUi.syncNewSessionAvailability();
+assert(!$("new-provider-empty").innerHTML.includes('data-action="enable-detected-driver"'));
+auditUi.state.cliAuth.codex.status = "ok"; auditUi.syncNewSessionAvailability();
+assert($("new-provider-empty").innerHTML.includes("检测到本机已安装"));
+const enableDetected = $("new-provider-empty").querySelector('[data-action="enable-detected-driver"]');
+assert(enableDetected && !auditUi.state.settings.providers.codex.enabled, "detected CLIs stay off until clicked");
+enableProbeStatus = "ok"; await listeners.click({ target: enableDetected }); await settle();
+assert(auditUi.state.settings.providers.codex.enabled);
+for (const profile of Object.values(auditUi.state.settings.providers)) profile.enabled = false;
+auditUi.state.cliAuth = Object.fromEntries(Object.keys(auditUi.state.settings.providers).map((id) => [id, { installed: false, status: "missing" }]));
+auditUi.syncNewSessionAvailability(); assert($("new-provider-empty").innerHTML.includes("安装一个 CLI 即可开始"));
+auditUi.state.cliAuth = {}; cliAuthFixture = false;
+await auditUi.loadCliAuth({ all: true }); cliAuthFixture = null;
+assert($("new-provider-empty").innerHTML.includes("安装一个 CLI 即可开始") && !$("new-provider-empty").innerHTML.includes("正在检测本机 CLI"));
+console.log("PASS clean Mac UI: executable path saved; Node/Git info; broken MCP repair; first-use detection stays off until explicit enable and shows install entries");
 console.log("PASS provider settings UI: per-driver enabled choices; six-driver overview and configuration drawer; disabled last choice falls back and all-off blocks new sessions");
 
 fixtureRows[0].status = "completed"; auditPane.session.status = "completed";

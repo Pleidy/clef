@@ -50,10 +50,17 @@ async function findEnv($: any): Promise<{ node: string; appRoot: string; dataRoo
   }
   if (!appRoot) return null
 
-  const candidates: string[] = []
+  const candidates: string[] = [`${dataRoot}/runtime/current/bin/node`]
   try {
     const versions = await $.fs.list(`${home}/.nvm/versions/node`)
-    for (const v of [...versions].sort((a: any, b: any) => (a.name < b.name ? 1 : -1))) {
+    const parts = (v: any) => {
+      const values = v.name.replace(/^v/, '').split('.')
+      return [0, 1, 2].map((i) => Number(values[i]) || 0)
+    }
+    for (const v of [...versions].sort((a: any, b: any) => {
+      const x = parts(a), y = parts(b)
+      return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]
+    })) {
       candidates.push(`${home}/.nvm/versions/node/${v.name}/bin/node`)
     }
   } catch {}

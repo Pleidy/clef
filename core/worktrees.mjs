@@ -1,11 +1,11 @@
 /** Repository-local Git worktree lifecycle, shared by sessions and batches. */
-import { execFileSync } from "node:child_process";
+import { execGit } from "./git.mjs";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { WORKTREES_DIR, withDirLock } from "./store-base.mjs";
 
-const gitRaw = (cwd, ...args) => execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, ...args], {
+const gitRaw = (cwd, ...args) => execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, ...args], {
   encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 600_000,
 });
 const git = (cwd, ...args) => gitRaw(cwd, ...args).trim();
@@ -76,6 +76,11 @@ export function inspectWorktree(task) {
     shortstat: git(task.worktree, "diff", "--shortstat", mergeBase), files };
 }
 
+function commitIdentity(cwd) {
+  try { if (git(cwd, "config", "user.email")) return []; } catch {}
+  return ["-c", "user.name=Clef", "-c", "user.email=clef@localhost"];
+}
+
 function errorResult(error) {
   return { ok: false, error: String(error.stderr || error.message || error).trim() };
 }
@@ -90,7 +95,7 @@ export function mergeWorktree(task, title, confirm = false) {
     // Commit first so the worker's changes are saved even when the merge is refused below.
     if (summary.changedFiles.length) {
       git(task.worktree, "add", "-A");
-      git(task.worktree, "commit", "-m", `clef: ${title}`);
+      git(task.worktree, ...commitIdentity(task.worktree), "commit", "-m", `clef: ${title}`);
     }
     const current = git(repo, "branch", "--show-current");
     if (!task.baseBranch || current !== task.baseBranch) return { ok: false, error: `主检出当前分支为 ${current || "detached HEAD"}，必须切回 ${task.baseBranch || "创建时的分支（未记录）"} 后再合并` };
@@ -100,7 +105,7 @@ export function mergeWorktree(task, title, confirm = false) {
     const mergeHead = resolve(repo, git(repo, "rev-parse", "--git-path", "MERGE_HEAD"));
     if (existsSync(mergeHead)) return { ok: false, error: "主检出有尚未完成的合并，请先完成或中止该合并" };
     try {
-      git(repo, "merge", "--no-ff", task.branch, "-m", `merge ${task.branch}: ${title}`);
+      git(repo, ...commitIdentity(repo), "merge", "--no-ff", task.branch, "-m", `merge ${task.branch}: ${title}`);
     } catch (error) {
       const conflictFiles = paths(gitRaw(repo, "diff", "--name-only", "--diff-filter=U", "-z"));
       if (existsSync(mergeHead)) git(repo, "merge", "--abort");

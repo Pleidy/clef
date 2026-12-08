@@ -17,7 +17,7 @@ import { EMPTY_MCP_FILE, ensureDirs, ensureMasterMcpFile, ensureWorkerMcpFile, t
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { addUsage } from "../core/usage-math.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseClaudeQuota } from "../core/quota-events.mjs";
 
 import { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
@@ -28,18 +28,7 @@ export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
   env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: "" },
 });
 
-export function resolveClaudeBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_CLAUDE_BIN) return env.CLEF_CLAUDE_BIN;
-  const candidates = [
-    join(home, ".local", "bin", "claude"),
-    "/usr/local/bin/claude",
-    "/opt/homebrew/bin/claude",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  return "claude";
-}
+export const resolveClaudeBin = (context) => resolveCliBin("claude", "CLEF_CLAUDE_BIN", context);
 
 export function buildCommand({
   mode = "new",
@@ -301,7 +290,7 @@ export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, r
     let status;
     try {
       const { stdout } = await run(cmdSpec.bin, ["--settings", cmdSpec.args[cmdSpec.args.indexOf("--settings") + 1] || CLAUDE_OAUTH_SETTINGS, "auth", "status"],
-        { cwd: cmdSpec.cwd, env: childEnv, timeout: 6000, maxBuffer: 128 * 1024, encoding: "utf8" });
+        { cwd: cmdSpec.cwd, env: childEnv, timeout: 10_000, maxBuffer: 128 * 1024, encoding: "utf8" });
       status = JSON.parse(stdout);
     } catch {}
     const validOAuthMethod = !status?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod);
@@ -407,7 +396,7 @@ export async function authProbe({ home, run, settingsReader, env }) {
   try {
     const { stdout = "" } = await run(bin, ["--settings", CLAUDE_OAUTH_SETTINGS, "auth", "status"], {
       env: cleanEnv,
-      timeout: 5000,
+      timeout: 10_000,
       maxBuffer: 128 * 1024,
       encoding: "utf8",
     });
@@ -587,7 +576,8 @@ const integration = {
     const claude = read("claude"), settings = read("settings");
     const dirs = typeof settings.env?.CLAUDE_CODE_PLUGIN_DIRS === "string" ? settings.env.CLAUDE_CODE_PLUGIN_DIRS.split(":") : [];
     const mcp = Boolean(claude.mcpServers?.clef), clefWatch = dirs.includes(pluginDir);
-    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch };
+    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch,
+      needsRepair: mcp && !mcpPathsExist(claude.mcpServers.clef.command, claude.mcpServers.clef.args) };
   },
   async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson, updatePluginDirs, pluginDir }) {
     if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
@@ -597,7 +587,9 @@ const integration = {
     };
     check(readObject(files.settings));
     const alreadyMcp = before.targets.claude.mcp;
-    if ((enabled || alreadyMcp) && !(enabled && alreadyMcp)) {
+    const repair = enabled && before.targets.claude.needsRepair;
+    if (repair) await commandRunner(cli.path, ["mcp", "remove", "-s", "user", "clef"], { encoding: "utf8", timeout: 20_000, env: cliEnvironment() });
+    if ((enabled || alreadyMcp) && (!(enabled && alreadyMcp) || repair)) {
       const args = enabled ? ["mcp", "add", "-s", "user", "clef", "-e", "AGENT_BRIDGE_CALLER=claude", "--", nodePath, serverPath] : ["mcp", "remove", "-s", "user", "clef"];
       await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
     }
