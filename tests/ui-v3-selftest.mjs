@@ -137,11 +137,13 @@ assert.equal((chain.match(/class="row-top"/g) || []).length, 1); assert.equal((c
 boot(); await settle(); ui = fixture.ui; await ui.loadSettingsData(); ui.renderSettingsProviders();
 const html = readFileSync(new URL("../monitor/index.html", import.meta.url), "utf8"), css = readFileSync(new URL("../monitor/styles.css", import.meta.url), "utf8");
 assert(!html.includes('id="settings-default-provider"'));
-for (const identity of $("settings-cli-table").querySelectorAll(".cli-identity")) {
-  assert(identity.children[0].classList.contains("cli-mark")); assert(identity.children[1].classList.contains("cli-stack")); assert.equal(identity.children[0].querySelector("svg")["stroke-width"], "1.65");
+for (const row of $("settings-cli-table").querySelectorAll(".cli-row")) {
+  assert(row.children[0].classList.contains("cli-mark"));
+  assert(row.children[1].classList.contains("cli-identity"));
+  assert.equal(row.children[0].querySelector("svg")["stroke-width"], "1.65");
+  assert.equal(row.querySelector('[data-cli-action="detail"]').tagName, "BUTTON");
 }
-assert.match(css, /^\.cli-identity\s*\{[^}]*grid-template-columns: 36px minmax\(0, 1fr\)/m);
-assert(css.includes(".cli-identity > :nth-child(2) { grid-column: 2"));
+assert.match(css, /\.cli-row\s*\{[^}]*grid-template-columns:36px minmax\(140px,1.1fr\) minmax\(160px,1fr\) auto 36px/);
 assert(/\.session-row\.compact-session-row\s*\{[^}]*height: 42px;/.test(css));
 assert(css.includes("--cli-blue: #74a7ff") && css.includes("@media (prefers-color-scheme: dark)"));
 assert(!css.includes("docs/design/") && !html.includes("docs/design/"));
@@ -154,16 +156,16 @@ const executed = { ...row, sessionId: 'stage-task', masterSessionId: hubMaster.s
   activeTurnId: 'child-1', collaborationTurns: [{ turnId: 'child-1', provider: 'codex', runId: 'round-1', workflowStage: 'execute', status: 'completed', startedAtMs: completedAtMs - 1000, completedAtMs }] };
 const roundFor = (master, child) => ui.collaborationRuns([master, child])[0];
 const completed = ui.renderHubRun(roundFor(hubMaster, executed), [hubMaster, executed], hubMaster);
-assert(completed.includes('vr-end-a complete') && completed.includes('全部结果已回收'));
+assert(completed.includes('vr-end complete') && completed.includes('全部结果已回收'));
 assert.equal((completed.match(/data-flow-session=/g) || []).length, 1, 'no fabricated design/review child steps');
 for (const status of ['running', 'queued', 'waiting_input']) {
   const active = { ...executed, status, collaborationTurns: [{ ...executed.collaborationTurns[0], status, completedAtMs: 0 }] };
   const markup = ui.renderHubRun(roundFor(hubMaster, active), [hubMaster, active], hubMaster);
-  assert(markup.includes('vr-end-a future') && !markup.includes('全部结果已回收'));
+  assert(markup.includes('vr-end future') && !markup.includes('全部结果已回收'));
 }
 const busyMaster = { ...hubMaster, status: 'running', collaborationTurns: [{ ...hubMaster.collaborationTurns[0], status: 'running', completedAtMs: 0 }] };
-assert(!ui.renderHubRun(roundFor(busyMaster, executed), [busyMaster, executed], busyMaster).includes('vr-end-a complete'));
-assert(!ui.renderHubRun(ui.collaborationRuns([executed])[0], [executed]).includes('vr-end-a complete'), 'external master completion cannot be invented');
+assert(!ui.renderHubRun(roundFor(busyMaster, executed), [busyMaster, executed], busyMaster).includes('vr-end complete'));
+assert(!ui.renderHubRun(ui.collaborationRuns([executed])[0], [executed]).includes('vr-end complete'), 'external master completion cannot be invented');
 console.log('PASS question stages: actual master completion evidence; active child/master and external master remain pending; no fabricated design/review steps');
 
 const waitingQuestion = { ...executed, status: "waiting_input", activeTurnId: "question-ui-turn", questionInfo: { riskLevel: "normal", question: "如何继续？", options: ["保留布局", "重新设计"] },

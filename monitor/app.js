@@ -126,7 +126,7 @@
     followChainLatest: true,
     initialSelectionResolved: false,
     lastFilterKey: "",
-    viewMode: "single", panes: [], paneCounter: 0, splitLayout: "horizontal", maximizedPane: null, pickerReplace: null,
+    viewMode: "single", livePanes: [], hubZoom: loadHubZoom(),
     canvas: "detail", // "detail" | "new" | "settings"
     settings: DEFAULT_SETTINGS,
     catalog: DEFAULT_CATALOG,
@@ -759,6 +759,7 @@
 
   function backToList() {
     state.canvas = "detail";
+    setPanes([]);
     state.selectedId = null;
     state.userBackedOut = true;
     state.menuOpen = false;
@@ -1895,15 +1896,13 @@
 
   function renderWorkspaceToolbar(session) {
     $("workspace-title").textContent = `${(session.worktreeRoot || session.cwd || "").split("/").filter(Boolean).at(-1) || "Clef"} / 协作工作区`;
-    $("split-view-label").textContent = state.panes.length ? `分屏 · ${state.panes.length}` : "分屏";
-    $("split-controls").classList.toggle("hidden", state.viewMode !== "split" || !state.panes.length);
-    for (const button of document.querySelectorAll('[data-hub-action="auto-split"]')) {
-      button.textContent = `一键分屏 (${autoSplitCandidates(session).length})`;
-    }
+    const count = liveSessions(session).length;
+    $("live-view-label").innerHTML = `<i class="live-dot ${count ? "busy" : ""}"></i>实时会话${count ? ` <span class="tab-count">${count}</span>` : ""}`;
     for (const button of document.querySelectorAll("[data-workspace-view]")) {
       button.classList.toggle("active", button.dataset.workspaceView === state.viewMode);
       button.setAttribute("aria-pressed", String(button.dataset.workspaceView === state.viewMode));
     }
+    $("btn-back-hub").classList.toggle("hidden", state.viewMode !== "single" || workspaceSessions(session).length <= 1);
   }
 
   function cleanHubTitle(title) {
@@ -1929,7 +1928,7 @@
     return items.slice(0, 12).join("\n") + (items.length > 12 ? `\n…另有 ${items.length - 12} 项` : "");
   }
   function invalidatePanes() {
-    for (const pane of state.panes) pane.renderedEtag = null;
+    for (const pane of state.livePanes) pane.renderedEtag = null;
   }
   function stopConfirmation(id) {
     if (state.confirmStop && state.confirmStop.expiresAt <= Date.now()) state.confirmStop = null;
@@ -1965,7 +1964,7 @@
       state.worktreeFeedback[id] = { atMs: Date.now(), text: data.merged ? data.cleaned === false ? `已合并，清理未完成：${data.cleanupWarning || "请稍后重试清理"}` : "已合并并删除工作树及分支" : "已放弃并删除工作树及分支" };
       state.listEtag = state.detailEtag = "";
       await pollList(true); await pollDetail(true);
-      if (state.viewMode === "split") await pollPanes(true);
+      if (state.viewMode === "live") await pollPanes(true);
     } catch (error) {
       state.worktreeFeedback[id] = { atMs: Date.now(), text: String(error.message || error) };
       desktopFeedback(state.worktreeFeedback[id].text);
@@ -1977,7 +1976,7 @@
     const extra = `${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) && !queued ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "终止")}</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
     const records = `${s.isolation?.worktree ? `<div class="hub-branch">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</div>` : ""}${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<p class="worktree-note">${esc(text)}</p>`).join("")}${hubNestedSessions(s, workspaceSessions(s))}${s.dispatchBudget ? `<span class="hub-node-budget">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${id}">追加 8 个额度</button>` : ""}` : ""}`;
     const queuedActions = `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}">${stopButtonText(s.sessionId, "取消排队")}</button>`;
-    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><button class="copy-btn" data-hub-action="add-session" data-id="${id}">+ 分屏</button><details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${queued ? queuedActions : extra}${records}</div></details></div>`;
+    return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${queued ? queuedActions : extra}${records}</div></details></div>`;
   }
   function hubNestedSessions(s, sessions, level = 0) {
     const children = sessions.filter((child) => child.parentSessionId === s.sessionId && child.rootSessionId === s.rootSessionId && child.depth > 1).sort(chronological);
@@ -2000,7 +1999,7 @@
       .replace(/^(?:(?:【[^】]*】|\[[^\]\n]*\]|#{1,6}|[-+>]\s|\d+[.、]\s*)\s*|(?:任务|用户已确认|用户补充|用户反馈|用户选定|用户对|请(?:你)?|需要你)\s*[：:，,]?\s*|(?:第\s*\d+\s*轮(?:协作)?|B\d+|步骤\s*\d+)\s*[·｜|.:：、\-]*\s*)+/i, "")
       .replace(/\s+/g, " ").trim().replace(/^[：:，,·\s]+|[：:，,·\s]+$|的反馈$/g, "");
   }
-  function hubStepTitle(turn, full = false) {
+  function hubStepTitle(turn) {
     const fixed = [turn.label, turn.roleLabel, turn.taskTitle].map(cleanHubStepText).find(Boolean);
     if (fixed) return fixed;
     for (const [sourceIndex, source] of [turn.prompt || turn.userMessage, turn.summary || turn.finalMessage].entries()) {
@@ -2010,7 +2009,7 @@
         if (/^(?:执行规范|行为约束|用户原话|修改要求|任务要求|交付与约束|你(?:当前)?(?:是|在)|工作区(?:里)?已有|约束不变|只在|不(?:要)?\s*(?:commit|push|重启|改动仓库外))/.test(sentence)) continue;
         const meaningful = sentence.split(/[，,]/).map(cleanHubStepText).find((text) => /[\p{L}\p{N}]/u.test(text) && [...text.replace(/\s/g, "")].length >= 5
           && !(sourceIndex === 0 && (/^用户(?:看|又|提出)/.test(text) || /(?:已实施(?:并提交)?|已提交|已通过|满足要求|不用再动|没问题)$/.test(text))));
-        if (meaningful) return full || [...meaningful].length <= 15 ? meaningful : [...meaningful].slice(0, 15).join("") + "…";
+        if (meaningful) return meaningful;
       }
     }
     return `${hubProviderName(turn.provider)} ${turn.workflowStage ? hubPhase(turn.workflowStage) : "任务"}`;
@@ -2051,7 +2050,7 @@
         if (turn.runTitle) run.title = turn.runTitle;
         if (!run.sessions.some((item) => item.sessionId === session.sessionId)) run.sessions.push(session);
         run.inferred ||= inferred;
-        run.steps.push({ ...turn, key: `${session.sessionId}:${turn.turnId}`, sessionId: session.sessionId, session, inferred, title: hubStepTitle(turn), fullTitle: hubStepTitle(turn, true) });
+        run.steps.push({ ...turn, key: `${session.sessionId}:${turn.turnId}`, sessionId: session.sessionId, session, inferred, title: hubStepTitle(turn), fullTitle: hubStepTitle(turn) });
       });
       previous = session;
     }
@@ -2093,13 +2092,13 @@
     return runs.findLast((run) => run.active) || runs.findLast((run) => run.steps.some((step) =>
       step.status === "waiting_input" && step.session.status === "waiting_input" && step.session.activeTurnId === step.turnId)) || runs.at(-1);
   }
-  function autoSplitCandidates(session = getSelectedSession()) {
-    const sessions = workspaceSessions(session);
-    const runs = collaborationRuns(sessions);
-    const current = currentCollaborationRun(runs)?.sessions || [];
-    return (current.length ? current : sessions).slice()
-      .sort((a, b) => Number(isPlatformMaster(a)) - Number(isPlatformMaster(b)) || compareSessions(a, b)).slice(0, 4);
+  function liveSessions(session = getSelectedSession()) {
+    const sessions = workspaceSessions(session), masterId = session?.masterSessionId || session?.rootSessionId || session?.sessionId;
+    const priority = { waiting_input: 0, running: 1, starting: 2, interrupting: 2 };
+    return sessions.filter((item) => item.sessionId !== masterId && !isPlatformMaster(item) && Object.hasOwn(priority, item.status))
+      .sort((a, b) => priority[a.status] - priority[b.status] || (a.turnStartedAtMs || a.createdAtMs || 0) - (b.turnStartedAtMs || b.createdAtMs || 0));
   }
+
   function hubPrimarySession(sessions) {
     return sessions.find(needsUserInput) || sessions.find((s) => isBusySession(s) && s.status !== "queued") || sessions.find((s) => s.status === "queued") || sessions.slice().sort(compareSessions)[0];
   }
@@ -2129,19 +2128,21 @@
   }
   const hubTurnTokens = (step) => `${step.usage?.total != null ? formatTokens(step.usage.total) : "—"} tokens`;
   const hubTime = (ms) => ms ? new Date(ms).toLocaleTimeString("zh-CN", { hour12: false }) : "未记录";
-  function renderHubStep(step, selected, terminal = false) {
+  function renderHubStep(step, selected) {
     const stateName = hubStepState(step), number = String(step.number).padStart(2, "0"), running = stateName === "running";
-    const badge = running ? `<span class="vr-node-badge current"><i class="vr-pulse"></i>当前 · 第 ${number} 步</span>` : stateName === "waiting" ? '<span class="vr-node-badge attention">需要你处理</span>' : terminal ? `<span class="vr-node-badge finished">最后 · 第 ${number} 步</span>` : "";
-    const live = step.currentStep?.label || step.currentStep?.text || step.currentStep?.title || step.currentStep?.command || step.currentStep?.type || "等待执行事件";
-    return `<button type="button" class="vr-node ${stateName} ${selected ? "is-selected" : ""} ${terminal ? "is-terminal" : ""}" style="--actor:${esc(hubProviderColor(step.provider))}" data-hub-action="step" data-step-key="${esc(step.key)}" data-step="${step.number}" data-state="${stateName}" data-provider="${esc(step.provider)}" data-flow-session="${esc(step.sessionId)}" aria-pressed="${selected}" aria-label="步骤 ${step.number}，${esc(hubProviderName(step.provider))}，${esc(step.title)}，${esc(hubStepStatus(step))}">${badge}<span class="vr-node-top"><span class="vr-number">${number}</span>${providerMark(step.provider, "tiny")}<span class="vr-provider-name">${esc(hubProviderName(step.provider))}</span><span class="vr-session">${esc(step.sessionTag)}</span><span class="vr-node-status">${running ? '<i class="vr-ring"></i>' : ""}${stateName === "done" ? "✓" : esc(hubStepStatus(step))}</span></span><span class="vr-node-title" title="${esc(step.fullTitle || step.title)}">${esc(step.title)}</span>${running ? `<span class="vr-live" title="${esc(live)}">实时 · ${esc(live)}</span>` : ""}<span class="vr-node-meta" title="${esc(hubStepDuration(step))} · ${step.usage?.total != null ? exactTokens(step.usage.total) : "—"} tokens"><span class="vr-clock ${running && step.startedAtMs ? "live-elapsed" : ""}"${running && step.startedAtMs ? ` data-start="${step.startedAtMs}" data-clock="true"` : ""}>${hubStepDuration(step)}</span><span>·</span><span>${hubTurnTokens(step)}</span></span></button>`;
+    const title = step.fullTitle || step.title, shortName = ({ claude: "Claude", antigravity: "Agy" })[step.provider] || hubProviderName(step.provider);
+    const symbol = ({ done: "✓", running: "●", waiting: "!", queued: "◷", failed: "×" })[stateName];
+    return `<button type="button" class="vr-node ${stateName} ${selected ? "is-selected" : ""}" style="--actor:${esc(hubProviderColor(step.provider))}" data-hub-action="step" data-step-key="${esc(step.key)}" data-step="${step.number}" data-state="${stateName}" data-provider="${esc(step.provider)}" data-flow-session="${esc(step.sessionId)}" aria-pressed="${selected}" aria-label="步骤 ${step.number}，${esc(hubProviderName(step.provider))}，${esc(title)}，${esc(hubStepStatus(step))}"><span class="vr-node-top"><span class="vr-number">${number}</span><span class="vr-separator">·</span>${providerMark(step.provider, "tiny")}<span class="vr-provider-name" title="${esc(hubProviderName(step.provider))}">${esc(shortName)}</span><span class="vr-session" title="${esc(step.sessionTag)}">${esc(step.sessionTag)}</span><span class="vr-node-status ${stateName}" title="${esc(hubStepStatus(step))}" aria-label="${esc(hubStepStatus(step))}">${symbol}</span><time class="vr-clock ${running && step.startedAtMs ? "live-elapsed" : ""}"${running && step.startedAtMs ? ` data-start="${step.startedAtMs}" data-clock="true"` : ""}>${hubStepDuration(step)}</time></span><span class="vr-node-title" title="${esc(title)}">${esc(title)}</span></button>`;
   }
+
   function renderHubInspector(step, compact) {
     if (!step) return "";
     const session = step.session, blocked = session.queueInfo?.blockedBy || [];
     const actions = hubSessionActions(session).replace('data-action="select"', `data-hub-action="view-turn" data-turn-id="${esc(step.turnId)}"`).replace('>查看</button>', '>查看会话 ↗</button>');
     const records = `<p class="hub-turn-record">${esc(step.sessionId)} · turn ${esc(step.turnId)}<br>阶段：${esc(hubPhase(step.workflowStage))}${step.inferred ? " · 旧记录" : ""}</p><p>依赖：${blocked.length ? blocked.map(esc).join("、") : "无"}</p>${session.queueInfo ? `<p>队列：${esc(session.queueInfo.reason || "排队记录")} · ${esc(hubTime(session.queueInfo.enqueuedAtMs))}</p>` : ""}`;
     const detailedActions = actions.replace('<div>', `<div>${records}`);
-    const summary = String(step.summary || (hubStepState(step) === "running" ? step.currentStep?.label || step.currentStep?.text || step.currentStep?.title : "") || "进入会话查看该 turn 的完整记录")
+    const live = hubStepState(step) === "running" && (step.currentStep?.label || step.currentStep?.text || step.currentStep?.title);
+    const summary = String(live ? `实时 · 当前动作：${live}` : step.summary || "进入会话查看该 turn 的完整记录")
       .replace(/<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>/gi, (_, body) => questionDetails({ questionInfo: { question: body } }).question);
     return `<section class="vr-inspector ${hubStepState(step) === "running" ? "is-running" : ""} ${compact ? "is-compact" : ""}" aria-label="步骤详情检查器" data-selected="${step.number}"><div><div class="vr-inspector-kicker"><b>步骤 ${String(step.number).padStart(2, "0")}</b><span>· ${esc(hubProviderName(step.provider))} · ${esc(step.sessionTag)} · 步骤详情</span></div><h3 title="${esc(step.fullTitle || step.title)}">${esc(step.fullTitle || step.title)}</h3><p class="vr-inspector-copy" title="${esc(summary)}">${esc(summary)}</p></div><dl class="vr-inspector-metrics"><div><dt>耗时</dt><dd>${hubStepDuration(step)}</dd></div><div><dt>用量</dt><dd>${hubTurnTokens(step)}</dd></div><div><dt>开始时间</dt><dd>${esc(hubTime(step.startedAtMs))}</dd></div><div><dt>状态</dt><dd>${esc(hubStepStatus(step))}</dd></div></dl><footer class="vr-inspector-footer"><span class="vr-inspector-context">${step.workflowStage ? esc(hubPhase(step.workflowStage)) : "阶段未记录"} · ${esc(step.sessionTag)}${step.inferred ? " · 旧记录 · 轮次按历史推断" : ""}</span><div class="vr-inspector-actions">${detailedActions}</div></footer></section>`;
   }
@@ -2152,55 +2153,94 @@
     const attentionSessions = run.steps.filter((step) => step.status === "waiting_input" && step.questionInfo && step.session.status === "waiting_input" && step.session.activeTurnId === step.turnId).map((step) => ({ ...step.session, questionInfo: step.questionInfo }));
     if (master?.status === "waiting_input" && master.questionInfo && (master.runId === run.id || run.masterTurns.some((turn) => turn.turnId === master.activeTurnId))) attentionSessions.unshift(master);
     const attention = renderHubAttention(attentionSessions);
-    let visible = run.steps.slice(0, 14);
-    if (total > 14) visible = [...new Map([...run.steps.slice(0, 12), run.current, run.steps.at(-1)].filter(Boolean).map((step) => [step.key, step])).values()].sort((a, b) => a.number - b.number);
-    const long = visible.length > 8, short = visible.length <= 2;
+    let visible = run.steps.slice(0, 40);
+    if (total > 40) visible = [...new Map([...run.steps.slice(-39), run.current].filter(Boolean).map((step) => [step.key, step])).values()].sort((a, b) => a.number - b.number);
     const mainProvider = master?.provider || sessions[0]?.masterCaller || sessions[0]?.provider;
     const masterStart = run.masterTurns[0]?.startedAtMs || run.startedAtMs;
     const mainTitle = hubStepTitle({ ...run.masterTurns[0], provider: mainProvider, taskTitle: run.masterTurns[0]?.taskTitle || run.title });
-    const end = run.complete ? `<div class="vr-boundary vr-end-a complete" data-boundary="end" data-end-state="complete"><header><strong><i>✓</i> 完结${run.inferredCompletion ? '<small>推断</small>' : ""}</strong><time>${hubTime(run.completedAtMs)}</time></header><p class="vr-end-copy"><span>${run.inferredCompletion ? "旧记录" : "验收与整合"}<span class="vr-end-divider"> · </span></span><span>全部结果已回收</span></p></div>` : `<div class="vr-boundary vr-end-a future ${run.allReturned ? "awaiting-verification" : ""}" data-boundary="end" data-end-state="waiting"><h3>${run.allReturned ? "待主会话验收" : "完结 ·"}</h3><p class="vr-end-phase">${run.allReturned ? "子会话已全部回收" : "验收与整合"}</p><p class="vr-end-copy">${run.allReturned ? `${total} / ${total} 步 · 尚无完结记录` : `等待 ${String(current).padStart(2, "0")} / ${String(total).padStart(2, "0")}`}</p></div>`;
-    return `<div class="vr-workspace ${attention ? "has-question" : ""}" data-run="${esc(run.key)}"><div class="vr-main-area"><div class="vr-scroll"><section class="vr-canvas ${long ? "is-long" : short ? "is-short" : ""}" data-running="${!run.complete}" data-returned="${Boolean(run.allReturned)}" data-master-provider="${esc(mainProvider)}"><div class="vr-canvas-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="vr-legend"><i></i>主会话主线<i class="back"></i>子会话流转</span></div><svg class="vr-svg" aria-label="主会话与各步骤间派发、回收的蛇形流转"></svg><article class="vr-main" data-master-id="${esc(master?.sessionId || run.masterId)}"><header class="vr-main-head"><img class="vr-logo" src="/favicon.png" alt="Clef"><h3>主会话</h3></header><p class="vr-main-cli">${providerMark(mainProvider, "tiny")}${esc(hubProviderName(mainProvider))} 主控</p><p class="vr-main-task" title="${esc(mainTitle)}">${esc(mainTitle)}</p><div class="vr-main-start"><strong><i></i>开始</strong><time>${hubTime(masterStart)}</time></div></article>${visible.map((step) => renderHubStep(step, selected?.key === step.key, run.complete && step === run.steps.at(-1))).join("")}${end}<div class="vr-canvas-note"><span>${run.complete ? "全部结果已回收 · 本轮已整合" : "主线标记进度 · 点击步骤查看详情"}</span><span>${visible.length} / ${total} 步</span></div></section></div>${total > visible.length ? `<details class="hub-overflow-tasks" data-preserve="overflow"><summary>展开全部 ${total} 步记录</summary><div class="hub-overflow-list">${run.steps.filter((step) => !visible.includes(step)).map((step) => `<button class="copy-btn" data-hub-action="step" data-step-key="${esc(step.key)}">${step.number} · ${esc(hubProviderName(step.provider))} · ${esc(step.title)} · ${esc(hubStepStatus(step))}</button>`).join("")}</div></details>` : ""}${renderHubInspector(selected, long)}</div>${attention}</div>`;
+    const end = `<div class="vr-end ${run.complete ? "complete" : run.allReturned ? "future awaiting-verification" : "future"}" data-boundary="end"><strong>${run.complete ? `✓ 完结${run.inferredCompletion ? "（推断）" : ""}` : run.allReturned ? "待主会话验收" : "完结 ·"}</strong><span>${run.complete ? "全部结果已回收" : run.allReturned ? "子会话已全部回收" : "验收与整合"}</span></div>`;
+    const masterId = master?.sessionId || run.masterId, hasMaster = sessions.some((item) => item.sessionId === masterId);
+    return `<div class="vr-workspace ${attention ? "has-question" : ""}" data-run="${esc(run.key)}"><div class="vr-main-area"><section class="vr-canvas" data-running="${!run.complete}" data-returned="${Boolean(run.allReturned)}" data-master-provider="${esc(mainProvider)}"><header class="vr-canvas-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="vr-legend"><i></i>主会话主线<i class="back"></i>子会话流转</span><div class="canvas-ratio" role="group" aria-label="画布比例"><button type="button" data-hub-action="zoom-out" aria-label="减小画布比例">−</button><output>100%</output><button type="button" data-hub-action="zoom-in" aria-label="增大画布比例">+</button><button type="button" class="fit" data-hub-action="zoom-fit">适应</button></div></header><div class="vr-viewport"><div class="vr-sizer"><div class="vr-stage"><svg class="vr-svg" aria-label="主会话与各步骤间派发、回收的蛇形流转"></svg><${hasMaster ? 'button type="button"' : "article"} class="vr-main" data-master-id="${esc(masterId)}"${hasMaster ? ` data-hub-action="view-session" data-id="${esc(masterId)}" title="查看主会话 ↗"` : ""}><header class="vr-main-head"><img class="vr-logo" src="/favicon.png" alt="Clef"><h3>主会话</h3></header><p class="vr-main-cli">${providerMark(mainProvider, "tiny")}${esc(hubProviderName(mainProvider))} 主控</p><p class="vr-main-task" title="${esc(mainTitle)}">${esc(mainTitle)}</p><span class="vr-main-open"><time>${hubTime(masterStart)}</time>${hasMaster ? '<span class="hint">查看主会话 ↗</span>' : ""}</span></${hasMaster ? "button" : "article"}>${visible.map((step) => renderHubStep(step, selected?.key === step.key)).join("")}${end}</div></div></div><footer class="vr-canvas-note"><span>${run.complete ? "全部结果已回收 · 本轮已整合" : "主线标记进度 · 点击步骤查看详情"}</span><span>${visible.length} / ${total} 步</span></footer></section>${total > visible.length ? `<details class="hub-overflow-tasks" data-preserve="overflow"><summary>展开全部 ${total} 步记录</summary><div class="hub-overflow-list">${run.steps.filter((step) => !visible.includes(step)).map((step) => `<button class="copy-btn" data-hub-action="step" data-step-key="${esc(step.key)}">${step.number} · ${esc(hubProviderName(step.provider))} · ${esc(step.title)} · ${esc(hubStepStatus(step))}</button>`).join("")}</div></details>` : ""}${renderHubInspector(selected, false)}</div>${attention}</div>`;
   }
 
-  function hubFlowLayout(steps, width, { complete = false, allReturned = false } = {}) {
-    const long = steps.length > 8, short = steps.length <= 2;
-    const lists = (long ? [steps.slice(0, 4), steps.slice(4, 9), steps.slice(9)] : short ? [steps] : [steps.slice(0, 4), steps.slice(4)]).filter((row) => row.length);
-    const heights = long ? [170, 350, 534] : [170, 438];
-    const rows = lists.map((list, row) => {
-      const direction = row % 2 ? -1 : 1, left = short ? 290 : row === 0 ? 260 : long ? 36 : 260, right = short ? width - 280 : long ? width - 22 : width - 52;
-      const start = direction === 1 ? left : right, finish = direction === 1 ? right : left, delta = (finish - start) / list.length, y = heights[row];
-      return { list, direction, start, finish, delta, y, row, nodes: list.map((step, index) => {
-        const upper = long || index % 2 === 0, ax = start + index * delta, bx = ax + delta, mx = (ax + bx) / 2;
-        const cy = long ? [94, 278, 462][row] : row === 0 ? upper ? 94 : 234 : upper ? 362 : 502;
-        const h = step.state === "running" ? 118 : 88;
-        return { step, upper, ax, bx, mx, cy, h, x: mx - 95, y: cy - h / 2 };
-      }) };
-    });
-    const last = rows.at(-1), end = { w: complete || allReturned ? 204 : 118, h: complete ? long ? 48 : 84 : 88, direction: last.direction };
-    end.x = last.direction === -1 ? 20 : width - end.w - (short ? 24 : 22);
-    end.y = short ? 170 - end.h / 2 : long ? last.y + (last.direction === -1 ? 16 : 8) : rows.length === 1 ? 306 : last.y - end.h / 2;
-    const cy = end.y + end.h / 2;
-    if (long && last.direction === -1) end.route = [[[last.finish, last.y], [last.finish, last.y + 5], [last.finish, end.y - 5], [last.finish, end.y]]];
-    else if (last.direction === 1 && !short) end.route = [
-      [[last.finish, last.y], [width - 16, last.y], [width - 6, last.y], [width - 6, last.y + 10]],
-      [[width - 6, last.y + 10], [width - 6, cy], [width - 6, cy], [end.x + end.w, cy]],
-    ];
-    else {
-      const target = last.direction === -1 ? end.x + end.w : end.x, dx = target - last.finish;
-      end.route = [[[last.finish, last.y], [last.finish + dx / 3, last.y], [target - dx / 3, cy], [target, cy]]];
+  function hubFlowLayout(steps, width) {
+    const NODE_W = 176, NODE_H = 72, PITCH = 196, ROW_GAP = 150, END_W = 124, END_H = 54;
+    const rows = [], nodes = []; let index = 0;
+    while (index < steps.length) {
+      const row = rows.length, left = row === 0 ? 214 : 24, perRow = Math.max(1, Math.floor((width - left - 130) / PITCH));
+      const list = steps.slice(index, index + perRow), direction = row % 2 ? -1 : 1;
+      const start = direction === 1 ? left : Math.max(left + perRow * PITCH, rows.at(-1).finish), y = 116 + row * ROW_GAP;
+      const entry = { row, left, perRow, direction, start, y, list, finish: start + direction * list.length * PITCH, nodes: [] };
+      list.forEach((step, i) => {
+        const ax = start + direction * i * PITCH, x = direction === 1 ? ax : ax - PITCH;
+        const node = { step, x, y: y - 18 - NODE_H, w: NODE_W, h: NODE_H, ax, bx: ax + direction * PITCH, mx: x + NODE_W / 2 };
+        entry.nodes.push(node); nodes.push(node);
+      });
+      rows.push(entry); index += list.length;
     }
-    const height = Math.max(short ? 340 : !long && rows.length > 1 ? 564 : 0, end.y + end.h + 4, ...rows.flatMap((row) => row.nodes.map((node) => node.y + node.h + 20)));
-    return { long, short, height, end, rows };
+    const last = rows.at(-1), lastNode = nodes.at(-1), room = last.direction === 1 ? width - last.finish : last.finish;
+    const below = room < END_W + 28;
+    const end = { x: below ? Math.max(12, Math.min(width - END_W - 12, lastNode.x + NODE_W / 2 - END_W / 2)) : last.direction === 1 ? last.finish + 16 : last.finish - 16 - END_W,
+      y: below ? last.y + 22 : last.y - END_H / 2, w: END_W, h: END_H, below, direction: last.direction };
+    const target = below ? [end.x + END_W / 2, end.y] : [last.direction === 1 ? end.x : end.x + END_W, last.y];
+    end.route = [[[last.finish, last.y], [last.finish, below ? last.y + 14 : last.y], [target[0], below ? last.y + 14 : last.y], target]];
+    const main = { x: 18, y: 68, w: 176, h: 96 }, height = Math.max(rows.length * ROW_GAP + 50, end.y + END_H + 8);
+    return { width, height, rows, nodes, main, end, contentWidth: Math.max(main.x + main.w, end.x + end.w, ...nodes.map((n) => n.x + n.w), ...rows.map((r) => Math.max(r.start, r.finish) + 24)) + 12 };
   }
+  function loadHubZoom() {
+    try { return new Map(Object.entries(JSON.parse(globalThis.localStorage?.getItem("clef.hubZoom") || "{}")).slice(-50)); }
+    catch { return new Map(); }
+  }
+  function hubZoom() { return Number(state.hubZoom.get($("hub-board").dataset.master)) || 1; }
+  function hubLogicalWidth(width, zoom) { return zoom < 1 ? width / zoom : width; }
+  function fitHubZoom(steps, width, height) {
+    for (let percent = 100; percent >= 50; percent--) {
+      const zoom = percent / 100, layout = hubFlowLayout(steps, hubLogicalWidth(width, zoom));
+      if (layout.contentWidth * zoom <= width + .01 && layout.height * zoom <= height + .01) return zoom;
+    }
+    return .5;
+  }
+  function setHubZoom(zoom) {
+    const id = $("hub-board").dataset.master;
+    if (!id) return;
+    zoom = Math.round(Math.max(.5, Math.min(1.5, zoom)) * 100) / 100;
+    state.hubZoom.delete(id); state.hubZoom.set(id, zoom);
+    while (state.hubZoom.size > 50) state.hubZoom.delete(state.hubZoom.keys().next().value);
+    try { globalThis.localStorage?.setItem("clef.hubZoom", JSON.stringify(Object.fromEntries(state.hubZoom))); } catch {}
+    scheduleHubDraw();
+  }
+  let hubDrawQueued = false;
+  let hubResizeObserver = null, observedHubViewport = null, hubViewportWidth = 0;
+  function scheduleHubDraw() {
+    if (hubDrawQueued) return;
+    hubDrawQueued = true;
+    requestAnimationFrame(() => { hubDrawQueued = false; drawHubFlows(); });
+  }
+  function observeHubViewport() {
+    if (!hubResizeObserver) return;
+    const viewport = $("hub-board").querySelector(".vr-viewport");
+    if (viewport === observedHubViewport) return;
+    if (observedHubViewport) hubResizeObserver.unobserve(observedHubViewport);
+    observedHubViewport = viewport;
+    hubViewportWidth = viewport ? viewport.clientWidth : 0;
+    if (viewport) hubResizeObserver.observe(viewport);
+  }
+
   function drawHubFlows() {
     const flow = $("hub-board").querySelector(".vr-canvas");
     if (!flow?.clientWidth) return;
-    const nodes = [...flow.querySelectorAll(".vr-node")], width = flow.clientWidth;
-    const layout = hubFlowLayout(nodes.map((node) => ({ number: Number(node.dataset.step), state: node.dataset.state, provider: node.dataset.provider, node })), width, { complete: flow.dataset.running !== "true", allReturned: flow.dataset.returned === "true" });
-    flow.style.height = `${layout.height}px`; flow.dataset.endDirection = String(layout.end.direction);
+    const viewport = flow.querySelector(".vr-viewport"), stage = flow.querySelector(".vr-stage"), sizer = flow.querySelector(".vr-sizer");
+    const nodes = [...flow.querySelectorAll(".vr-node")], zoom = hubZoom(), width = hubLogicalWidth(viewport.clientWidth, zoom);
+    if (!width || !nodes.length) return;
+    const layout = hubFlowLayout(nodes.map((node) => ({ number: Number(node.dataset.step), state: node.dataset.state, provider: node.dataset.provider, node })), width);
+    const stageWidth = Math.max(width, layout.contentWidth);
+    stage.style.width = `${stageWidth}px`; stage.style.height = `${layout.height}px`; stage.style.transform = `scale(${zoom})`;
+    sizer.style.width = `${stageWidth * zoom}px`; sizer.style.height = `${layout.height * zoom}px`;
+    flow.querySelector(".canvas-ratio").querySelector("output").textContent = `${Math.round(zoom * 100)}%`;
+    flow.dataset.endDirection = String(layout.end.direction);
     const put = (node, x, y) => { node.style.left = `${x}px`; node.style.top = `${y}px`; };
     const main = flow.querySelector(".vr-main"), end = flow.querySelector('[data-boundary="end"]');
-    put(main, 20, 80); put(end, layout.end.x, layout.end.y);
+    put(main, layout.main.x, layout.main.y); put(end, layout.end.x, layout.end.y);
     const C = (a, b, c, d) => `M${a[0]} ${a[1]} C${b[0]} ${b[1]} ${c[0]} ${c[1]} ${d[0]} ${d[1]}`;
     const providers = [...new Set(nodes.map((node) => node.dataset.provider))];
     const marker = (id, color, trunk = false) => `<marker id="vr-arrow-${id}" markerWidth="${trunk ? 12 : 5}" markerHeight="${trunk ? 11 : 5}" refX="${trunk ? 10.5 : 4.5}" refY="${trunk ? 5.5 : 2.5}" orient="auto" markerUnits="userSpaceOnUse"><path d="${trunk ? "M0 0 L11 5.5 L0 11 L3.5 5.5 Z" : "M0 0 L5 2.5 L0 5 Z"}" style="fill:${color};stroke:none"/></marker>`;
@@ -2210,33 +2250,28 @@
       return `<path class="${kind} ${progress} ${step.state === "running" && send ? "is-current" : ""}" data-step-path="${step.number}" data-provider="${esc(step.provider)}" data-window="${Math.min(ax, bx)},${Math.max(ax, bx)}" style="--route-color:${hubProviderColor(step.provider)}" marker-end="url(#vr-arrow-${providers.indexOf(step.provider)})" d="${d}"/>`;
     };
     for (const row of layout.rows) {
-      const { direction, start, finish, delta, y } = row;
-      if (row.row === 0) paths.push(`<path class="vr-spine is-traversed" d="${C([214, y], [start - 16, y], [start - 8, y], [start, y])}"/>`);
+      const { direction, start, y } = row;
+      if (row.row === 0) paths.push(`<path class="vr-spine is-traversed" d="M${layout.main.x + layout.main.w} ${y} H${start}"/>`);
+      else {
+        const prev = layout.rows[row.row - 1], right = direction === -1, sign = right ? 1 : -1;
+        const bend = right ? Math.max(prev.finish, start) + 22 : Math.min(prev.finish, start) - 12;
+        const d = `M${prev.finish} ${prev.y} H${bend - sign * 12} Q${bend} ${prev.y} ${bend} ${prev.y + 12} V${y - 12} Q${bend} ${y} ${bend - sign * 12} ${y} H${start}`;
+        paths.push(`<path class="vr-wrap ${prev.list.every((step) => step.state === "done") ? "is-traversed" : "is-future"}" data-turn-side="${right ? "right" : "left"}" d="${d}"/>`);
+      }
       for (const [index, pos] of row.nodes.entries()) {
-        const { step, upper, ax, bx, mx } = pos, node = step.node;
-        put(node, pos.x, pos.y); node.dataset.row = row.row; node.dataset.direction = direction;
-        const h = step.state === "running" ? 118 : 88, edge = upper ? pos.y + h : pos.y, sign = upper ? 1 : -1;
-        const tagged = !upper && (step.state === "waiting" || node.classList.contains("is-terminal"));
-        const sx = mx + (tagged ? direction === 1 ? step.state === "waiting" ? 15 : 20 : 35 : -direction * 12), rx = mx + (tagged ? direction === 1 ? 35 : 15 : direction * 12);
-        const send = tagged ? C([ax, y], [ax + delta * .2, y], [sx, y], [sx, y + 4]) + ` C${sx} ${y + 8} ${sx} ${edge - 4} ${sx} ${edge}` : C([ax, y], [ax + delta * .23, y], [sx, edge + sign * 17], [sx, edge]);
-        const back = C([rx, edge], [rx, edge + sign * 17], [bx - delta * .23, y], [bx, y]);
-        paths.push(branch(send, "vr-send", step, ax, bx), branch(back, "vr-back-path", step, ax, bx));
-        const segment = (a, b, progress) => `<path class="vr-spine ${progress}" data-row="${row.row}" data-direction="${direction}" data-spine-step="${step.number}" d="${C([a, y], [a + (b - a) * .33, y], [a + (b - a) * .67, y], [b, y])}"/>`;
+        const { step, ax, bx, mx } = pos, edge = pos.y + pos.h;
+        put(step.node, pos.x, pos.y); step.node.dataset.row = row.row; step.node.dataset.direction = direction;
+        paths.push(branch(C([ax, y], [ax + direction * 24, y], [mx - direction * 12, edge + 12], [mx - direction * 12, edge]), "vr-send", step, ax, bx),
+          branch(C([mx + direction * 12, edge], [mx + direction * 12, edge + 12], [bx - direction * 24, y], [bx, y]), "vr-back-path", step, ax, bx));
+        const segment = (a, b, progress) => `<path class="vr-spine ${progress}" data-row="${row.row}" data-direction="${direction}" data-spine-step="${step.number}" d="M${a} ${y} H${b}"/>`;
         if (step.state === "running") paths.push(segment(ax, mx, "is-traversed"), segment(mx, bx, "is-future"), `<circle class="vr-current-anchor" cx="${mx}" cy="${y}" r="6.5"/>`);
         else paths.push(segment(ax, bx, step.state === "done" ? "is-traversed" : "is-future"));
-        if (!index) { const cue = mx + direction * 5; paths.push(`<path class="vr-direction-cue ${step.state === "done" ? "is-traversed" : "is-future"}" marker-end="url(#vr-arrow-trunk)" d="${C([cue - direction * 11, y], [cue - direction * 8, y], [cue - direction * 3, y], [cue, y])}"/>`); }
-        paths.push(`<circle class="vr-anchor ${["done", "running"].includes(step.state) ? "is-traversed" : "is-future"}" cx="${ax}" cy="${y}" r="4.5"/>`);
-      }
-      if (row.row < layout.rows.length - 1) {
-        const nextY = layout.rows[row.row + 1].y, outer = direction === 1 ? width - 8 : 12, r = Math.min(18, Math.abs(outer - finish)), mid = (y + nextY) / 2;
-        const d = C([finish, y], [finish + (outer - finish) * .5523, y], [outer, y + r * .4477], [outer, y + r]) + ` C${outer} ${mid} ${outer} ${mid} ${outer} ${nextY - r} C${outer} ${nextY - r * .4477} ${finish + (outer - finish) * .5523} ${nextY} ${finish} ${nextY}`;
-        paths.push(`<path class="vr-wrap ${row.list.every((step) => step.state === "done") ? "is-traversed" : "is-future"}" data-turn-side="${direction === 1 ? "right" : "left"}" d="${d}"/>`);
-      } else {
-        const d = layout.end.route.map((points, index) => { const curve = C(...points); return index ? curve.slice(curve.indexOf("C")) : curve; }).join(" ");
-        paths.push(`<path class="vr-boundary-path ${flow.dataset.running === "true" ? "future" : ""}" data-end-direction="${layout.end.direction}" marker-end="url(#vr-arrow-trunk)" d="${d}"/>`);
+        if (!index) paths.push(`<path class="vr-direction-cue ${step.state === "done" ? "is-traversed" : "is-future"}" marker-end="url(#vr-arrow-trunk)" d="M${mx - direction * 6} ${y} H${mx + direction * 5}"/>`);
+        paths.push(`<circle class="vr-anchor ${["done", "running"].includes(step.state) ? "is-traversed" : "is-future"}" cx="${ax}" cy="${y}" r="3.5"/>`);
       }
     }
-    const svg = flow.querySelector(".vr-svg"); svg.setAttribute("viewBox", `0 0 ${width} ${flow.clientHeight || layout.height}`); svg.innerHTML = paths.join("");
+    paths.push(`<path class="vr-boundary-path ${flow.dataset.running === "true" ? "future" : ""}" data-end-direction="${layout.end.direction}" marker-end="url(#vr-arrow-trunk)" d="${layout.end.route.map((points) => C(...points)).join(" ")}"/>`);
+    const svg = flow.querySelector(".vr-svg"); svg.setAttribute("viewBox", `0 0 ${stageWidth} ${layout.height}`); svg.innerHTML = paths.join("");
   }
 
   function hubRunDuration(run) {
@@ -2258,7 +2293,7 @@
     const loading = sessions.some((item) => { const detail = hubSessionDetail(item); return !Array.isArray(detail.collaborationTurns) && !Array.isArray(detail.turns); });
     const historical = current && current !== latest, totalUsage = sumUsage(sessions), progress = current?.current?.number || 0;
     const history = `<details class="vr-history" data-preserve="history-picker"><summary class="copy-btn">历史轮次⌄</summary><div class="v6-history-popover"><header><strong>历史轮次</strong><span>一次展示一轮</span></header>${runs.slice().reverse().map((run) => `<button type="button" class="hub-history-choice ${run === current ? "selected" : ""}" data-hub-action="choose-run" data-run-key="${esc(run.key)}" aria-pressed="${run === current}"><strong>${esc(hubRunTitle(run))}${run === latest ? '<i>当前</i>' : ""}</strong><span>${run.loading ? "正在载入步骤…" : !run.steps.length ? "未记录步骤" : `${run.steps.length} 步 · ${hubRunDuration(run)} · ${run.usageKnown ? formatTokens(run.usage) : "—"} tokens · ${hubRunStatus(run)}`}</span>${run.inferred ? '<small>旧记录 · 轮次按历史推断</small>' : ""}</button>`).join("") || '<p>暂无轮次</p>'}</div></details>`;
-    const html = `<div class="vr-content" style="--vr-master:${esc(hubProviderColor(provider))}"><header class="vr-project"><div><h1>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="vr-project-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(hubProviderName(provider))} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code><span>累计 ${totalUsage ? formatTokens(totalUsage.total) : "未知"} tokens</span></div></div><div class="vr-project-actions"><button class="send-btn" data-hub-action="auto-split">一键分屏 (${autoSplitCandidates(session).length})</button>${history}<details class="hub-more" data-preserve="workspace-more"><summary aria-label="更多工作区操作">⋯</summary><div><button class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div></details></div></header>${current ? `<section class="hub-current-run"><div class="vr-round-kicker">${historical ? "历史轮次" : "当前轮次"}</div><header class="vr-round-heading"><h2>${esc(hubRunTitle(current))}</h2><span class="vr-round-state ${current.complete ? "done" : ""}">${hubRunStatus(current)}</span>${historical ? '<button class="copy-btn vr-back" data-hub-action="current-run">回到当前轮 ↗</button>' : ""}</header>${!current.loading && current.steps.length ? `<div class="vr-readings"><span class="vr-progress-readout ${current.complete ? "complete" : ""}">${current.complete ? "已走完" : "进行到"} ${String(progress).padStart(2, "0")} / ${String(current.steps.length).padStart(2, "0")}</span><strong>${current.steps.filter((step) => ["completed", "answered"].includes(step.status)).length} 步已完成</strong><span>本轮 ${hubRunDuration(current)}</span><span>${current.usageKnown ? formatTokens(current.usage) : "—"} tokens</span>${current.inferred ? '<span class="hub-inferred">旧记录 · 轮次按历史推断</span>' : ""}</div>` : ""}${renderHubRun(current, sessions, master)}</section>` : loading ? '<section class="vr-loading" role="status" aria-busy="true">正在载入步骤…</section>' : `<p class="hub-empty">${session.runMode === "direct" ? "直接 API · 仅对话，无子任务" : "尚无 turn 记录"}</p>`}</div>`;
+    const html = `<div class="vr-content" style="--vr-master:${esc(hubProviderColor(provider))}"><header class="vr-project"><div><h1>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="vr-project-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(hubProviderName(provider))} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code><span>累计 ${totalUsage ? formatTokens(totalUsage.total) : "未知"} tokens</span></div></div><div class="vr-project-actions">${history}</div></header>${current ? `<section class="hub-current-run"><div class="vr-round-kicker">${historical ? "历史轮次" : "当前轮次"}</div><header class="vr-round-heading"><h2>${esc(hubRunTitle(current))}</h2><span class="vr-round-state ${current.complete ? "done" : ""}">${hubRunStatus(current)}</span>${historical ? '<button class="copy-btn vr-back" data-hub-action="current-run">回到当前轮 ↗</button>' : ""}</header>${!current.loading && current.steps.length ? `<div class="vr-readings"><span class="vr-progress-readout ${current.complete ? "complete" : ""}">${current.complete ? "已走完" : "进行到"} ${String(progress).padStart(2, "0")} / ${String(current.steps.length).padStart(2, "0")}</span><strong>${current.steps.filter((step) => ["completed", "answered"].includes(step.status)).length} 步已完成</strong><span>本轮 ${hubRunDuration(current)}</span><span>${current.usageKnown ? formatTokens(current.usage) : "—"} tokens</span>${current.inferred ? '<span class="hub-inferred">旧记录 · 轮次按历史推断</span>' : ""}</div>` : ""}${renderHubRun(current, sessions, master)}</section>` : loading ? '<section class="vr-loading" role="status" aria-busy="true">正在载入步骤…</section>' : `<p class="hub-empty">${session.runMode === "direct" ? "直接 API · 仅对话，无子任务" : "尚无 turn 记录"}</p>`}</div>`;
     const board = $("hub-board"), signature = html;
     if (board.dataset.sig !== signature) {
       const opened = new Set(board.dataset.master === masterId ? [...board.querySelectorAll("details[data-preserve]")].filter((node) => node.open).map((node) => node.dataset.preserve) : []);
@@ -2274,7 +2309,8 @@
       }
       board.dataset.sig = signature; board.dataset.master = masterId;
     }
-    requestAnimationFrame(drawHubFlows);
+    observeHubViewport();
+    scheduleHubDraw();
     void pollHubDetails();
   }
   async function pollHubDetails(force = false) {
@@ -2295,58 +2331,39 @@
     if (changed && state.viewMode === "hub" && state.canvas === "detail") render();
   }
   function makePane(sessionId) {
-    return { key: `pane-${++state.paneCounter}`, sessionId, etag: "", inFlight: false, seq: 0, autoFollow: true, session: null, element: null, renderedEtag: null };
+    return { key: sessionId, sessionId, etag: "", inFlight: false, seq: 0, autoFollow: true, session: null, element: null, renderedEtag: null };
   }
   function setPanes(nextPanes) {
-    for (const pane of state.panes) if (!nextPanes.includes(pane)) pane.element?.remove();
-    state.panes = nextPanes;
-    if (state.splitLayout === "single") state.maximizedPane = nextPanes[0]?.key || null;
-    else if (!nextPanes.some((pane) => pane.key === state.maximizedPane)) state.maximizedPane = null;
+    for (const pane of state.livePanes) if (!nextPanes.includes(pane)) pane.element?.remove();
+    state.livePanes = nextPanes;
   }
-  function addPane(sessionId, replaceKey = null) {
-    const existing = state.panes.find((pane) => pane.sessionId === sessionId);
-    if (existing && !replaceKey) { state.viewMode = "split"; render(); return; }
-    const pane = makePane(sessionId), index = state.panes.findIndex((item) => item.key === replaceKey);
-    const nextPanes = state.panes.slice();
-    if (index >= 0) nextPanes[index] = pane;
-    else if (state.panes.length < 4) nextPanes.push(pane);
-    else { openPanePicker(state.panes.at(-1).key); return; }
-    state.maximizedPane = null; setPanes(nextPanes);
-    state.viewMode = "split"; render(); void pollPanes(true);
+  function syncLivePanes() {
+    setPanes(liveSessions().map((session) => state.livePanes.find((pane) => pane.sessionId === session.sessionId) || makePane(session.sessionId)));
   }
-  function autoSplit() {
-    const chosen = autoSplitCandidates();
-    state.maximizedPane = null;
-    setPanes(chosen.map((s) => state.panes.find((pane) => pane.sessionId === s.sessionId) || makePane(s.sessionId)));
-    state.viewMode = "split"; render(); void pollPanes(true);
+  function liveColumnCount(count, width) { return Math.max(1, Math.min(count <= 1 ? 1 : count <= 4 ? 2 : 3, Math.floor(width / 320))); }
+  function updateLiveColumns() {
+    const grid = $("live-grid");
+    grid.style.setProperty("--live-columns", String(liveColumnCount(state.livePanes.length, grid.clientWidth || $("live-workspace").clientWidth)));
   }
-  function openPanePicker(replaceKey = null) {
-    state.pickerReplace = replaceKey;
-    $("split-picker-session").innerHTML = workspaceSessions().map((s) => `<option value="${esc(s.sessionId)}">${esc(s.roleLabel || s.title)} · ${esc(s.providerLabel || s.provider)}</option>`).join("");
-    $("split-picker").showModal();
-  }
-  function renderSplitWorkspace() {
-    const count = autoSplitCandidates().length;
-    $("split-empty").classList.toggle("hidden", Boolean(state.panes.length));
-    $("split-empty-title").textContent = `当前轮有 ${count} 个会话可以分屏查看`;
-    $("split-grid").classList.toggle("hidden", !state.panes.length);
-    const grid = $("split-grid"); grid.dataset.layout = state.splitLayout; grid.dataset.count = String(state.panes.length);
-    grid.classList.toggle("has-maximized", Boolean(state.maximizedPane));
-    const activeElements = new Set(state.panes.map((pane) => pane.element));
+  function renderLiveWorkspace() {
+    syncLivePanes();
+    const count = state.livePanes.length, grid = $("live-grid");
+    $("live-empty").classList.toggle("hidden", Boolean(count));
+    const queued = workspaceSessions().filter((session) => session.status === "queued").length;
+    $("live-queue-note").textContent = queued ? `另有 ${queued} 个任务排队中，可在中控版面查看` : "";
+    grid.classList.toggle("hidden", !count); grid.dataset.count = String(count);
+    updateLiveColumns();
+    const activeElements = new Set(state.livePanes.map((pane) => pane.element));
     for (const node of [...grid.children]) if (node.classList.contains("live-pane") && !activeElements.has(node)) node.remove();
-    for (const button of document.querySelectorAll('[data-hub-action="layout"]')) {
-      button.classList.toggle("active", button.dataset.layout === state.splitLayout);
-      button.setAttribute("aria-pressed", String(button.dataset.layout === state.splitLayout));
-    }
-    for (const [index, pane] of state.panes.entries()) {
+    for (const [index, pane] of state.livePanes.entries()) {
       if (!pane.element) {
-        pane.element = createElFromHtml(`<article class="live-pane" data-pane-key="${pane.key}"><header class="live-pane-head"></header><div class="live-pane-scroll"><div class="live-pane-stream"></div></div></article>`);
+        pane.element = createElFromHtml(`<article class="live-pane" data-pane-key="${esc(pane.key)}"><header class="live-pane-head"></header><div class="live-pane-scroll"><div class="live-pane-stream"></div></div><div class="live-pane-question"></div></article>`);
         pane.element.querySelector(".live-pane-scroll").addEventListener("scroll", (event) => { const node = event.target; pane.autoFollow = node.scrollHeight - node.scrollTop - node.clientHeight < 64; });
       }
-      if (grid.children[index] !== pane.element) grid.insertBefore(pane.element, grid.children[index] || null);
-      pane.element.classList.toggle("is-maximized", pane.key === state.maximizedPane);
-      pane.element.classList.toggle("hidden", Boolean(state.maximizedPane && pane.key !== state.maximizedPane));
+      const moved = grid.children[index] !== pane.element, scroll = pane.element.querySelector(".live-pane-scroll"), top = scroll.scrollTop;
+      if (moved) grid.insertBefore(pane.element, grid.children[index] || null);
       renderPane(pane);
+      if (moved) scroll.scrollTop = pane.autoFollow ? scroll.scrollHeight : top;
     }
   }
   function renderPane(pane) {
@@ -2354,15 +2371,21 @@
     const session = pane.session || (state.snapshot?.sessions || []).find((s) => s.sessionId === pane.sessionId);
     if (!session) return;
     const article = pane.element, scroll = article.querySelector(".live-pane-scroll"), stream = article.querySelector(".live-pane-stream");
-    article.classList.toggle("is-queued", session.status === "queued");
-    const provider = providerInfo(session.provider)?.label || session.providerLabel || session.provider;
-    article.querySelector(".live-pane-head").innerHTML = `<strong><span class="status-dot ${esc(dotStatusClass(session))}"></span><span class="pane-provider provider-${esc(session.provider)}" style="${esc(providerStyle(session.provider))}">${esc(provider)}</span><span class="pane-title" title="${esc(session.roleLabel || session.title)}">${esc(session.roleLabel || session.title)}</span>${session.isolation?.worktree ? `<span class="pane-branch" title="${esc(session.isolation.branch || session.isolation.worktree)}">↳ ${esc(session.isolation.branch || "worktree")} → ${esc(session.isolation.baseBranch || "原分支")}</span>` : ""}</strong><span class="pane-elapsed">${esc(sessionTime(session))}</span><div class="hub-actions"><button class="copy-btn" data-hub-action="maximize" data-pane="${pane.key}" title="最大化窗格" aria-label="最大化窗格">⤢</button><button class="copy-btn" data-hub-action="replace-pane" data-pane="${pane.key}" title="替换窗格" aria-label="替换窗格">↻</button>${isBusySession(session) ? `<button class="copy-btn danger-btn ${stopConfirmation(session.sessionId) ? "is-confirming" : ""}" data-hub-action="stop" data-id="${esc(session.sessionId)}" title="${session.status === "queued" ? "取消排队" : "终止会话"}" aria-label="${session.status === "queued" ? "取消排队" : "终止会话"}">${stopButtonText(session.sessionId, "■")}</button>` : ""}<button class="copy-btn" data-hub-action="close-pane" data-pane="${pane.key}" title="关闭窗格" aria-label="关闭窗格">×</button></div>`;
+    article.dataset.status = session.status;
+    const masterId = session.masterSessionId || session.rootSessionId || session.sessionId;
+    const actors = workspaceSessions().filter((item) => item.sessionId !== masterId && !isPlatformMaster(item)).slice().sort(chronological);
+    const actor = Math.max(0, actors.findIndex((item) => item.sessionId === session.sessionId));
+    const tag = `${String.fromCharCode(65 + actor % 26)}${actor >= 26 ? Math.floor(actor / 26) : ""}·T${session.totalTurns || session.turns?.length || 1}`;
+    const head = article.querySelector(".live-pane-head"), headHtml = `<div class="live-pane-identity">${providerMark(session.provider, "tiny")}<strong class="pane-title" title="${esc(session.title)}">${esc(session.title || tag)}</strong>${tag ? `<span class="pane-tag" title="${esc(tag)}">${esc(tag)}</span>` : ""}</div><div class="pane-actions">${["running", "starting"].includes(session.status) ? `<button class="copy-btn danger-btn ${stopConfirmation(session.sessionId) ? "is-confirming" : ""}" data-hub-action="stop" data-id="${esc(session.sessionId)}">${stopButtonText(session.sessionId, "■ 终止")}</button>` : ""}<button class="copy-btn open-session" data-hub-action="view-session" data-id="${esc(session.sessionId)}">查看会话 ↗</button></div>`;
+    if (head.dataset.sig !== headHtml) { head.innerHTML = headHtml; head.dataset.sig = headHtml; }
+    const question = article.querySelector(".live-pane-question"), questionHtml = session.status === "waiting_input" ? `<section class="question-panel"><div class="question-meta">${needsUserInput(session) ? "待用户确认" : "待主会话确认"}</div><p>${esc(questionDetails(session).question)}</p>${renderQuestionChoices(session)}${!session.readonlyNative ? `<div class="question-bottom"><button class="link-btn" data-hub-action="resolve-waiting" data-id="${esc(session.sessionId)}">标为已处理</button></div>` : ""}</section>` : "";
+    const questionSig = JSON.stringify([session.status, session.activeTurnId || session.turns?.at(-1)?.turnId, session.questionInfo, session.legacy, session.readonlyNative]);
+    if (question.dataset.sig !== questionSig) { question.innerHTML = questionHtml; question.dataset.sig = questionSig; }
     if (pane.renderedEtag === pane.etag) return;
     pane.renderedEtag = pane.etag;
     const turns = session.turns || [], last = turns.at(-1), hasActive = last?.status === "running";
     const descriptors = (hasActive ? turns.slice(0, -1) : turns).map((turn) => buildCompletedTurnDescriptor(session, turn));
-    if (session.status === "queued") descriptors.push({ key: "queued", type: "static", sig: JSON.stringify([session.queueInfo, stopConfirmation(session.sessionId)?.message]), renderHtml: () => `<div class="pane-queued-message" data-block-key="queued" data-sig="${esc(JSON.stringify([session.queueInfo, stopConfirmation(session.sessionId)?.message]))}"><div class="queue-hourglass">⌛</div><h3>${session.queueInfo?.reason === "dispatch" ? "排队等待树内并发名额" : "排队等待主工作区释放"}</h3><p>前序任务到达终态后自动 FIFO 拉起，全程 0-token 等待</p><div class="hub-actions">${session.mode === "new" && session.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${esc(session.sessionId)}">↳ 切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${esc(session.sessionId)}">${stopButtonText(session.sessionId, "取消排队")}</button></div></div>` });
-    else if (isBusySession(session) || hasActive) descriptors.push(buildActiveTurnDescriptor(session, hasActive ? last : null));
+    if (isBusySession(session) || hasActive) descriptors.push(buildActiveTurnDescriptor(session, hasActive ? last : null));
     else if (session.error) descriptors.push({ key: "error", type: "static", sig: session.error, renderHtml: () => `<p class="error-line" data-block-key="error" data-sig="${esc(session.error)}">${esc(session.error)}</p>` });
     if (reconcileBlocks(stream, session.sessionId, descriptors) && pane.autoFollow) scroll.scrollTop = scroll.scrollHeight;
   }
@@ -2374,17 +2397,33 @@
       const response = await fetch(`/api/session?${params}`, { cache: "no-store" });
       if (!response.ok) return;
       const data = await response.json();
-      if (!state.panes.includes(pane) || pane.seq !== seq) return;
-      if (!data.unchanged && data.session) { pane.etag = data.etag || ""; pane.session = data.session; if (state.viewMode === "split") renderPane(pane); }
+      if (!state.livePanes.includes(pane) || pane.seq !== seq) return;
+      if (!data.unchanged && data.session) {
+        pane.etag = data.etag || ""; pane.session = data.session;
+        const summary = state.snapshot?.sessions?.find((item) => item.sessionId === pane.sessionId);
+        if (summary) Object.assign(summary, { status: data.session.status, turnStartedAtMs: data.session.turnStartedAtMs });
+        if (state.canvas === "detail" && state.viewMode === "live") { renderLiveWorkspace(); renderWorkspaceToolbar(getSelectedSession()); }
+      } else if (state.canvas === "detail" && state.viewMode === "live") renderPane(pane);
     } finally { if (pane.seq === seq) pane.inFlight = false; }
   }
-  function pollPanes(force = false) { return Promise.allSettled(state.panes.map((pane) => pollPane(pane, force))); }
+  function pollPanes(force = false) { return Promise.allSettled(state.livePanes.map((pane) => pollPane(pane, force))); }
 
   async function handleHubAction(button) {
     const view = button.dataset.workspaceView, action = button.dataset.hubAction;
     if (view) {
       state.viewMode = view; state.canvas = "detail";
-      render(); if (view === "split") await pollPanes(); if (view === "single") await pollDetail(true); if (view === "hub") await pollHubDetails(true);
+      render(); if (view === "live") await pollPanes(); if (view === "single") await pollDetail(true); if (view === "hub") await pollHubDetails(true);
+      return;
+    }
+    if (["zoom-out", "zoom-in", "zoom-fit", "zoom-reset"].includes(action)) {
+      const viewport = $("hub-board").querySelector(".vr-viewport");
+      if (!viewport) return;
+      if (action === "zoom-fit") {
+        const maxHeight = parseFloat(getComputedStyle(viewport).maxHeight);
+        const height = Number.isFinite(maxHeight) && maxHeight > 0 ? maxHeight : viewport.clientHeight;
+        setHubZoom(fitHubZoom([...viewport.querySelectorAll(".vr-node")], viewport.clientWidth, height));
+      }
+      else setHubZoom(action === "zoom-reset" ? 1 : hubZoom() + (action === "zoom-in" ? .1 : -.1));
       return;
     }
     if (action === "attention" || action === "highlight") {
@@ -2405,7 +2444,6 @@
       return;
     }
     if (action === "view-session") { selectSession(button.dataset.id); return; }
-    if (action === "auto-split") { autoSplit(); return; }
     if (action === "add-budget") {
       button.disabled = true;
       try {
@@ -2417,17 +2455,6 @@
       finally { button.disabled = false; }
       return;
     }
-    if (action === "add-pane" || action === "replace-pane") { openPanePicker(button.dataset.pane || null); return; }
-    if (action === "confirm-pane") { const id = $("split-picker-session").value; $("split-picker").close(); addPane(id, state.pickerReplace); return; }
-    if (action === "add-session") { addPane(button.dataset.id); return; }
-    if (action === "maximize") { state.maximizedPane = state.maximizedPane === button.dataset.pane ? null : button.dataset.pane; if (state.splitLayout === "single" && !state.maximizedPane) state.splitLayout = "horizontal"; renderSplitWorkspace(); return; }
-    if (action === "close-pane") { setPanes(state.panes.filter((p) => p.key !== button.dataset.pane)); render(); return; }
-    if (action === "layout") {
-      if (!["horizontal", "grid", "single"].includes(button.dataset.layout)) return;
-      state.splitLayout = button.dataset.layout;
-      state.maximizedPane = state.splitLayout === "single" ? state.panes[0]?.key || null : null;
-      renderSplitWorkspace(); renderWorkspaceToolbar(getSelectedSession()); return;
-    }
     if (action === "resolve-waiting") {
       button.disabled = true;
       try {
@@ -2435,7 +2462,7 @@
         const data = await response.json(); if (!data.ok) throw new Error(data.error || "结案失败");
         state.listEtag = ""; state.detailEtag = "";
         await pollList(true); await pollDetail(true);
-        if (state.viewMode === "split") await pollPanes(true);
+        if (state.viewMode === "live") await pollPanes(true);
       } catch (error) { button.textContent = String(error.message || error); }
       finally { button.disabled = false; }
       return;
@@ -2453,7 +2480,7 @@
           rememberStopConfirmation(button.dataset.id, data.message); return;
         }
         if (action === "stop") { state.confirmStop = null; invalidatePanes(); }
-        state.listEtag = ""; await pollList(true); if (state.viewMode === "split") await pollPanes(true);
+        state.listEtag = ""; await pollList(true); if (state.viewMode === "live") await pollPanes(true);
       } catch (error) { button.textContent = String(error.message || error); }
       finally { button.disabled = false; }
     }
@@ -2467,6 +2494,7 @@
       const group = getFilteredSessionGroups()[0];
       const first = group && (group.sessions.filter(isActiveSession).sort(compareSessions)[0] || group.latest);
       if (first) {
+        setPanes([]);
         state.selectedId = first.sessionId;
         state.followChainLatest = isLatestInChain(first);
         state.viewMode = group.sessions.length > 1 ? "hub" : "single";
@@ -2503,12 +2531,12 @@
     $("detail-content").classList.toggle("hidden", !showDetail);
     $("detail-placeholder").classList.toggle("hidden", !showPlaceholder);
 
-    $("workspace-toolbar").classList.toggle("hidden", !showWorkspace);
+    $("workspace-toolbar").classList.toggle("hidden", !showWorkspace || showDetail || workspaceSessions(sel).length <= 1);
     $("hub-board").classList.toggle("hidden", !showWorkspace || state.viewMode !== "hub");
-    $("split-workspace").classList.toggle("hidden", !showWorkspace || state.viewMode !== "split");
+    $("live-workspace").classList.toggle("hidden", !showWorkspace || state.viewMode !== "live");
     if (showWorkspace) renderWorkspaceToolbar(sel);
     if (showWorkspace && state.viewMode === "hub") renderHubBoard(sel);
-    if (showWorkspace && state.viewMode === "split") renderSplitWorkspace();
+    if (showWorkspace && state.viewMode === "live") renderLiveWorkspace();
     if (showDetail) renderDetailView(sel);
   }
 
@@ -3171,6 +3199,7 @@
         <p class="cli-confirm-note">完成后自动重新检测。实际版本以检测结果为准，原启用状态保留。</p></div>
         <footer class="cli-dialog-footer"><div class="cli-flex">${cliButton("取消", "close-install", provider)}${cliButton(`复制命令自行${action}`, "copy-manual", provider, `data-command="${esc(command)}" ${command ? "" : "disabled"}`)}</div>${cliButton(panel.starting ? "正在启动…" : `继续${action}`, "start-task", provider, !plan || panel.loading || panel.starting ? "disabled" : "", "cli-primary")}</footer>`;
     }
+    if (panel.mode === "dependency") return `${head(info.label, "Node 版本要求")}<div class="cli-dialog-body">${cliNotice("Node 版本过低", auth?.summary || "请升级此 CLI 使用的 Node 后重新检测。", "warn")}<ul class="install-requirements">${(auth?.requirements || []).map((item) => `<li>${esc(item.label)}</li>`).join("")}${info.install.requirements.map((text) => `<li>${esc(text)}</li>`).join("")}</ul></div><footer class="cli-dialog-footer">${cliButton("关闭", "close-install", provider)}</footer>`;
     return `${head(info.label, "执行端状态")}<div class="cli-dialog-body">${cliNotice(panel.error || auth?.summary || "请查看详细配置", auth?.detail || "")}${auth?.status === "unauthenticated" ? cliAuthLine(provider) : ""}</div><footer class="cli-dialog-footer">${cliButton("关闭", "close-install", provider)}</footer>`;
   }
   function renderCliDialog() {
@@ -3201,26 +3230,34 @@
     const focusedMenu = document.activeElement?.closest(".cli-more"), focusedProvider = focusedMenu?.dataset.provider;
     const focusedIndex = focusedMenu ? [...focusedMenu.querySelectorAll("summary,button,a")].indexOf(document.activeElement) : -1;
     const openMenu = table.querySelector('.cli-more[open]')?.dataset.provider || $("settings-custom-list").querySelector('.cli-more[open]')?.dataset.provider;
-    table.innerHTML = '<div class="cli-columns cli-grid"><span>执行端</span><span>状态 / 版本</span><span>操作</span><span aria-label="更多操作"></span><span>启用</span></div>' + ids.map((id) => {
+    table.innerHTML = ids.map((id) => {
       const info = providerInfo(id), auth = state.cliAuth[id], enabled = state.settings.providers[id]?.enabled;
       const task = state.cliTasks.filter((item) => item.provider === id && !item.completedAtMs).at(-1), checking = state.cliChecking.has(id), busy = checking || Boolean(task);
       const status = checking ? "checking" : task ? task.action === "update" ? "updating" : "installing" : auth?.status || "unknown";
-      const label = ({ checking: "检测中", updating: "更新中", installing: task?.phase === "checking" ? "重新检测中" : "安装中", ok: "正常 · 已授权", unauthenticated: "未登录", missing: "未安装", "version-unmet": `版本过低 · ${cliDependencyUnmet(auth) ? "Node" : "CLI"}`, warn: "暂未确认", unknown: "尚未检测" })[status];
-      const tone = status === "ok" ? "good" : ["checking", "updating", "installing"].includes(status) ? "blue" : ["unauthenticated", "warn", "version-unmet"].includes(status) ? "warn" : "";
-      const latest = state.cliLatest[id], matchingSource = !latest?.source || latest.source === auth?.installSource, newer = matchingSource && latest?.version && auth?.version && compareCliVersions(latest.version, auth.version) > 0;
-      const action = busy ? task ? cliButton("查看进度", "task", id, "", "cli-progress-action") : "" : status === "missing" ? cliButton("安装", "install", id, "", "cli-primary-action") : newer || matchingSource && !latest?.version && latest?.canUpdate ? cliButton(latest?.version ? `更新到 v${esc(latest.version)}` : "更新", "update", id, "", "cli-primary-action") : "";
+      const dependency = cliDependencyUnmet(auth);
+      const label = task?.state === "checking" || task?.phase === "checking" ? "重新检测中…" : ({ checking: "检测中…", updating: "更新中…", installing: "安装中…", ok: "已授权", unauthenticated: "未登录", missing: "未安装", "version-unmet": dependency ? "Node 版本过低" : "CLI 版本过低", warn: "暂未确认", unknown: "尚未检测" })[status];
+      const tone = status === "ok" ? "good" : busy ? "busy" : ["unauthenticated", "warn", "version-unmet"].includes(status) ? "warn" : "";
+      const latest = state.cliLatest[id], matchingSource = !latest?.source || latest.source === auth?.installSource;
+      const newer = matchingSource && latest?.version && auth?.version && compareCliVersions(latest.version, auth.version) > 0;
+      const canUpdate = newer || matchingSource && !latest?.version && latest?.canUpdate;
+      const action = busy ? task ? cliButton("查看进度", "task", id, "", "cli-main-action") : "" : status === "missing" ? cliButton("安装", "install", id, "", "cli-main-action install") : status === "version-unmet" ? cliButton(dependency ? "查看要求" : "更新", dependency ? "dependency" : "update", id, "", "cli-main-action") : ["ok", "unauthenticated"].includes(status) && canUpdate ? cliButton("更新", "update", id, "", "cli-main-action") : "";
       const secondary = `${cliButton("重新检测", "detect", id, busy ? "disabled" : "")}<a href="${esc(info.install.docsUrl)}" target="_blank" rel="noopener noreferrer">查看文档 ↗</a>`;
-      const caption = ({ codex: "OpenAI · codex", claude: "Anthropic · claude", antigravity: "Google · agy", opencode: "opencode · V1 系列", pi: "pi coding agent", dsh: "DeepSeek Harness" })[id];
-      return `<section class="cli-provider ${state.cliPanel?.provider === id || state.settingsDetail === id ? "focused" : ""}" data-provider="${id}"><div class="cli-row cli-grid"><div class="cli-identity"><span class="cli-mark cli-${id}">${cliMarkIcon(id)}</span><div class="cli-stack"><div class="cli-name">${esc(info.label)}${info.experimental ? '<span class="cli-pill preview">实验性</span>' : ""}</div><span class="cli-caption">${esc(caption)}</span></div></div><div class="cli-status"><span class="cli-pill ${tone}">${busy ? '<span class="cli-spinner"></span>' : ""}${esc(label)}</span><span class="cli-version">${auth?.version ? "v" + esc(auth.version) : "本机 —"} · ${latest?.version ? `<span class="${newer ? "cli-amber" : ""}">${newer ? "可更新" : ({ npm: "npm 最新", homebrew: "Homebrew 最新", script: "官方版本" })[latest.source] || "最新"} v${esc(latest.version)}</span>` : "最新版暂未确认"}</span></div><div class="cli-actions"><span class="cli-primary-slot">${action}</span>${cliButton("详情", "detail", id, "", "cli-detail-link")}</div><details class="cli-more" data-provider="${id}"${openMenu === id ? " open" : ""}><summary aria-label="${esc(info.label)} 更多操作">⋯</summary><div>${secondary}</div></details><div class="cli-enable"><button type="button" class="cli-switch ${busy ? "pending" : enabled ? "on" : ""}" role="switch" aria-label="${enabled ? "关闭" : "启用"} ${esc(info.label)}" aria-checked="${Boolean(enabled)}" data-cli-action="enable" data-provider="${id}" ${busy ? "disabled" : ""}></button></div></div></section>`;
+      const caption = ({ codex: "OpenAI · codex", claude: "Anthropic · claude", antigravity: "Google · agy", opencode: "opencode · V1 系列", pi: "pi coding agent", dsh: "DeepSeek Harness" })[id] || info.label;
+      const requirement = auth?.requirements?.find((item) => item.ok === false)?.label || "";
+      let version = auth?.version ? `v${esc(auth.version)}` : "—";
+      if (auth?.status === "missing") version = latest?.version ? `最新 v${esc(latest.version)}` : esc(info.install.nodeMinVersion ? `需要 Node ≥ ${info.install.nodeMinVersion}` : info.install.requirements[0]);
+      else if (auth?.status === "version-unmet") version = dependency ? `${auth.nodeVersion ? `Node v${esc(auth.nodeVersion)}` : "未检测到 Node"} · 需要 ≥ ${esc(info.install.nodeMinVersion || requirement.match(/≥\s*([\d.]+)/)?.[1] || "")}` : `${version} · 需要 ≥ ${esc(info.install.minVersion || requirement.match(/≥\s*([\d.]+)/)?.[1] || "")}`;
+      else if (["ok", "unauthenticated"].includes(auth?.status)) version += newer ? ` <span class="up">→ v${esc(latest.version)}</span>` : canUpdate ? ' <span class="ver-note up">· 可更新</span>' : matchingSource && latest?.version && auth?.version ? ' <span class="ver-note">· 已是最新</span>' : ' <span class="ver-note">· 最新版未确认</span>';
+      else if (auth?.status === "warn" && !auth.version) version = "检测超时";
+      return `<section class="cli-provider ${enabled ? "" : "off"} ${state.cliDialogOpen && state.cliPanel?.provider === id || state.settingsDetail === id ? "focused" : ""}" data-provider="${esc(id)}"><div class="cli-row"><span class="cli-mark cli-${esc(id)}">${cliMarkIcon(id)}</span><div class="cli-identity"><div class="cli-name-line">${cliButton(esc(info.label), "detail", id, "", "cli-name")}${info.experimental ? '<span class="preview-pill">实验性</span>' : ""}</div><span class="cli-caption">${esc(caption)}</span></div><div class="cli-status"><span class="cli-state ${tone}"><i class="${busy ? "cli-spinner" : "cli-dot"}"></i>${esc(label)}</span><span class="cli-version">${version}</span></div><div class="cli-actions">${action}<details class="cli-more" data-provider="${esc(id)}"${openMenu === id ? " open" : ""}><summary aria-label="${esc(info.label)} 更多操作">⋯</summary><div>${secondary}</div></details></div><button type="button" class="cli-switch ${enabled ? "on" : !busy && ["missing", "version-unmet"].includes(status) ? "weak" : ""}" role="switch" aria-label="${enabled ? "关闭" : "启用"} ${esc(info.label)}" aria-checked="${Boolean(enabled)}" data-cli-action="enable" data-provider="${esc(id)}" ${busy ? "disabled" : ""}></button></div></section>`;
     }).join("");
     const cards = [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")];
-    $("settings-custom-list").classList.toggle("cli-table", cards.length > 0);
-    $("settings-custom-list").innerHTML = cards.length ? '<div class="cli-columns cli-grid"><span>服务商</span><span>连接 / 运行方式</span><span>操作</span><span aria-label="更多操作"></span><span></span></div>' + cards.map((card) => {
+    $("settings-custom-list").innerHTML = cards.length ? cards.map((card) => {
       const value = (field) => card.querySelector(`[data-custom-field="${field}"]`)?.value || "";
       const name = value("name") || "新服务商", id = card.dataset.zone;
       const saved = state.settings.customProviders.find((item) => item.id === id);
-      return `<div class="cli-custom-card cli-grid"><div class="cli-identity"><span class="cli-mark cli-custom-mark">${cliMarkIcon("")}</span><div><div class="cli-name">${esc(name)}</div><span class="cli-caption" title="${esc(value("baseUrl"))}">${esc(value("baseUrl"))}</span></div></div><div class="cli-status"><span class="cli-custom-protocol">API Key ${saved?.hasApiKey || value("apiKey") ? "已配置" : "未配置"} · ${esc(protocolLabel(value("protocol")))}</span><span class="cli-caption">${value("runMode") === "direct" ? "直接 API · 仅对话" : `由 ${providerMark(value("defaultDriver"), "tiny")} ${esc(providerInfo(value("defaultDriver"))?.label || "未启用兼容端")} 驱动 · 可使用工具`}</span></div><div class="cli-actions"><span class="cli-primary-slot"></span>${cliButton("详情", "detail", id, "", "cli-detail-link")}</div><span class="cli-more-placeholder" aria-hidden="true"></span><div></div></div>`;
-    }).join("") : '<div class="cli-custom-empty">还没有 API Key 服务商<span class="cli-caption">可先配置服务商，使用时需启用兼容 CLI。</span></div>';
+      return `<div class="cli-custom-card"><span class="cli-mark cli-custom-mark">${cliMarkIcon("")}</span><div class="cli-identity"><strong class="custom-name" title="${esc(name)}">${esc(name)}</strong><span class="cli-caption" title="${esc(value("baseUrl"))}">${esc(value("baseUrl"))}</span></div><div class="custom-connection"><div><strong>API Key ${saved?.hasApiKey || value("apiKey") ? "已配置" : "未配置"} · ${esc(protocolLabel(value("protocol")))}</strong><small>${value("runMode") === "direct" ? "直接 API · 仅对话" : `由 ${providerMark(value("defaultDriver"), "tiny")} ${esc(providerInfo(value("defaultDriver"))?.label || "未启用兼容端")} 驱动 · 可使用工具`}</small></div>${cliButton("详情 ›", "detail", id, "", "quiet")}</div></div>`;
+    }).join("") : '<div class="cli-custom-empty">还没有 API Key 服务商<span class="cli-caption">可配置服务商，选择 CLI 驱动或直接 API 对话。</span></div>';
     if (focusedProvider) for (const list of [table, $("settings-custom-list")]) {
       const menu = list.querySelector(`.cli-more[data-provider="${CSS.escape(focusedProvider)}"]`);
       menu?.querySelectorAll("summary,button,a")[focusedIndex]?.focus();
@@ -3276,7 +3313,8 @@
     renderCliOverview();
   }
   $("detail-settings").addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-cli-action]");
+    let button = event.target.closest("[data-cli-action]");
+    if (!button && !event.target.closest("button,a,details,summary,input,select")) button = event.target.closest(".cli-provider,.cli-custom-card")?.querySelector('[data-cli-action="detail"]');
     if (!button || button.disabled) return;
     const menu = button.closest(".cli-more");
     if (menu) menu.open = false;
@@ -3300,17 +3338,20 @@
         const enabled = !state.settings.providers[provider].enabled;
         if (state.cliChecking.has(provider)) return;
         state.cliAuthEpoch[provider] = (state.cliAuthEpoch[provider] || 0) + 1;
-        state.cliChecking.add(provider); state.cliPanel = { provider, mode: "checking", enableAfter: enabled }; renderCliOverview();
+        if (enabled) {
+          state.cliChecking.add(provider); state.cliPanel = { provider, mode: "checking", enableAfter: true }; renderCliOverview();
+        } else button.disabled = true;
         try {
           const response = await apiPost("/api/providers/enable", { provider, enabled }), data = await response.json();
           if (data.auth) state.cliAuth[provider] = data.auth;
           if (data.settings) await refreshEnabledProviders(data.settings);
+          if (!enabled) { if (!data.ok) throw new Error(data.error || "关闭失败"); return; }
           const mode = data.status === "missing" ? "install" : data.status === "version-unmet" ? cliDependencyUnmet(data.auth) ? "dependency" : "update" : "notice";
-          state.cliPanel = { provider, mode, enableAfter: enabled, error: !data.ok ? data.error : "" };
+          state.cliPanel = data.ok ? null : { provider, mode, enableAfter: true, error: data.error || "" };
           state.cliDialogOpen = !data.ok;
           if (!data.settings && !data.ok) throw new Error(data.error || "启用失败");
-          if (["install", "update"].includes(mode)) void prepareCliMethods(state.cliPanel);
-        } finally { state.cliChecking.delete(provider); renderCliOverview(); }
+          if (state.cliPanel && ["install", "update"].includes(mode)) void prepareCliMethods(state.cliPanel);
+        } finally { state.cliChecking.delete(provider); button.disabled = false; renderCliOverview(); }
         return;
       }
       if (["install", "update", "dependency", "auth", "task"].includes(action)) {
@@ -3326,7 +3367,7 @@
         state.cliTasks.push(data.task); state.cliPanel = { provider, mode: "task", enableAfter: panel.enableAfter }; renderCliOverview(); void loadProviderTasks(); return;
       }
       if (action === "cancel-task") { await cliRequest("/api/providers/install-cancel", { id: button.dataset.taskId }); await loadProviderTasks(); }
-    } catch (error) { if (state.cliPanel) { state.cliPanel.error = error.message; state.cliPanel.starting = false; } else desktopFeedback(error.message); renderCliOverview(); }
+    } catch (error) { if (state.cliDialogOpen && state.cliPanel) { state.cliPanel.error = error.message; state.cliPanel.starting = false; } else desktopFeedback(error.message); renderCliOverview(); }
   });
   $("cli-install-dialog").addEventListener("cancel", (event) => { event.preventDefault(); state.cliDialogOpen = false; renderCliDialog(); });
   $("cli-install-dialog").addEventListener("change", async (event) => {
@@ -3768,6 +3809,7 @@
       const res = await fetch(`/api/session?${p.toString()}`, { cache: "no-store" });
       if (state.selectedId !== id || state.detailReqSeq !== reqSeq) return;
       if (res.status === 404) {
+        setPanes([]);
         state.selectedId = null;
         state.detailSession = null;
         state.detailEtag = "";
@@ -3793,9 +3835,12 @@
 
   async function poll(force = false) {
     try {
-      if (state.selectedId) {
-        const tasks = state.viewMode === "split" ? [pollPanes(force)] : state.viewMode === "single" ? [pollDetail(force)] : state.viewMode === "hub" ? [pollHubDetails(force)] : [];
-        if (force || !state.snapshot || Date.now() - state.lastListPollAtMs >= BG_LIST_SYNC_MS) {
+      if (state.canvas !== "detail") {
+        if (force || !state.snapshot || Date.now() - state.lastListPollAtMs >= BG_LIST_SYNC_MS) await pollList(force);
+      } else if (state.selectedId) {
+        if (state.viewMode === "live") { await pollList(force); syncLivePanes(); }
+        const tasks = state.viewMode === "live" ? [pollPanes(force)] : state.viewMode === "single" ? [pollDetail(force)] : state.viewMode === "hub" ? [pollHubDetails(force)] : [];
+        if (state.viewMode !== "live" && (force || !state.snapshot || Date.now() - state.lastListPollAtMs >= BG_LIST_SYNC_MS)) {
           tasks.push(pollList(force));
         }
         await Promise.all(tasks);
@@ -3810,8 +3855,8 @@
   function scheduleNext() {
     clearTimeout(state.timer);
     const detStatus = state.detailSession?.status;
-    const busy = Boolean(state.snapshot?.runningCount > 0 || ["queued", "running", "starting", "interrupting"].includes(detStatus) || state.panes.some((pane) => isBusySession(pane.session)));
-    const delay = document.hidden ? HIDDEN_POLL_MS : busy ? FAST_POLL_MS : IDLE_POLL_MS;
+    const busy = Boolean(state.snapshot?.runningCount > 0 || ["queued", "running", "starting", "interrupting"].includes(detStatus) || state.livePanes.some((pane) => isBusySession(pane.session)));
+    const delay = document.hidden ? HIDDEN_POLL_MS : state.canvas !== "detail" ? BG_LIST_SYNC_MS : busy ? FAST_POLL_MS : IDLE_POLL_MS;
     state.timer = setTimeout(() => poll(false), delay);
   }
 
@@ -3826,6 +3871,7 @@
       const data = await res.json();
       const cur = getSelectedSession();
       if (cur && isBridgeSession(cur) && !isActiveSession(cur) && !chainSiblings(cur).some(isActiveSession)) {
+        setPanes([]);
         state.selectedId = null;
         state.detailSession = null;
         state.detailEtag = "";
@@ -4465,13 +4511,14 @@
         .then((r) => {
           if (!r.ok) throw new Error("delete failed");
           if (state.selectedId === id) {
+            setPanes([]);
             state.selectedId = null;
             state.detailSession = null;
             state.detailEtag = "";
             state.logDrawerOpen = false;
             $("log-drawer").classList.add("hidden");
           }
-          setPanes(state.panes.filter((pane) => pane.sessionId !== id));
+          setPanes(state.livePanes.filter((pane) => pane.sessionId !== id));
           if (state.confirmStop?.id === id) state.confirmStop = null;
           state.listEtag = "";
           render();
@@ -4836,9 +4883,54 @@
   $("hub-board").addEventListener("keydown", (event) => {
     if ((event.key === "Enter" || event.key === " ") && event.target.matches('[data-hub-action="attention"]')) { event.preventDefault(); void handleHubAction(event.target); }
   });
-  $("hub-board").addEventListener("toggle", () => requestAnimationFrame(drawHubFlows), true);
+  $("hub-board").addEventListener("toggle", scheduleHubDraw, true);
+  if (typeof ResizeObserver === "function") {
+    let boardWidth = 0, liveWidth = 0;
+    hubResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width = entry.contentRect.width;
+        if (entry.target === $("hub-board")) {
+          if (Math.abs(width - boardWidth) < 1) continue;
+          boardWidth = width; scheduleHubDraw();
+        } else if (entry.target === observedHubViewport) {
+          const availableWidth = observedHubViewport.clientWidth;
+          if (Math.abs(availableWidth - hubViewportWidth) < 1) continue;
+          hubViewportWidth = availableWidth; scheduleHubDraw();
+        } else if (entry.target === $("live-workspace")) {
+          if (Math.abs(width - liveWidth) < 1) continue;
+          liveWidth = width;
+          if (state.canvas === "detail" && state.viewMode === "live") updateLiveColumns();
+        }
+      }
+    });
+    hubResizeObserver.observe($("hub-board"));
+    hubResizeObserver.observe($("live-workspace"));
+  }
+  const hubVisible = () => state.canvas === "detail" && state.viewMode === "hub" && !$("hub-board").classList.contains("hidden");
+  document.addEventListener("keydown", (event) => {
+    if (!hubVisible() || !event.metaKey || event.ctrlKey || event.altKey || event.target?.closest?.('input,textarea,select,[contenteditable]')) return;
+    const action = ({ "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "−": "zoom-out", "0": "zoom-reset" })[event.key];
+    if (action) { event.preventDefault(); void handleHubAction({ dataset: { hubAction: action } }); }
+  });
+  let gestureZoom = 1, pendingGestureZoom = null, gestureQueued = false, wheelZoom = null, wheelQueued = false;
+  $("hub-board").addEventListener("gesturestart", (event) => {
+    if (!hubVisible() || !event.target?.closest?.(".vr-canvas")) return;
+    event.preventDefault(); gestureZoom = hubZoom();
+  }, { passive: false });
+  $("hub-board").addEventListener("gesturechange", (event) => {
+    if (!hubVisible() || !event.target?.closest?.(".vr-canvas")) return;
+    event.preventDefault(); pendingGestureZoom = gestureZoom * event.scale;
+    if (gestureQueued) return;
+    gestureQueued = true; requestAnimationFrame(() => { gestureQueued = false; setHubZoom(pendingGestureZoom); pendingGestureZoom = null; });
+  }, { passive: false });
+  $("hub-board").addEventListener("wheel", (event) => {
+    if (!event.ctrlKey || !hubVisible() || !event.target?.closest?.(".vr-canvas")) return;
+    event.preventDefault(); wheelZoom = Math.max(.5, Math.min(1.5, (wheelZoom ?? hubZoom()) * Math.exp(-event.deltaY * .01)));
+    if (wheelQueued) return;
+    wheelQueued = true; requestAnimationFrame(() => { wheelQueued = false; setHubZoom(wheelZoom); wheelZoom = null; });
+  }, { passive: false });
   window.addEventListener("resize", () => {
-    requestAnimationFrame(drawHubFlows);
+    if (state.canvas === "detail" && state.viewMode === "live") updateLiveColumns();
     if (!state.selectedId && isWideScreen()) render();
   });
 

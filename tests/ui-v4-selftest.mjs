@@ -36,14 +36,14 @@ assert.equal($("hub-board").querySelectorAll('.vr-node').length, 6);
 assert(board.includes('data-action="question-other"') && board.includes("待主会话确认"));
 const run = ui.collaborationRuns([master, ...workers])[0]; ui.state.hubSteps[run.key] = run.steps[0].key; ui.renderHubBoard(master);
 assert($("hub-board").innerHTML.includes("合并回 main") && $("hub-board").innerHTML.includes("A long task summary"));
-assert(board.includes("一键分屏") && !board.includes("查看 diff") && board.includes("手动选择会话"));
+assert(!board.includes("一键分屏") && !board.includes("查看 diff") && !board.includes("手动选择会话"));
 workers.forEach((worker) => { Object.assign(worker, { status: 'completed', questionInfo: null }); Object.assign(worker.collaborationTurns[0], { status: 'completed', completedAtMs: now + 100 }); });
 master.status = 'completed'; master.collaborationTurns = [{ turnId: 'master-turn', runId: 'v4-round', status: 'completed', startedAtMs: now - 5000, completedAtMs: now + 200 }];
 workers[2].userDecision = { questionTurnId: 'old-question', choice: '其它', text: 'Use 36px', atMs: now };
 ui.renderHubBoard(master); board = $("hub-board").innerHTML;
 assert(!board.includes("用户已选择，已告知主会话") && !board.includes("Use 36px"));
 assert(!$("hub-board").querySelector('.vr-workspace.has-question') && !$("hub-board").querySelector('.hub-attention'));
-assert(!board.includes('data-action="question-other"')); assert($("hub-board").querySelector('.vr-end-a.complete'));
+assert(!board.includes('data-action="question-other"')); assert($("hub-board").querySelector('.vr-end.complete'));
 console.log('PASS UI v4 retained requirements in v6: real turn nodes, neighboring questions, selected-step actions, whole-flow completion and closed questions only in session detail');
 
 for (const profile of Object.values(ui.state.settings.providers)) profile.enabled = false;

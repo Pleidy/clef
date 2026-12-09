@@ -17,6 +17,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installFakeClis } from "./environment.mjs";
 
+const chromeHome = process.env.HOME || os.homedir();
+
+
 export async function seedUiRedesignDemo() {
   const root = mkdtempSync(join(os.tmpdir(), "clef-ui-redesign-"));
   os.homedir = () => root; syncBuiltinESMExports();
@@ -68,14 +71,19 @@ export async function seedUiRedesignDemo() {
 
 async function captureDemo(baseUrl, demo) {
   const chromePath = process.env.CLEF_TEST_CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  assert(existsSync(chromePath), "Chrome is required for demo capture");
   const profile = join(demo.root, "chrome-profile");
-  const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const chrome = spawn(chromePath, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { env: { ...process.env, HOME: chromeHome }, stdio: ["ignore", "ignore", "pipe"] });
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let stderr = "", socket;
   chrome.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-8000); });
   try {
     const activePort = join(profile, "DevToolsActivePort");
-    for (let i = 0; i < 200 && !existsSync(activePort) && chrome.exitCode === null; i++) await sleep(100);
+    for (let i = 0; i < 200 && !existsSync(activePort); i++) {
+      if (chrome.signalCode !== null) throw new Error(`blocked: chrome aborted (${chrome.signalCode})`);
+      if (chrome.exitCode !== null) throw new Error(`Chrome did not start DevTools: ${stderr}`);
+      await sleep(100);
+    }
     assert(existsSync(activePort), `Chrome did not start DevTools: ${stderr}`);
     const debugPort = readFileSync(activePort, "utf8").split("\n")[0];
     const pages = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
@@ -101,18 +109,18 @@ async function captureDemo(baseUrl, demo) {
       await cdp("Page.navigate", { url: `${baseUrl}/?sessionId=${master}` });
       await waitFor("typeof window.__agentBridgeSelect==='function' && document.querySelectorAll('.master-row').length===4");
       await evaluate(`document.querySelector('[data-workspace-view=hub]').click()`);
-      await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-stage-progress').length>0");
+      await waitFor("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.vr-stage').length>0");
       if (action) await evaluate(action);
       if (ready) await waitFor(ready);
       await evaluate("document.fonts.ready"); await sleep(250);
-      const audit = await evaluate(`(() => {const board=document.getElementById('hub-board'), rows=[...document.querySelectorAll('.compact-session-row')];return {viewport:innerWidth,boardOverflow:board.scrollWidth>board.clientWidth+1,rows:rows.map(n=>({height:n.getBoundingClientRect().height,lines:n.children.length})),cards:board.querySelectorAll('.hub-task-card').length,steps:board.querySelectorAll('.hub-stage-step').length,filtersCollapsed:document.getElementById('sidebar-filter-menu').classList.contains('hidden')};})()`);
+      const audit = await evaluate(`(() => {const board=document.getElementById('hub-board'), rows=[...document.querySelectorAll('.compact-session-row')];return {viewport:innerWidth,boardOverflow:board.scrollWidth>board.clientWidth+1,rows:rows.map(n=>({height:n.getBoundingClientRect().height,lines:n.children.length})),cards:board.querySelectorAll('.vr-node').length,steps:board.querySelectorAll('.vr-node').length,filtersCollapsed:document.getElementById('sidebar-filter-menu').classList.contains('hidden')};})()`);
       assert(audit.filtersCollapsed, `${name}: filters start collapsed`);
       assert(!audit.boardOverflow, `${name}: horizontal overflow`);
-      assert(audit.rows.every((row) => row.lines === 2 && row.height === 64), `${name}: shared compact rows`);
-      if (name === "01-hub-attention") assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 3);
+      assert(audit.rows.every((row) => row.lines === 2 && row.height === 42), `${name}: shared compact rows`);
+      if (name === "01-hub-attention") assert.equal(await evaluate("document.querySelectorAll('.hub-attention-item').length"), 2);
       if (name === "02-hub-running") {
         assert.equal(await evaluate("document.querySelectorAll('.hub-attention').length"), 0);
-        assert(await evaluate("document.querySelectorAll('.hub-descendants').length>=2 && !document.querySelector('.hub-summary').textContent.includes('派发 ') && document.querySelector('[data-flow-session=demo-running-task-2] .hub-node-budget').textContent.includes('派发 3/16')"));
+        assert(await evaluate("!document.querySelector('.vr-project').textContent.includes('派发 ') && document.querySelector('.vr-inspector') && document.querySelectorAll('.vr-node').length>0"));
       }
       const png = await cdp("Page.captureScreenshot", { format: "png" });
       writeFileSync(join(output, `${name}.png`), Buffer.from(png.data, "base64"));
@@ -138,23 +146,29 @@ async function captureDemo(baseUrl, demo) {
     }
     await shot("01-hub-attention", demo.ids.attention, 1440, 1280);
     await shot("02-hub-running", demo.ids.running, 1440, 1100, runningAction);
-    await shot("03-split-empty", demo.ids.empty, 1440, 900, "document.querySelector('[data-workspace-view=split]').click()");
-    await shot("03b-history", demo.ids.history, 1440, 1000, "document.querySelector('.hub-history-run').open=true");
+    await shot("03-live-two", demo.ids.empty, 1440, 900, "document.querySelector('[data-workspace-view=live]').click()");
+    await shot("03b-history", demo.ids.history, 1440, 1000, "document.querySelector('.vr-history').open=true");
     await shot("03c-narrow", demo.ids.running, 1180, 1100);
     await shot("04-sidebar", demo.ids.attention, 1440, 1000);
     await shot("05-settings-general", demo.ids.running, 1440, 1000, "document.getElementById('btn-bridge-info').click();document.querySelector('[data-settings-tab=general]').click()");
-    await shot("06-session-question", demo.ids.attention, 1440, 1000, "document.querySelector('[data-workspace-view=single]').click()", "Boolean(document.querySelector('#detail-stream .bridge-question-summary'))");
+    await shot("06-session-question", demo.ids.attention, 1440, 1000, "document.querySelector('[data-hub-action=view-session]').click()", "Boolean(document.querySelector('#detail-stream .bridge-question-summary'))");
     assert(await evaluate("!document.getElementById('detail-stream').textContent.includes('agent_bridge_question') && document.querySelector('#detail-stream .bridge-question-summary').textContent.includes('本轮继续')"));
-    await shot("07-split-question", demo.ids.attention, 1440, 1000, "document.querySelector('.hub-summary .hub-more > summary').click();document.querySelector('.hub-summary [data-hub-action=add-pane]').click();document.getElementById('split-picker-session').value='demo-attention';document.querySelector('[data-hub-action=confirm-pane]').click()", "Boolean(document.querySelector('.live-pane-stream .bridge-question-summary'))");
-    assert(await evaluate("document.getElementById('split-view-label').textContent==='分屏 · 1' && !document.querySelector('.live-pane-stream').textContent.includes('agent_bridge_question')"));
-    await shot("08-provider-template-menu", demo.ids.running, 1440, 1000, "document.getElementById('btn-bridge-info').click();document.querySelector('[data-settings-tab=general]').click();document.getElementById('btn-add-custom-provider').click()", "document.getElementById('custom-provider-picker').open");
-    assert(await evaluate("!document.querySelector('#settings-nav select') && document.querySelectorAll('[data-custom-template]').length===2"));
+    await shot("07-live-question", demo.ids.attention, 1440, 1000, "document.querySelector('[data-workspace-view=live]').click()", "Boolean(document.querySelector('.live-pane .question-panel'))");
+    assert(await evaluate("!document.querySelector('.live-pane[data-status=queued]') && document.getElementById('live-view-label').textContent.includes('实时会话')"));
+    await shot("08-new-api-provider", demo.ids.running, 1440, 1000, "document.getElementById('btn-bridge-info').click();document.querySelector('[data-settings-tab=general]').click();document.getElementById('btn-add-custom-provider').click()", "Boolean(document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=name]'))");
+    assert(await evaluate("!document.querySelector('#settings-nav select') && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=name]').value==='' && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=runMode]').value==='cli'"));
     assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
     writeFileSync(join(output, "exports.json"), JSON.stringify({ screenshots, javascriptExceptions: exceptions.length }, null, 2) + "\n");
+  } catch (error) {
+    if (!error.message.startsWith("blocked:")) throw error;
+    console.log(error.message); process.exitCode = 2;
   } finally { socket?.close(); chrome.kill("SIGTERM"); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.some((arg) => arg.startsWith("--capture")) && (process.env.CODEX_SANDBOX || process.env.AGENT_BRIDGE_ROLE) && process.env.CLEF_TEST_CHROME_ALLOW !== "1") {
+    console.log("blocked: sandboxed"); process.exit(2);
+  }
   const demo = await seedUiRedesignDemo();
   const portIndex = process.argv.indexOf("--port");
   let requestedPort = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : 0;

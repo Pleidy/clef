@@ -29,8 +29,8 @@ assert.equal(ui.hubStepTitle({ provider: "codex", prompt: "【任务要求】\n�
 assert.equal(ui.hubStepTitle({ provider: "codex", workflowStage: "review" }), "Codex 审核");
 assert.equal(ui.hubStepTitle({ provider: "codex" }), "Codex 任务");
 const longTitle = ui.hubStepTitle({ provider: "codex", prompt: prompts[3] });
-assert([...longTitle.replace(/…$/, "")].length <= 15 && longTitle.endsWith("…"));
-assert(ui.hubStepTitle({ prompt: prompts[3] }, true).length > longTitle.length);
+assert.equal(longTitle, "根据审核意见修订流式错误处理与协议兼容方案");
+assert.equal(ui.hubStepTitle({ prompt: prompts[3] }), longTitle);
 console.log("PASS UI v6 legacy titles: frozen title, cleaned prompt sentence, summary sentence, phase fallback and full tooltip source");
 
 // Eight earlier sessions occupy seven old rounds; the ninth session has nine old turns.
@@ -58,7 +58,7 @@ assert.deepEqual(Array.from(run.steps, step => step.sessionTag), Array.from({ le
 assert.equal(new Set(run.steps.map(step => step.title)).size, 9);
 assert(run.complete && run.inferredCompletion && !run.loading);
 assert.equal(run.completedAtMs, legacy.collaborationTurns.at(-1).completedAtMs);
-assert(board.querySelector(".vr-end-a.complete").textContent.includes("推断"));
+assert(board.querySelector(".vr-end.complete").textContent.includes("推断"));
 assert(board.querySelector(".vr-round-state").textContent.includes("推断"));
 assert.equal(board.querySelectorAll(".vr-node").length, 9);
 for (const node of board.querySelectorAll(".vr-node")) {
@@ -73,7 +73,7 @@ const managedMaster = { ...session(masterId, legacy.createdAtMs - 1000), masterS
 const awaiting = ui.collaborationRuns([managedMaster, legacy])[0];
 assert(awaiting.allReturned && !awaiting.complete);
 const holder = new Element("hub-board"); holder.innerHTML = ui.renderHubRun(awaiting, [managedMaster, legacy], managedMaster);
-assert(holder.querySelector(".vr-end-a.future.awaiting-verification"));
+assert(holder.querySelector(".vr-end.future.awaiting-verification"));
 assert(holder.querySelector('[data-boundary="end"]').textContent.includes("子会话已全部回收"));
 assert(holder.querySelector('[data-boundary="end"]').textContent.includes("待主会话验收"));
 ui.state.snapshot.sessions = [managedMaster, legacy]; ui.state.selectedId = legacy.sessionId; ui.renderHubBoard(legacy);
@@ -105,7 +105,7 @@ const selectedRound = board.querySelector(".v6-history-popover").querySelector("
 assert(selectedRound.textContent.startsWith("第 1 轮"));
 assert.equal(selectedRound.querySelector("i").textContent, "当前");
 assert([...board.querySelectorAll(".hub-history-choice")].filter((node) => !node.classList.contains("selected")).every((node) => !node.querySelector("i")));
-assert.equal(ui.autoSplitCandidates(resumedOld)[0].sessionId, resumedOld.sessionId);
+assert.equal(ui.liveSessions(resumedOld)[0].sessionId, resumedOld.sessionId);
 showRounds([resumedOld, laterActive, legacy]);
 assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"), "newest active round wins over later completed round");
 showRounds([older[0], legacy]);
@@ -118,7 +118,7 @@ showRounds([waitingOld, legacy]);
 assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 1 轮"));
 assert(board.querySelector(".hub-attention"), "the unresolved old round must keep its question visible");
 assert.equal(board.querySelector(".hub-history-choice.selected").querySelector("i").textContent, "当前");
-assert.equal(ui.autoSplitCandidates(waitingOld)[0].sessionId, waitingOld.sessionId);
+assert.equal(ui.liveSessions(waitingOld)[0].sessionId, waitingOld.sessionId);
 showRounds([waitingOld, laterActive, legacy]);
 assert(board.querySelector(".vr-round-heading").querySelector("h2").textContent.startsWith("第 2 轮"));
 showRounds([resumedOld, waitingNew, legacy]);
@@ -133,38 +133,14 @@ ui.updateSilenceBadge({ status: "completed", updatedAtMs: Date.now() - 11 * 60_0
 assert($("detail-silence").classList.contains("hidden"));
 console.log("PASS rounds/silence UI: running precedes unresolved waiting_input, then latest; resolved questions excluded; history badge and split agree; silence only informs");
 
-const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-for (let count = 1; count <= 14; count++) for (const state of [{ complete: true, allReturned: true }, { complete: false, allReturned: true }, { complete: false, allReturned: false }]) {
-  const steps = Array.from({ length: count }, (_, i) => ({ number: i + 1, state: !state.allReturned && i === count - 1 ? "running" : "done" }));
-  for (const width of count >= 3 && count <= 8 ? [824, 1104] : [1104]) {
-    const layout = ui.hubFlowLayout(steps, width, state), last = layout.rows.at(-1), end = layout.end;
-    assert.equal(layout.rows.length, count <= 4 ? 1 : count <= 9 ? 2 : 3);
-    if (last.direction === -1) assert(end.x < 40, `count ${count}: even-row endpoint must be on the left`);
-    else assert(end.x + end.w >= width - 24, `count ${count}: odd-row endpoint must be on the right`);
-    assert.deepEqual(Array.from(end.route[0][0]), [last.finish, last.y]);
-    assert(end.y + end.h <= layout.height && end.x >= 0 && end.x + end.w <= width);
-    assert(Math.max(...end.route.flat().map(point => point[0])) - Math.min(...end.route.flat().map(point => point[0])) <= 140, `count ${count}: no long diagonal across the canvas`);
-    const nodeRects = layout.rows.flatMap(row => row.nodes.map(node => ({ ...node, w: 190 })));
-    for (const node of nodeRects) {
-      assert(node.x >= 0 && node.x + node.w <= width && node.y >= 0 && node.y + node.h <= layout.height);
-      assert(!overlaps(end, node), `count ${count}: endpoint cannot cover step ${node.step.number}`);
-      assert(node.y + node.h < layout.height - 18, `count ${count}: bottom readings stay below step text`);
-    }
-    for (const p of end.route) for (let index = 0; index <= 80; index++) {
-      const t = index / 80, point = { x: (1-t)**3*p[0][0]+3*(1-t)**2*t*p[1][0]+3*(1-t)*t*t*p[2][0]+t**3*p[3][0], y: (1-t)**3*p[0][1]+3*(1-t)**2*t*p[1][1]+3*(1-t)*t*t*p[2][1]+t**3*p[3][1], w: 0.1, h: 0.1 };
-      assert(nodeRects.every(node => !overlaps(point, node)), `count ${count}: terminal route cannot pass through a step`);
-    }
-  }
-}
-const nineLayout = ui.hubFlowLayout(Array.from({ length: 9 }, (_, i) => ({ number: i + 1, state: "done" })), 1104, { complete: true });
-assert(nineLayout.end.x < 40 && nineLayout.height < 500);
-holder.innerHTML = ui.renderHubRun(run, rows); const canvas = holder.querySelector(".vr-canvas");
-board.innerHTML = holder.innerHTML; board.querySelector(".vr-canvas").clientWidth = 1104; ui.drawHubFlows();
-assert.equal(board.querySelector(".vr-canvas").dataset.endDirection, "-1");
-const terminalRoute = board.querySelector(".vr-svg").innerHTML.match(/<path class="vr-boundary-path[^"]*"[^>]*d="([^"]+)"/)[1];
-assert(!terminalRoute.includes("1082"), "nine-step SVG must end locally on the left");
-assert(css.includes('.vr-canvas[data-end-direction="-1"] .vr-canvas-note { justify-content:flex-end; }'));
-console.log("PASS UI v6 endpoints: 1–14 steps, completed/pending/running, narrow/full widths, same-side endpoint, short terminal curve and no card/text crossings");
+// Exhaustive v7 geometry lives in ui-v7-selftest; retain legacy completion rendering here.
+holder.innerHTML = ui.renderHubRun(run, rows);
+board.innerHTML = holder.innerHTML;
+board.querySelector('.vr-canvas').clientWidth = 1104;
+board.querySelector('.vr-viewport').clientWidth = 1104;
+ui.drawHubFlows();
+assert(board.querySelector('.vr-svg').innerHTML.includes('vr-boundary-path'));
+console.log("PASS legacy hub: inferred completion uses the v7 continuous layout and compact endpoint");
 
 const longStep = { ...run.steps[0], durationMs: (49*3600 + 61)*1000, usage: { total: 12345678900 }, prompt: prompts[3], label: "", roleLabel: "", taskTitle: "" };
 longStep.title = ui.hubStepTitle(longStep); longStep.fullTitle = ui.hubStepTitle(longStep, true);
@@ -173,10 +149,10 @@ assert.equal(ui.hubStepDuration({ durationMs: 61250, status: "completed" }), "01
 const metricRun = { ...run, steps: [longStep], current: longStep };
 holder.innerHTML = ui.renderHubRun(metricRun, [legacy]);
 assert.equal(holder.querySelector(".vr-clock").textContent, "49:01:01");
-assert(holder.querySelector(".vr-node-meta").textContent.includes("12.35B tokens"));
-assert(holder.querySelector(".vr-node-meta").title.includes("12,345,678,900"));
+assert(!holder.querySelector(".vr-node-meta"));
+assert(holder.querySelector(".vr-inspector-metrics").textContent.includes("12.35B tokens"));
 assert.equal(holder.querySelector(".vr-node-title").title, longStep.fullTitle);
-assert.match(css, /\.vr-node-title\s*\{[^}]*overflow:hidden;[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap/);
+assert.match(css, /\.vr-node-title\s*\{[^}]*-webkit-line-clamp:2/);
 console.log("PASS UI v6 metrics: hour-based long durations, large token units/exact tooltip and truncated titles with full hover text");
 
 // Verify the actual API projection, without binding a socket or touching the real monitor.
