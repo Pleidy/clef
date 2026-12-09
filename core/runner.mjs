@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { resolveProfileOptions, normalizeModelTier, supportsFastMode } from "./model-profiles.mjs";
 export { normalizeModelTier } from "./model-profiles.mjs";
 import { readSettings } from "./store.mjs";
+import { resolveProviderSelection } from "./provider-selection.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
 import { withEnvProxy } from "./shell.mjs";
@@ -125,14 +126,9 @@ export function spawnDetachedWorker(job) {
 
 /** The only place that resolves CLI/profile defaults. Empty strings are explicit. */
 export function resolveSessionOptions(input, { settings = readSettings(), existing = null, live = null, allowDisabled = Boolean(existing) } = {}) {
-  const customProviderId = input.customProviderId !== undefined ? input.customProviderId : existing?.customProviderId ?? "";
-  if (typeof customProviderId !== "string") throw new Error("customProviderId 必须是已保存的服务商 ID 或空字符串");
-  const custom = customProviderId ? settings.customProviders.find((p) => p.id === customProviderId) : null;
-  if (customProviderId && !custom) throw new Error("找不到已保存的 customProviderId");
+  const { customProviderId, custom, provider } = resolveProviderSelection(input, { settings, existing, allowDisabled });
   if (custom?.runMode === "direct" && (!existing || existing.runMode === "direct")) throw new Error("直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发");
   const enabled = visibleProviderIds(settings);
-  const candidates = custom ? driversForProtocol(custom.protocol).filter((id) => enabled.includes(id)) : enabled;
-  const provider = normalizeProvider(input.provider || existing?.provider || (custom && candidates.includes(custom.defaultDriver) ? custom.defaultDriver : candidates[0]));
   if (!provider) throw new Error("没有可用的执行端，请在 Clef 设置 → 执行端中开启");
   if (!allowDisabled && !enabled.includes(provider)) throw new Error(`${getDescriptor(provider).label} 尚未启用，请在 Clef 设置 → 执行端中开启`);
   if (existing?.provider && provider !== existing.provider) throw new Error("续接或分叉不能切换 CLI 执行端，请新建会话");
@@ -141,10 +137,9 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
     if (!drivers.length) throw new Error("该服务商协议暂无兼容执行端");
     if (!drivers.includes(provider)) throw new Error("无效的执行端或自定义服务商协议不匹配");
   }
-  if (!allowDisabled && custom?.enabled === false) throw new Error("服务商代理端尚未启用");
   const config = custom || settings.providers[provider];
   const sameProfile = existing && provider === existing.provider && customProviderId === (existing.customProviderId || "");
-  const options = resolveProfileOptions(input, config, { existing: sameProfile ? existing : null, live });
+  const options = resolveProfileOptions(input, config, { existing: sameProfile ? existing : null, live, customProviders: settings.customProviders });
   if (typeof options.model !== "string" || (options.model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(options.model))) throw new Error("模型名称格式无效");
   if (typeof options.effort !== "string" || (options.effort && !/^[a-z]{1,16}$/.test(options.effort))) throw new Error("思考强度格式无效");
   if (input.fast !== undefined && typeof input.fast !== "boolean") throw new Error("fast 必须是布尔值");
@@ -451,7 +446,7 @@ export async function startWorkerSession({
   if (!prompt || !String(prompt).trim()) return { ok: false, error: "缺少 prompt 参数。" };
   if (!["auto", "worktree", "shared"].includes(isolation) || !["auto", "queue", "worktree", "shared"].includes(conflictPolicy) || !["write", "analysis"].includes(taskIntent)) return { ok: false, error: "工作区策略或任务意图无效" };
   const existing = inputSessionId ? getSessionMeta(inputSessionId) || findSessionByNativeId(inputSessionId) : null;
-  if (existing?.runMode === "direct" || ((!existing || fork || reserved) && readSettings().customProviders.find((item) => item.id === customProviderId)?.runMode === "direct")) return { ok: false, error: "直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发；请在 Clef 新建直接 API 对话。" };
+  if (existing?.runMode === "direct") return { ok: false, error: "直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发；请在 Clef 新建直接 API 对话。" };
   if (dispatchFrom && existing) { const error = checkDispatchTarget(dispatchFrom, existing.sessionId); if (error) return { ok: false, error }; }
   const isResume = Boolean(inputSessionId && !fork), isFork = Boolean(inputSessionId && fork), isNewSession = !isResume;
   if (existing && isResume && masterReply) {
@@ -462,6 +457,7 @@ export async function startWorkerSession({
   let resolved;
   try { resolved = sessionOptions || resolveSessionOptions({ provider: rawProvider, customProviderId, modelTier, modelProfile, taskMode, permissionMode, readOnly, sandbox, model, effort, fast, role }, { settings, existing, allowDisabled: isResume, live: existing ? readLiveState(existing.sessionId) : null }); }
   catch (error) { return { ok: false, error: error.message }; }
+  if ((!existing || fork || reserved) && settings.customProviders.find((item) => item.id === resolved.customProviderId)?.runMode === "direct") return { ok: false, error: "直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发；请在 Clef 新建直接 API 对话。" };
   if (sessionOptions?.customProviderId) resolved = { ...resolved, fast: false };
   const { provider, role: effectiveRole, permissionMode: effectivePermission, customProviderId: effectiveCustomProviderId,
     modelTier: effectiveModelTier, readOnly: effectiveReadOnly, model: effectiveModel, effort: effectiveEffort } = resolved;

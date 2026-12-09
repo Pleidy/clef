@@ -120,6 +120,9 @@ const child = spawnSync(process.execPath, [join(project, "mcp/server.mjs")], {
 });
 assert.equal(child.status, 0, child.stderr);
 const tools = JSON.parse(child.stdout.trim()).result.tools;
-assert.deepEqual(tools.find((tool) => tool.name === "agent_start").inputSchema.properties.provider.enum, ["codex", "claude", "antigravity", "fake"]);
+const dispatchProvider = tools.find((tool) => tool.name === "agent_start").inputSchema.properties.provider;
+assert.equal(dispatchProvider.type, "string"); assert.deepEqual(dispatchProvider.enum, ["codex", "claude", "antigravity", "fake", "Shared Messages"]);
+assert(dispatchProvider.description.includes("代理端名称"));
+assert.deepEqual(tools.find((tool) => tool.name === "agent_list_sessions").inputSchema.properties.provider.enum, ["codex", "claude", "antigravity", "fake"]);
 assert(tools.find((tool) => tool.name === "agent_start").description.includes("阻塞等待"));
 console.log("PASS registry: one added file registers alias/catalog/defaults/settings/auth/integration/models/quota/preflight/env/timeline/worker/MCP schema");

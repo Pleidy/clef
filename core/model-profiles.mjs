@@ -44,7 +44,7 @@ export function normalizeProviderModels(models = []) {
 }
 
 /** Explicit profile/tier resets configured fields; a plain reply keeps the last resolved snapshot. */
-export function resolveProfileOptions(input, config, { existing = null, live = null } = {}) {
+export function resolveProfileOptions(input, config, { existing = null, live = null, customProviders = [] } = {}) {
   const profiles = config.modelProfiles || normalizeModelProfiles(config);
   const profileInput = input.modelProfile ?? input.model_profile;
   const tierInput = input.modelTier ?? input.model_tier ?? input.taskMode;
@@ -54,7 +54,10 @@ export function resolveProfileOptions(input, config, { existing = null, live = n
   let selected;
   if (profileInput !== undefined) {
     selected = profiles.find((p) => p.id === profileInput) || profiles.find((p) => profileAliasKey(p.alias) === profileAliasKey(profileInput));
-    if (!selected) throw new Error(`找不到模型配置「${profileInput}」；可用别名：${profiles.map((p) => p.alias).join("、")}`);
+    if (!selected) {
+      const proxy = customProviders.find((p) => profileAliasKey(p.name) === profileAliasKey(profileInput));
+      throw new Error(`找不到模型配置「${profileInput}」；可用别名：${profiles.map((p) => p.alias).join("、")}${proxy ? `；「${proxy.name}」是代理端名称，请使用 custom_provider_id 或 provider 传该名称` : ""}`);
+    }
   } else if (tierInput !== undefined) selected = profiles.find((p) => p.id === (tier === "deep" ? "deep" : "default"));
   else selected = profiles.find((p) => p.id === (existing?.modelProfileId || (existing && tier === "deep" ? "deep" : "default")));
   selected ||= profiles.find((p) => p.id === "default");

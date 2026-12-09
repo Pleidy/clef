@@ -501,8 +501,10 @@ vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.schemas 
 assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_resolve_waiting", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
 for (const tool of mcpContext.schemas) {
   const enumeration = tool.inputSchema.properties.provider?.enum;
-  if (enumeration) assert.deepEqual([...enumeration], ["codex", "claude", "antigravity"]);
+  if (enumeration) assert.deepEqual([...enumeration].slice(0, 3), ["codex", "claude", "antigravity"]);
 }
+assert.deepEqual([...mcpContext.schemas.find((tool) => tool.name === "agent_list_sessions").inputSchema.properties.provider.enum], ["codex", "claude", "antigravity"]);
+assert([...mcpContext.schemas.find((tool) => tool.name === "agent_start").inputSchema.properties.provider.enum].includes(custom.name), "dispatch enum lists enabled proxy names");
 await mcpContext.invoke(1, "agent_start", { provider: "codex", prompt: "fixture", custom_provider_id: custom.id });
 assert.equal(routed.at(-1).supersedeWaiting, true);
 assert.equal(routed.at(-1).modelTier, undefined); assert.equal(routed.at(-1).model, undefined); assert.equal(routed.at(-1).effort, undefined);

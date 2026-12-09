@@ -67,6 +67,9 @@ const CALLER_SUB_HELP =
     : "";
 
 const PROVIDER_ENUM = PROVIDER_IDS;
+const DISPATCH_ENUM = [...PROVIDER_IDS];
+const DISPATCH_PROVIDER = { type: "string", enum: DISPATCH_ENUM, description: "执行端 id 或代理端名称（走其默认驱动）" };
+const dispatchProxyNames = () => readSettings().customProviders.filter((p) => p.enabled !== false && p.runMode !== "direct" && p.name && !normalizeProvider(p.name)).map((p) => p.name);
 const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
@@ -92,7 +95,7 @@ const execProps = {
   run_title: { type: "string" },
   workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"] },
   permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "默认继承设置；仅用户明确要求时传。" },
-  custom_provider_id: { type: "string" },
+  custom_provider_id: { type: "string", description: "已保存代理端的 id 或名称（优先 id）" },
   cwd: { type: "string" },
   read_only: { type: "boolean", description: "默认继承设置；仅用户明确要求时传。" },
   sandbox: { type: "string", enum: CODEX_SANDBOXES },
@@ -107,7 +110,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM },
+        provider: DISPATCH_PROVIDER,
         prompt: { type: "string" },
         session_id: { type: "string" },
         fork: { type: "boolean" },
@@ -124,7 +127,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM },
+        provider: DISPATCH_PROVIDER,
         prompt: { type: "string" },
         session_id: { type: "string" },
         fork: { type: "boolean" },
@@ -172,7 +175,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: PROVIDER_ENUM },
+        provider: DISPATCH_PROVIDER,
         prompt: { type: "string" },
         session_id: { type: "string" },
         background: { type: "boolean" },
@@ -198,7 +201,8 @@ const TOOLS = [
               session_id: { type: "string" },
               prompt: { type: "string" },
               label: { type: "string", description: "步骤卡片标题：中文 8–20 字，说明这一步做什么（如『审核桌面主会话方案』），不要用英文 slug" },
-              provider: { type: "string", enum: PROVIDER_ENUM },
+              provider: DISPATCH_PROVIDER,
+              custom_provider_id: execProps.custom_provider_id,
               cwd: { type: "string" },
               read_only: execProps.read_only,
               permission_mode: execProps.permission_mode,
@@ -206,7 +210,7 @@ const TOOLS = [
             required: ["prompt"],
           },
         },
-        provider: { type: "string", enum: PROVIDER_ENUM },
+        provider: DISPATCH_PROVIDER,
         max_parallel: { type: "number" },
         ...execProps,
         ...masterProps,
@@ -244,7 +248,7 @@ const TOOLS = [
   },
   {
     name: "agent_list_sessions",
-    description: "列出会话摘要及实时状态。",
+    description: "列出会话摘要、实时状态、模型配置 modelProfiles 和代理端 proxies（id/名称/驱动/启用/模型）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -304,8 +308,8 @@ const TOOLS = [
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 function visibleTools() {
-  const ids = enabledProviderIds();
-  const copy = (value) => value === PROVIDER_ENUM ? ids : Array.isArray(value) ? value.map(copy) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copy(item)])) : value;
+  const ids = enabledProviderIds(), dispatchIds = [...new Set([...ids, ...dispatchProxyNames()])];
+  const copy = (value) => value === PROVIDER_ENUM ? ids : value === DISPATCH_ENUM ? dispatchIds : Array.isArray(value) ? value.map(copy) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copy(item)])) : value;
   return copy(TOOLS);
 }
 const textResult = (id, text, isError = false) =>
@@ -657,7 +661,8 @@ async function callTool(id, name, a = {}, meta = {}) {
       const settings = readSettings();
       const modelProfiles = Object.fromEntries([...Object.entries(settings.providers), ...settings.customProviders.filter((p) => p.enabled !== false).map((p) => [p.id, p])]
         .map(([key, config]) => [key, config.modelProfiles.map(({ id, alias, model }) => ({ id, alias, model }))]));
-      return textResult(id, JSON.stringify({ count: list.length, sessions: list, modelProfiles }, null, 2));
+      const proxies = settings.customProviders.map((p) => ({ id: p.id, name: p.name, driver: p.defaultDriver, enabled: p.enabled !== false, models: p.models.map((m) => m.id) }));
+      return textResult(id, JSON.stringify({ count: list.length, sessions: list, modelProfiles, proxies }, null, 2));
     }
 
     case "agent_name_session": {

@@ -41,6 +41,7 @@ import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.m
 import { PERMISSION_MODES } from "../core/permissions.mjs";
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "../core/model-profiles.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
+import { resolveProviderSelection } from "../core/provider-selection.mjs";
 import { CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
 import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
@@ -935,17 +936,16 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
 
 export function validateStartRequest(body, settings = readSettings()) {
   objectFields(body, ["provider", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
-  if (body.provider && body.provider !== "direct" && !PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
   if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
   if (body.model !== undefined) validateModel(body.model);
-  if (body.effort !== undefined) validateEffort(body.effort, body.provider === "direct" ? "" : body.provider);
-  const custom = settings.customProviders.find((entry) => entry.id === body.customProviderId);
-  if (custom?.runMode === "direct") return { ...body, prompt: body.prompt.trim(), provider: "direct", cwd: "", asMaster: true, title: (body.title || "").trim() };
-  const resolved = resolveSessionOptions(body, { settings });
+  const selection = resolveProviderSelection({ ...body, provider: body.provider === "direct" ? undefined : body.provider }, { settings });
+  if (body.effort !== undefined) validateEffort(body.effort, selection.custom?.runMode === "direct" || !body.provider ? "" : selection.provider);
+  if (selection.custom?.runMode === "direct") return { ...body, customProviderId: selection.customProviderId, prompt: body.prompt.trim(), provider: "direct", cwd: "", asMaster: true, title: (body.title || "").trim() };
+  const resolved = resolveSessionOptions({ ...body, customProviderId: selection.customProviderId }, { settings });
   const asMaster = body.asMaster !== undefined ? body.asMaster : true;
   if (typeof asMaster !== "boolean") throw new Error("asMaster 必须是布尔值");
-  return { ...body, provider: resolved.provider, prompt: body.prompt.trim(), cwd: validateDirectoryPath(body.cwd, { allowEmpty: false }),
+  return { ...body, provider: resolved.provider, ...(resolved.customProviderId ? { customProviderId: resolved.customProviderId } : {}), prompt: body.prompt.trim(), cwd: validateDirectoryPath(body.cwd, { allowEmpty: false }),
     title: (body.title || "").trim(), asMaster,
     // Default resolution remains exclusively in runner; omitted model/effort stay omitted.
   };

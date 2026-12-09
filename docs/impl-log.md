@@ -977,3 +977,10 @@ tests/workspace-selftest.mjs
 - 新聊天执行端菜单的代理端标题/选中按钮只显示名称，说明显示驱动 CLI；直接 API 说明保留，侧栏会话文案不变。原侧栏底部新聊天、13px 标志、右侧设置抽屉和历史返回修复均保留。
 - 更新 `provider-v9-options.json`、`provider-equivalence-nested.json` 与受影响断言；ui-v9 增补纯列表/模型名、代理端无快速开关、名称与驱动说明、强度修正和 Codex 代理端三模式无 service_tier 检查。按指定命令串行运行 ui-v9、ui-v9-data、desktop-ui、desktop-ui-smoke、ui-v3～v8（含 ui-v6-hub）、provider-equivalence、provider-enable、phase-two，**14/14 个脚本一次通过，92 组 PASS，0 阻塞**；结果索引 `docs/design/ui-v9/implementation/model-menu-fix-tests.json`。
 - 检查更新后的模型菜单、执行端菜单及代理端详情截图，无错位/溢出；`git diff --check` 通过。未 commit/push，未重启 43917，未运行真实 CLI/安装，未写用户真实设置。
+
+### 2026-12-09 — 代理端名称派发与 MCP 可发现性
+
+- 基于 HEAD `dbe9ed3`，新增 `core/provider-selection.mjs` 统一代理端解析：customProviderId 先精确匹配 id，再复用 profileAliasKey 按忽略大小写/空白的名称匹配；重名列出冲突 id。provider 优先官方 id/别名，未知时匹配代理端名称并使用默认驱动。runner、HTTP 新建与直接 API 路由共用解析，MCP start/run/reply/review/batch 与 CLI 沿原入口接入；会话和任务快照保存规范 id，停用代理端的新建限制与已有会话续接放行、直接 API 派发限制保留。
+- 找不到或停用代理端时列出可用名称及驱动；误把代理端名称传给 model_profile 时保留模型别名列表，并提示使用 custom_provider_id 或 provider。MCP schema 说明 id/名称及 id 优先，派发 provider 不再受官方 id enum 限制；agent_list_sessions 在 modelProfiles 旁返回 proxies（id/name/driver/enabled/models），只选择公开字段，不含 apiKey。tools/list 引导查询该列表，未增加设置读写。
+- ui-v9-data 新增临时设置/假 CLI 用例，覆盖名称及大小写空白变体、UUID 与名称冲突优先级、官方 id/别名优先、重名、停用/续接、直接 API 路由、模型配置误用提示、无密钥列表/错误，以及所有 MCP 派发入口、CLI --custom-provider-id、HTTP /api/start 与 /api/reply；同步 registry/v3 的 schema 断言。原 66 组 v9 argv/env 快照保持不变。
+- 按指定命令逐脚本集中运行 ui-v9-data、provider-equivalence、provider-enable、phase-two、registry、v3、mcp-progress、nested-dispatch、ui-v9，**9/9 个脚本一次通过，47 组 PASS，0 阻塞**；未重复补跑。`git diff --check` 通过。未 commit/push，未重启 43917，未运行真实 CLI/安装，未读取或写入用户真实设置。

@@ -1,4 +1,5 @@
 import { resolveProfileOptions } from "./model-profiles.mjs";
+import { resolveProviderSelection } from "./provider-selection.mjs";
 /** Text-only model transport and persisted conversations. No CLI or dispatch tools. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -138,14 +139,16 @@ export function recoverDirectSession(meta) {
 export function startDirectSession({ sessionId = "", customProviderId, prompt, title = "", model, effort, modelProfile, modelTier } = {}) {
   ensureDirs();
   const existing = sessionId ? getSessionMeta(sessionId) : null;
-  const config = readSettings().customProviders.find((item) => item.id === (existing?.customProviderId || customProviderId));
+  const settings = readSettings();
+  let config;
+  try { config = resolveProviderSelection({ customProviderId: existing?.customProviderId || customProviderId }, { settings, existing }).custom; }
+  catch (error) { return { ok: false, error: error.message }; }
   if (!config) return { ok: false, error: "找不到已保存的 API Key 服务商" };
   if (existing && existing.runMode !== "direct") return { ok: false, error: "已有会话不能切换运行方式，请新建会话" };
   if (!existing && config.runMode !== "direct") return { ok: false, error: "请选择直接 API 服务商" };
   if (!String(prompt || "").trim()) return { ok: false, error: "请输入对话内容" };
-  if (!existing && config.enabled === false) return { ok: false, error: "服务商代理端尚未启用" };
   let options;
-  try { options = resolveProfileOptions({ model, effort, modelProfile, modelTier }, config, { existing }); }
+  try { options = resolveProfileOptions({ model, effort, modelProfile, modelTier }, config, { existing, customProviders: settings.customProviders }); }
   catch (error) { return { ok: false, error: error.message }; }
   const chosenModel = options.model;
   if (!chosenModel) return { ok: false, error: "请指定模型" };

@@ -7,7 +7,9 @@ import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import { installFakeClis } from "./fixtures/environment.mjs";
+import { mcpClient, toolText } from "./fixtures/mcp-client.mjs";
 
 const root = mkdtempSync(join(os.tmpdir(), "clef-v9-data-"));
 os.homedir = () => root; syncBuiltinESMExports();
@@ -18,7 +20,7 @@ installFakeClis(root);
 const reservation = createServer(); await new Promise((r) => reservation.listen(0, "127.0.0.1", r));
 process.env.AGENT_BRIDGE_PORT = String(reservation.address().port); await new Promise((r) => reservation.close(r));
 const store = await import("../core/store.mjs"), runner = await import("../core/runner.mjs");
-const { validateSettingsUpdate, buildSingleDetail, server } = await import("../monitor/server.mjs");
+const { validateSettingsUpdate, validateStartRequest, buildSingleDetail, server } = await import("../monitor/server.mjs");
 const { PROVIDER_IDS, getAdapter, driversForProtocol } = await import("../adapters/index.mjs");
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
 const { normalizeModelProfiles } = await import("../core/model-profiles.mjs");
@@ -79,6 +81,56 @@ const independentNew = store.writeSettings({ providers: { codex: { enabled: true
   customProviders: [{ id: "new-proxy", name: "新建代理端", protocol: "openai-responses", defaultDriver: "codex", baseUrl: "https://fixture.invalid", apiKey: "fixture-new-proxy" }] }, join(root, "new-proxy.json"));
 assert.equal(independentNew.customProviders[0].modelProfiles[0].permissionMode, "auto", "new proxy defaults do not inherit the driver permission");
 console.log("PASS v9 resolver: alias/tier precedence, explicit empty/false, profile reset, immutable resume, enabled state and alternate compatible drivers");
+
+const proxyId = "11111111-1111-4111-8111-111111111111";
+const namedProxy = { ...custom, id: proxyId, name: "ocgo" };
+const proxySettings = store.normalizeSettings({ ...settings, customProviders: [namedProxy,
+  { ...custom, id: "id-name-collision", name: proxyId, defaultDriver: "opencode" },
+  { ...custom, id: "disabled-proxy", name: "暂停代理", enabled: false },
+  { ...custom, id: "direct-proxy", name: "直连代理", runMode: "direct" },
+] });
+const resolveProxy = (input, options = {}) => runner.resolveSessionOptions(input, { settings: proxySettings, ...options });
+const noProxySecrets = (value) => {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  assert(!text.includes(namedProxy.apiKey)); assert(!text.includes('"apiKey"'));
+};
+for (const value of ["ocgo", " O c G O\t", proxyId]) {
+  const resolved = resolveProxy({ customProviderId: value });
+  assert.equal(resolved.customProviderId, proxyId); assert.equal(resolved.provider, "codex");
+  noProxySecrets(resolved);
+}
+assert.equal(resolveProxy({ provider: " O c G O " }).customProviderId, proxyId);
+assert.equal(resolveProxy({ provider: "ocgo" }).provider, "codex");
+const officialCollision = { ...proxySettings, customProviders: [...proxySettings.customProviders,
+  { ...namedProxy, id: "official-name", name: "codex" }, { ...namedProxy, id: "official-alias", name: "agy" }] };
+assert.equal(runner.resolveSessionOptions({ provider: "Codex" }, { settings: officialCollision }).customProviderId, "");
+const officialAlias = runner.resolveSessionOptions({ provider: " AGY " }, { settings: officialCollision });
+assert.equal(officialAlias.provider, "antigravity"); assert.equal(officialAlias.customProviderId, "");
+const duplicateSettings = { ...proxySettings, customProviders: [...proxySettings.customProviders, { ...namedProxy, id: "duplicate-name", name: " O C G O " }] };
+assert.equal(runner.resolveSessionOptions({ customProviderId: proxyId }, { settings: duplicateSettings }).customProviderId, proxyId);
+for (const input of [{ customProviderId: "ocgo" }, { provider: "ocgo" }]) assert.throws(() => runner.resolveSessionOptions(input, { settings: duplicateSettings }), (error) => {
+  assert.match(error.message, /名称.*重复/); assert(error.message.includes(proxyId) && error.message.includes("duplicate-name")); noProxySecrets(error.message); return true;
+});
+for (const input of [{ customProviderId: "missing" }, { provider: "missing" }, { customProviderId: " 暂 停 代 理 " }, { provider: "暂停代理" }]) assert.throws(() => resolveProxy(input), (error) => {
+  assert.match(error.message, /可用代理端：ocgo（Codex 驱动）/);
+  if (JSON.stringify(input).includes("missing")) assert.match(error.message, /找不到/);
+  else assert.match(error.message, /尚未启用/);
+  assert(!error.message.split("可用代理端：")[1].includes("暂停代理")); noProxySecrets(error.message); return true;
+});
+assert.equal(resolveProxy({ customProviderId: "暂停代理" }, { existing: { ...prior, customProviderId: "disabled-proxy" } }).customProviderId, "disabled-proxy");
+for (const input of [{ modelProfile: " O c G O " }, { model_profile: "ocgo" }]) assert.throws(() => resolveProxy({ provider: "codex", ...input }), (error) => {
+  assert.match(error.message, /可用别名.*编排模型/); assert.match(error.message, /ocgo.*代理端名称.*custom_provider_id 或 provider/); noProxySecrets(error.message); return true;
+});
+for (const input of [{ customProviderId: "直连代理" }, { provider: "直连代理" }]) {
+  assert.throws(() => resolveProxy(input), /直接 API 仅支持/);
+  const request = validateStartRequest({ ...input, prompt: "fixture direct routing" }, proxySettings);
+  assert.equal(request.provider, "direct"); assert.equal(request.customProviderId, "direct-proxy");
+}
+for (const input of [{ customProviderId: " O c G O " }, { provider: "ocgo" }, { customProviderId: proxyId }]) {
+  const request = validateStartRequest({ ...input, prompt: "fixture proxy routing", cwd: root }, proxySettings);
+  assert.equal(request.provider, "codex"); assert.equal(request.customProviderId, proxyId); noProxySecrets(request);
+}
+console.log("PASS v9 proxy identity: id/name precedence, whitespace/case, official alias priority, duplicate conflicts, disabled/resume, direct routing, profile hints and secret-free errors");
 
 for (const provider of PROVIDER_IDS) {
   for (const fast of [false, true]) {
@@ -194,4 +246,75 @@ try {
   assert.equal(store.getSessionMeta(cachedProxy.sessionId).fast, false);
   assert(!lines().find((x) => x.session === cachedProxy.sessionId).args.some((arg) => arg.startsWith("service_tier=")));
   console.log("PASS v9 fake process/API: queue snapshot/coalescing/order, deleted profiles, old text queue/proxy snapshots, immediate resend, batch overrides and turn metadata");
-} finally { await new Promise((r) => server.close(r)); }
+
+  store.writeSettings(proxySettings);
+  const dispatchEnv = { AGENT_BRIDGE_ROLE: "", AGENT_BRIDGE_MASTER_SESSION: "", AGENT_BRIDGE_CALLER: "cli", CLEF_SESSION_ID: "", CLEF_ROOT_ID: "", CLEF_TURN_ID: "", CLEF_READ_ONLY: "0" };
+  const client = mcpClient(dispatchEnv);
+  const canonicalProxySession = async (id) => {
+    await completed(id);
+    const meta = store.getSessionMeta(id);
+    assert.equal(meta.customProviderId, proxyId); assert.equal(meta.provider, "codex");
+    assert(!lines().find((x) => x.session === id).args.some((arg) => arg.startsWith("service_tier=")));
+  };
+  try {
+    const schema = (await client.request("tools/list")).tools;
+    for (const name of ["agent_start", "agent_run", "agent_review", "agent_batch"]) {
+      const properties = schema.find((t) => t.name === name).inputSchema.properties;
+      assert.equal(properties.provider.type, "string"); assert(properties.provider.enum.includes("codex") && properties.provider.enum.includes("ocgo"), "dispatch enum lists enabled proxy names");
+      assert.match(properties.custom_provider_id.description, /id 或名称（优先 id）/);
+    }
+    assert.match(schema.find((t) => t.name === "agent_reply").inputSchema.properties.custom_provider_id.description, /id 或名称/);
+    assert.match(schema.find((t) => t.name === "agent_batch").inputSchema.properties.tasks.items.properties.custom_provider_id.description, /id 或名称/);
+    const listResult = await client.call("agent_list_sessions", {}); noProxySecrets(listResult);
+    const discovered = JSON.parse(toolText(listResult)); assert(discovered.modelProfiles);
+    assert.deepEqual(discovered.proxies, proxySettings.customProviders.map((p) => ({ id: p.id, name: p.name, driver: p.defaultDriver, enabled: p.enabled, models: p.models.map((m) => m.id) })));
+    const callProxy = async (tool, args) => {
+      const result = await client.call(tool, { prompt: "fixture proxy name dispatch", cwd: root, task_intent: "analysis", ...args });
+      noProxySecrets(result); assert(!result.isError, toolText(result));
+      const id = toolText(result).match(/^session_id: (\S+)/m)[1]; await canonicalProxySession(id); return id;
+    };
+    const mcpStarted = await callProxy("agent_start", { custom_provider_id: "ocgo" });
+    await callProxy("agent_run", { provider: " O c G O " });
+    await callProxy("agent_reply", { session_id: mcpStarted, custom_provider_id: " O C G O " });
+    await callProxy("agent_review", { custom_provider_id: proxyId, background: true });
+    const batchResult = await client.call("agent_batch", { cwd: root, task_intent: "analysis", tasks: [
+      { prompt: "fixture proxy by name", custom_provider_id: " o c g o " },
+      { prompt: "fixture proxy provider alias", provider: "ocgo" },
+    ] });
+    noProxySecrets(batchResult); assert(!batchResult.isError, toolText(batchResult));
+    const ids = [...toolText(batchResult).matchAll(/session_id: (\S+)/g)].map((m) => m[1]); assert.equal(ids.length, 2);
+    for (const id of ids) await canonicalProxySession(id);
+    for (const [args, pattern] of [[{ custom_provider_id: "missing" }, /可用代理端：ocgo（Codex 驱动）/],
+      [{ custom_provider_id: "暂停代理" }, /尚未启用.*可用代理端：ocgo/],
+      [{ model_profile: "ocgo" }, /custom_provider_id 或 provider/]]) {
+      const result = await client.call("agent_start", { cwd: root, prompt: "fixture proxy error", ...args });
+      assert(result.isError); assert.match(toolText(result), pattern); noProxySecrets(result);
+    }
+    store.writeSettings(duplicateSettings);
+    const duplicate = await client.call("agent_start", { cwd: root, prompt: "fixture duplicate", custom_provider_id: "ocgo" });
+    assert(duplicate.isError); assert.match(toolText(duplicate), /名称.*重复.*duplicate-name/); noProxySecrets(duplicate);
+  } finally { client.close(); store.writeSettings(proxySettings); }
+
+  const cli = spawn(process.execPath, [join(store.APP_ROOT, "cli.mjs"), "start", "--custom-provider-id", " O c G O ", "--cwd", root, "--prompt", "fixture CLI proxy name", "--task-intent", "analysis", "--sync"], { env: { ...process.env, ...dispatchEnv }, stdio: ["ignore", "pipe", "pipe"] });
+  let cliOutput = "", cliError = "";
+  cli.stdout.on("data", (data) => { cliOutput += data; }); cli.stderr.on("data", (data) => { cliError += data; });
+  const cliCode = await new Promise((resolve, reject) => { cli.once("error", reject); cli.once("exit", resolve); });
+  assert.equal(cliCode, 0, cliError); noProxySecrets(cliOutput); await canonicalProxySession(JSON.parse(cliOutput).sessionId);
+
+  const base = `http://127.0.0.1:${server.address().port}`, token = (await (await fetch(base)).text()).match(/name="bridge-token" content="([a-f0-9]+)"/)[1];
+  const post = async (path, body) => {
+    const response = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Bridge-Token": token }, body: JSON.stringify(body) });
+    const result = await response.json(); noProxySecrets(result); return result;
+  };
+  let httpSession;
+  for (const input of [{ customProviderId: " O c G O " }, { provider: "ocgo" }]) {
+    const result = await post("/api/start", { ...input, cwd: root, prompt: "fixture HTTP proxy name", asMaster: false, taskIntent: "analysis" });
+    assert(result.ok, result.error); httpSession = result.sessionId; await canonicalProxySession(httpSession);
+  }
+  store.writeSettings({ customProviders: proxySettings.customProviders.map((p) => ({ ...p, enabled: p.id === proxyId ? false : p.enabled })) });
+  const disabledStart = await post("/api/start", { provider: "ocgo", cwd: root, prompt: "fixture disabled proxy" });
+  assert(!disabledStart.ok); assert.match(disabledStart.error, /尚未启用.*可用代理端/);
+  const resumed = await post("/api/reply", { id: httpSession, customProviderId: " O C G O ", prompt: "fixture disabled proxy resume" });
+  assert(resumed.ok, resumed.error); await canonicalProxySession(httpSession);
+  console.log("PASS v9 proxy entry points: MCP start/run/reply/review/batch, secret-free discovery/errors, CLI name, HTTP start/reply, disabled continuation and canonical IDs");
+} finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); }
