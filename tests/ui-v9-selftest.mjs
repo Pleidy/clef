@@ -186,6 +186,9 @@ try {
   assert(await evaluate("getComputedStyle(document.getElementById('cli-proxy-remove')).color!==getComputedStyle(document.querySelector('.cli-proxy-actions label')).color"));
   assert(await evaluate(`document.querySelector('${proxy} [data-action="toggle-provider-key"]').getClientRects().length===0`));
   await snapshot("07-proxy-detail");
+  assert(await evaluate("(()=>{const d=document.getElementById('cli-detail-drawer').getBoundingClientRect();return d.width<=760&&Math.round(d.right)===innerWidth&&d.left>300})()"), "proxy config opens as a right drawer");
+  assert(await evaluate("[...document.querySelectorAll('.is-custom-provider .model-effort-checks')].every((c)=>c.getBoundingClientRect().height<24)"), "effort checks stay on one row");
+  await evaluate("history.back()"); await waitFor("document.getElementById('cli-detail-drawer').classList.contains('hidden')&&!document.getElementById('detail-settings').classList.contains('hidden')");
   console.log("PASS v9 settings browser: full-width/column alignment, first-frame detection/progress, stable UUID/save/reset, key visibility, model merge/order and isolated draft validation");
 
   // New chat: default profile values, enabled choices, named configurations and downward menu.

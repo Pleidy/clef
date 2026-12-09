@@ -742,8 +742,34 @@
   function syncSessionUrl(id) {
     const params = new URLSearchParams(location.search);
     if (id) params.set("sessionId", id); else params.delete("sessionId");
-    window.history.replaceState(null, "", `${location.pathname || "/"}${params.size ? `?${params}` : ""}${location.hash || ""}`);
+    window.history.replaceState(window.history.state, "", `${location.pathname || "/"}${params.size ? `?${params}` : ""}${location.hash || ""}`);
   }
+  // Back navigation: settings and its detail drawer each own a history entry, so browser back,
+  // ⌘[ and the mouse back button step out of the drawer first, then out of settings.
+  let navSuppressed = false;
+  const navUrl = () => `${location.pathname || "/"}${location.search || ""}${location.hash || ""}`;
+  if (window.history.state?.clefNav) window.history.replaceState({ ...window.history.state, clefNav: 0 }, "", navUrl());
+  function navLevel() { return state.canvas === "settings" ? (state.settingsDetail ? 2 : 1) : 0; }
+  function syncNavHistory() {
+    if (navSuppressed) return;
+    const level = navLevel(), current = window.history.state?.clefNav || 0;
+    if (level > current) for (let i = current + 1; i <= level; i++) window.history.pushState({ ...(window.history.state || {}), clefNav: i }, "", navUrl());
+    else if (level < current) { navSuppressed = true; window.history.go(level - current); }
+  }
+  function stepOut() {
+    if (state.canvas !== "settings") return false;
+    if (state.settingsDetail) { state.settingsDetail = ""; applySettingsTab("providers"); renderCliOverview(); }
+    else $("btn-close-settings").click();
+    return true;
+  }
+  function navigateBack() { if (window.history.state?.clefNav) window.history.back(); else stepOut(); }
+  window.addEventListener("popstate", (e) => {
+    if (navSuppressed) { navSuppressed = false; return; }
+    const target = e.state?.clefNav || 0;
+    navSuppressed = true;
+    try { while (navLevel() > target && stepOut()) {} } finally { navSuppressed = false; }
+  });
+  document.addEventListener("mouseup", (e) => { if (e.button === 3 && state.canvas === "settings") { e.preventDefault(); navigateBack(); } });
   function selectSession(id, { turnId = "", direct = false } = {}) {
     rememberSessionView();
     const selection = selectionTarget(id, direct || Boolean(turnId));
@@ -2653,6 +2679,7 @@
     if (showWorkspace && state.viewMode === "live") renderLiveWorkspace();
     if (showWorkspace) renderWorkspaceViews(sel);
     if (showDetail) renderDetailView(sel);
+    syncNavHistory();
   }
 
   function scrollToBottom(smooth) {
@@ -3251,7 +3278,7 @@
     const drivers = compatibleDrivers(protocol), provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
     const models = (cfg.models || []).map((m) => typeof m === "string" ? { id: m, label: m, efforts: [] } : m);
     const field = (name, label, value = "", placeholder = "") => `<label class="zone-field"><span class="field-lbl">${label}</span><input data-custom-field="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}"><small class="custom-field-error" data-custom-error="${name}"></small></label>`;
-    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:28px"><col style="width:180px"><col style="width:200px"><col style="width:118px"><col><col style="width:38px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div></section><section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
+    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:22px"><col style="width:148px"><col style="width:158px"><col style="width:84px"><col><col style="width:30px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div></section><section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
   }
   function renderCustomDriverHint(protocol) {
     return settingsProviderIds().filter((id) => id !== "antigravity").map((id) => {
@@ -3586,7 +3613,7 @@
       if (info && !state.cliAuth[key]) void loadCliAuth({ provider: key });
     }
     if (changed) $("detail-settings").querySelector(".settings-scroll").scrollTop = 0;
-    renderSettingsNav(); updateSettingsSaveState();
+    renderSettingsNav(); updateSettingsSaveState(); syncNavHistory();
   }
   function renderExecutorCard(key) {
     const settings = state.settings || DEFAULT_SETTINGS;
@@ -4510,6 +4537,7 @@
   );
 
   document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "[" && state.canvas === "settings") { e.preventDefault(); navigateBack(); return; }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "f" && state.selectedId && state.canvas === "detail") {
       e.preventDefault(); openSessionSearch(); return;
     }

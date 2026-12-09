@@ -294,7 +294,11 @@ function boot(search = "", width = 1300, { persist = false, resizeObserver = nul
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
   const fixtureLocation = { search, pathname: "/", hash: "" };
-  window.history = { replaceState(_state, _title, value) { const url = new URL(value, "http://127.0.0.1:43917"); fixtureLocation.search = url.search; fixtureLocation.pathname = url.pathname; fixtureLocation.hash = url.hash; } };
+  window.history = { state: null, entries: [null], index: 0,
+    replaceState(state, _title, value) { this.state = state; this.entries[this.index] = state; const url = new URL(value, "http://127.0.0.1:43917"); fixtureLocation.search = url.search; fixtureLocation.pathname = url.pathname; fixtureLocation.hash = url.hash; },
+    pushState(state, title, value) { this.entries = [...this.entries.slice(0, this.index + 1), state]; this.index += 1; this.replaceState(state, title, value); },
+    go(delta) { this.index = Math.max(0, Math.min(this.entries.length - 1, this.index + delta)); this.state = this.entries[this.index]; windowListeners.popstate?.({ type: "popstate", state: this.state }); },
+    back() { this.go(-1); } };
   const context = vm.createContext({ crypto: { randomUUID }, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: fixtureLocation, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
   // Native child/text-node reconciliation is exercised by ui-v9-selftest in Chrome.
   // This small DOM keeps its original HTML parsing boundary for legacy behavior tests.
