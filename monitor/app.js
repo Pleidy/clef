@@ -2907,7 +2907,7 @@
     help.textContent = `${isPlatformMaster(session) ? "" : direct ? "直接 API · 仅对话　" : isBusySession(session) && !canQueueSession(session) ? "外部主会话正在等待本轮完成　" : "直连子会话 · 不会同步至主会话上下文　"}↵ 发送　⇧↵ 换行`;
     const send = $("btn-composer-send");
     send.title = composerSendLabel(session); send.setAttribute("aria-label", send.title);
-    send.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>';
+    if (!send.firstElementChild) send.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>';
     send.classList.toggle("is-sending", state.composerSending);
   }
   function normalizeModelPreset(key, provider, model = "", effort = "") {
