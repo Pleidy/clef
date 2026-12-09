@@ -52,26 +52,11 @@ const WORKER_PREAMBLE = [
   ...WORKER_PREAMBLE_SHARED_RULES,
 ].join("\n");
 
-function buildMasterPreamble({ sessionId, title, cwd, provider, readOnly }) {
-  return [
-    "[执行规范]",
-    `1. 你当前是用户在 Clef 桌面平台直接发起的主会话（Master，provider=${provider}，master_session_id=${sessionId}，master_cwd=${cwd}${title ? `，master_title=${title}` : ""}）。${readOnly ? "本轮只读，请直接完成分析，不得派发写入任务。" : `你可以直接完成任务，或在需要时通过 clef MCP 工具委派其他服务商子会话（请携带 master_session_id="${sessionId}" 与 master_cwd="${cwd}"，默认不要自调自身服务商，除非用户明确要求）。`}`,
-    "一个用户需求对应一个 run_id；同一需求的派发、审核、修改、构建、修复、验收及 agent_reply 始终传同一个 run_id，新需求传新 ID。补充说明或继续同一问题不拆轮。",
-    ...WORKER_PREAMBLE_SHARED_RULES,
-  ].join("\n");
-}
-
-export function buildEffectivePrompt(prompt, { isNew, readOnly, role = "worker", sessionId = "", title = "", cwd = "", provider = "", taskIntent = "write", guardrailsText = "" }) {
+export function buildEffectivePrompt(prompt, { isNew, readOnly, role = "worker", taskIntent = "write", guardrailsText = "" }) {
   const parts = [];
-  if (isNew) {
-    parts.push(
-      role === "master"
-        ? buildMasterPreamble({ sessionId, title, cwd, provider, readOnly })
-        : WORKER_PREAMBLE
-    );
-  }
-  if (isNew && guardrailsText?.trim()) parts.push(`[行为约束]\n${guardrailsText.trim()}`);
-  if (taskIntent === "analysis" && !readOnly) parts.push("[分析约束] 本轮为调研/方案/审查任务，请勿修改或删除仓库业务代码。");
+  if (isNew && role !== "master") parts.push(WORKER_PREAMBLE);
+  if (isNew && role !== "master" && guardrailsText?.trim()) parts.push(`[行为约束]\n${guardrailsText.trim()}`);
+  if (role !== "master" && taskIntent === "analysis" && !readOnly) parts.push("[分析约束] 本轮为调研/方案/审查任务，请勿修改或删除仓库业务代码。");
   if (readOnly) parts.push("[只读约束] 本轮为只读分析/审查模式，禁止修改或删除任何文件。");
   parts.push(String(prompt || ""));
   return parts.join("\n\n");
@@ -543,12 +528,17 @@ export async function startWorkerSession({
   catch (error) { return { ok: false, error: `git worktree 创建失败：${error.message}` }; }
   const lineage = reserveDispatchSession({ sessionId, turnId, prompt, role: effectiveRole, existing, isNew: isNewSession || !existing, masterSessionId, actor: dispatchFrom });
   if (!lineage.ok || lineage.exhausted) return lineage;
-  const effectiveMasterCaller = effectiveRole === "master" && isNewSession ? provider : (isResume && existing?.masterCaller) || masterCaller;
+  const effectiveMasterCaller = effectiveRole === "master" && isNewSession ? masterCaller || provider : (isResume && existing?.masterCaller) || masterCaller;
   const effectiveMasterSessionId = effectiveRole === "master" && isNewSession ? sessionId : existing && isResume ? existing.masterSessionId || "" : callerMeta ? isDispatchMaster(callerMeta) ? callerMeta.sessionId : callerMeta.masterSessionId || callerMeta.sessionId : masterSessionId;
   let finalTitle = title || (isResume && existing?.title) || "";
   if (!finalTitle && isNewSession) finalTitle = formatSessionTitle({ caller: effectiveMasterCaller, cwd: masterCwd || workDir, masterTitle, prompt,
     n: reservedNumber > 0 ? reservedNumber : reserveTitleNumber(counterKey(effectiveMasterSessionId, masterTitle, effectiveMasterCaller)), project });
-  const effectiveMasterTitle = effectiveRole === "master" && isNewSession ? masterTitle || finalTitle : masterTitle || existing?.masterTitle || "";
+  const effectiveMasterTitle = effectiveRole === "master" && isNewSession ? masterTitle || finalTitle
+    : masterTitle || existing?.masterTitle || callerMeta?.masterTitle || callerMeta?.title || getSessionMeta(effectiveMasterSessionId)?.title || "";
+  if (effectiveRole === "master" && effectiveMasterSessionId === sessionId && !runId) {
+    runId = newTurnId();
+    runTitle ||= [...String(prompt).replace(/[\r\n]/g, "").trim()].slice(0, 15).join("");
+  }
   const startedAtMs = Date.now(), effectiveSandbox = effectiveReadOnly ? "read-only" : effectivePermission === "turbo" ? "danger-full-access" : "workspace-write";
   const newRequirement = Boolean(existing && runId && runId !== existing.runId);
   const job = { sessionId, turnId, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,

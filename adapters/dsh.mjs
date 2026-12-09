@@ -38,7 +38,7 @@ export function buildCommand(job) {
   const hasClef = hasClefIntegration(installed);
   if (permission !== "read-only") {
     const entry = mcpEntry(process.execPath, join(APP_ROOT, "mcp/server.mjs"), {
-    AGENT_BRIDGE_ROLE: role, CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
+    AGENT_BRIDGE_ROLE: role, AGENT_BRIDGE_MASTER_SESSION: job.masterSessionId || "", CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
     });
     patch.push(hasClef ? { ...entry, disabled: false } : { insert: [entry] });
   } else if (hasClef) patch.push({ id: "clef-mcp", disabled: true });

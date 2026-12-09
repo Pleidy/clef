@@ -54,6 +54,8 @@ class Element {
   insertBefore(child, before) { if (child.parent) child.remove(); const i = before ? this.children.indexOf(before) : -1; this.children.splice(i < 0 ? this.children.length : i, 0, child); child.parent = this; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); }
   replaceWith(child) { if (this.parent) { const owner = this.parent; const i = owner.children.indexOf(this); const children = child.tagName === "#FRAGMENT" ? child.children : [child]; owner.children.splice(i, 1, ...children); for (const item of children) item.parent = owner; this.parent = null; } }
+  get offsetWidth() { return this.clientWidth; }
+  get offsetHeight() { return this.clientHeight; }
   getBoundingClientRect() { return { top: 0 }; }
   scrollTo({ top }) { this.scrollTop = top; }
   scrollIntoView() { this.scrolled = true; }
@@ -128,7 +130,7 @@ const document = {
   hidden: false,
   getElementById: $,
   querySelector: (selector) => selector === ".source-tabs" ? sourceTabs : { getAttribute: () => "fixture-token" },
-  querySelectorAll: (selector) => selector === ".provider-zone-card[data-zone]" ? [...$("settings-providers-body").querySelectorAll(selector), ...$("settings-custom-providers-body").querySelectorAll(selector)] : selector.includes("source-tab") ? groups.source : selector.includes("scope-tab") ? groups.scope : selector.includes("status-tab") ? groups.status : selector.includes("filter-chip") ? groups.provider : workspaceButtons.filter((button) => button.matches(selector)),
+  querySelectorAll: (selector) => selector === ".provider-zone-card[data-zone]" ? [...$("settings-providers-body").querySelectorAll(selector), ...$("settings-custom-providers-body").querySelectorAll(selector)] : selector.includes("source-tab") ? groups.source : selector.includes("scope-tab") ? groups.scope : selector.includes("status-tab") ? groups.status : selector.includes("filter-chip") ? groups.provider : [...new Set([...workspaceButtons, ...elements.values()].flatMap((node) => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]))],
   createElement: (tag) => { const el = new Element(); el.tagName = tag.toUpperCase(); return el; },
   addEventListener: (type, fn) => {
     (listenerGroups[type] ||= []).push(fn);
@@ -151,7 +153,7 @@ let worktreeFailure = "";
 const paneUnchanged = new Set();
 const requests = [], calls = [];
 const usage = { input: 9000, cacheRead: 7500, cacheWrite: 500, output: 1000, reasoning: 400, total: 10000 };
-const baseSession = { cwd: "/private/tmp", title: "Fixture", provider: "claude", providerLabel: "Claude", masterCallerLabel: "Desktop", updatedAtMs: Date.now(), createdAtMs: Date.now(), nativeSessionId: nativeID, takeoverCommand: "safe command", currentStep: { kind: "done", label: "已完成" } };
+const baseSession = { cwd: "/private/tmp", project: "tmp", projectRoot: "/private/tmp", projectRootExists: true, title: "Fixture", provider: "claude", providerLabel: "Claude", masterCallerLabel: "Desktop", updatedAtMs: Date.now(), createdAtMs: Date.now(), nativeSessionId: nativeID, takeoverCommand: "safe command", currentStep: { kind: "done", label: "已完成" } };
 const native = () => ({ ...baseSession, sessionId: nativeID, source: "native", readonlyNative: true, status: "completed", title: `Native ${nativeVersion}`, usage: { ...usage, mainThreadOnly: true }, turns: [{ turnId: "one", status: "completed", userMessage: "Look at image", userImages: [{ kind: "nativeClaudeImage", uuid: "image-uuid", idx: 0, mediaType: "image/png" }], steps: [], finalMessage: `Native reply [桌面端打开](clef://session/${bridgeID}) · [无效链接](clef://session/not-valid-id)` }] });
 const bridge = () => ({ ...baseSession, sessionId: bridgeID, source: "bridge", status: bridgeStatus, readonlyNative: false, turns: [] });
 const response = (body) => ({ ok: true, status: 200, json: async () => body });
@@ -173,6 +175,11 @@ const fetch = async (path, options = {}) => {
     const session = fixtureRows?.find((s) => s.sessionId === url.searchParams.get("id")) || (url.searchParams.get("id") === nativeID ? native() : { ...bridge(), sessionId: url.searchParams.get("id") });
     const turnId = url.searchParams.get('turnId');
     return response({ session: turnId ? { ...session, focusedTurn: session.collaborationTurns?.find(turn => turn.turnId === turnId) || null } : session, etag: String(requests.length) });
+  }
+  if (url.pathname === "/api/project-info") {
+    const cwd = url.searchParams.get("cwd") || "";
+    const projectRoot = cwd.split("/.clef/worktrees/")[0];
+    return response({ name: projectRoot.split("/").filter(Boolean).at(-1), root: projectRoot, exists: Boolean(cwd) && !/missing|deleted/.test(cwd) });
   }
   if (url.pathname === "/api/start") { bridgeCreated = true; return response({ ok: true, sessionId: "desktop-created" }); }
   if (url.pathname === "/api/dispatch-budget") {
@@ -278,7 +285,7 @@ function boot(search = "", width = 1300, { persist = false, resizeObserver = nul
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
   const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, composerSendLabel, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -931,7 +938,7 @@ assert($("hub-board").innerHTML.includes("切 worktree 并行") && $("hub-board"
 assert(!$("hub-board").innerHTML.includes("一键分屏") && $("hub-board").innerHTML.includes("标为已处理"));
 await window.__testUi.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
 assert.equal(window.__testUi.state.livePanes.length, 3);
-assert($("live-view-label").innerHTML.includes("实时会话"));
+assert(document.querySelectorAll(".live-view-label").some((label) => label.innerHTML.includes("实时会话")));
 assert($("live-empty").classList.contains("hidden"));
 const ui = window.__testUi;
 const master = ui.state.snapshot.sessions.find((s) => s.sessionId === "hub-master");
@@ -962,7 +969,7 @@ const child = session("nested-child", { masterSessionId: "hub-master", rootSessi
 ui.state.snapshot.sessions.push(child); ui.render();
 await ui.handleHubAction({ dataset: { hubAction: "step", stepKey: "pane-1:turn-1" } });
 assert($("hub-board").innerHTML.includes("派发 5/16") && $("hub-board").innerHTML.includes("hub-descendants"));
-assert(!$("hub-board").querySelector(".vr-project").querySelector(".hub-node-budget"));
+assert(!$("hub-board").querySelector(".vr-round-heading").querySelector(".hub-node-budget"));
 assert($("hub-board").querySelector(".vr-inspector").querySelector(".hub-node-budget"));
 await ui.handleHubAction({ dataset: { hubAction: "step", stepKey: "pane-2:turn-2" } });
 assert($("hub-board").innerHTML.includes("派发 1/9"));
@@ -1041,7 +1048,7 @@ const freshQuota = ui.renderQuotaPanelHtml([{ provider: "claude", family: "Claud
 assert(freshQuota.includes("同步") && freshQuota.includes("随每次 CLI 对话自动更新") && !freshQuota.includes("is-stale"));
 fixtureRows = [session("only-one", {})]; boot("?sessionId=only-one"); await settle(); window.__testUi.selectSessionGroup("only-one");
 assert.equal(window.__testUi.state.viewMode, "single");
-assert($("workspace-toolbar").classList.contains("hidden") && $("btn-back-hub").classList.contains("hidden"));
+assert(!ids.has("workspace-toolbar") && $("btn-back-hub").classList.contains("hidden"));
 fixtureRows = [session("standalone-worker", { rootSessionId: "standalone-worker", parentSessionId: null, depth: 1, dispatchBudget: { used: 1, limit: 16 } }),
   session("standalone-descendant", { masterSessionId: "standalone-worker", rootSessionId: "standalone-worker", parentSessionId: "standalone-worker", depth: 2 })];
 boot("?sessionId=standalone-worker"); await settle(); window.__testUi.selectSessionGroup("standalone-worker");

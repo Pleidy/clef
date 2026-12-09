@@ -45,7 +45,7 @@ const options = resolveSessionOptions({ ...request, role: "master" }, { settings
 assert.equal(options.role, "master"); assert.equal(options.permissionMode, "read-only"); assert(options.readOnly);
 assert(validateStartRequest({ provider: "codex", cwd: root, prompt: "new master" }, settings).asMaster);
 const preamble = buildEffectivePrompt("inspect", { ...options, isNew: true, sessionId: "readonly-master", cwd: root });
-assert(preamble.includes("主会话（Master") && preamble.includes("只读约束"));
+assert(!preamble.includes("执行规范") && !preamble.includes("行为约束") && preamble.includes("只读约束"));
 for (const provider of ["codex", "claude"]) {
   const command = getAdapter(provider).buildCommand({ ...options, provider, prompt: "inspect", cwd: root });
   assert.equal(command.sandbox, "read-only");

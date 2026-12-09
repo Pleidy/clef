@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { findCodexRolloutPaths, parseCodexRolloutsIncremental } from "../adapters/codex.mjs";
 import { getAdapter, getDescriptor } from "../adapters/index.mjs";
-import { readHiddenLegacySet, truncateText } from "./store.mjs";
+import { projectInfo, readHiddenLegacySet, truncateText } from "./store.mjs";
 import { addUsage, normalizeUsage } from "./usage.mjs";
 
 let DatabaseSync;
@@ -285,6 +285,7 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
   }
 
   function record(provider, id, values) {
+    const project = projectInfo(values.cwd);
     return {
       sessionId: id, nativeSessionId: id, provider, providerLabel: getDescriptor(provider).label,
       masterCaller: "native", masterCallerLabel: "本机", masterSessionId: "", masterTitle: "",
@@ -292,6 +293,7 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
       deniedCount: 0, questionInfo: null, currentStep: { kind: "done", label: "本机原生历史" },
       totalTurns: 0, totalCommands: 0, totalFilesChanged: 0,
       ...values,
+      project: project.name, projectRoot: project.root, projectRootExists: project.exists,
       takeoverCommand: getAdapter(provider).takeoverCommand(id, values.cwd, true),
     };
   }

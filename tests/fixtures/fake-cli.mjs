@@ -64,6 +64,10 @@ if (args[0] === "--fixture-grandchild") {
       process.exit(fail ? 1 : 0);
     };
     if (prompt.includes("FIXTURE_SLOW_65")) { setTimeout(finish, 65000); return; }
+    if (prompt.startsWith("MASTER_DISPATCH_FIXTURE")) {
+      void import("./master-cli.mjs").then(({ runMasterFixture }) => runMasterFixture({ provider, args, finish })).catch((error) => { console.error(error.stack); process.exit(1); });
+      return;
+    }
     if (prompt.includes("NESTED_FIXTURE ")) {
       void import("./nested-cli.mjs").then(({ runNestedFixture }) => runNestedFixture({ prompt, provider, finish })).catch((error) => { console.error(error.stack); process.exit(1); });
       return;

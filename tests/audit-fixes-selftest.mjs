@@ -189,7 +189,7 @@ try {
   const deniedEvent = opencode.parseStreamLine({ type: "tool_use", part: { tool: "bash", state: { error: "permission denied" } } }, {})[0];
   assert.equal(deniedEvent.denied, true);
   const masterArgs = codex.buildCommand({ role: "master", selfContainedMcp: true, permissionMode: "auto", cwd: root, prompt: "audit" }).args;
-  for (const value of ["mcp_servers.clef.enabled=true", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"', "mcp_servers.clef.tool_timeout_sec=43200", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]']) assert(masterArgs.includes(value));
+  for (const value of ["mcp_servers.clef.enabled=true", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"', "mcp_servers.clef.tool_timeout_sec=43200", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]']) assert(masterArgs.includes(value));
   assert(masterArgs.some((v) => v.startsWith("mcp_servers.clef.command="))); assert(masterArgs.some((v) => v.startsWith("mcp_servers.clef.args=")));
   for (const [caller, prefix] of [["opencode", "oc"], ["pi", "pi"], ["dsh", "ds"]]) assert(store.formatSessionTitle({ caller }).startsWith(prefix));
   pass("B3/O1 adapter outputs retain commands; denied flags; multi-step tokens/cache/reasoning; self-contained Master MCP and caller prefixes");

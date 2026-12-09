@@ -332,7 +332,7 @@ assert(codexWorker.args.includes("mcp_servers.clef.enabled=true"));
 assert(codexWorker.args.includes("mcp_servers.clef.tool_timeout_sec=43200"));
 const codexMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(!codexMaster.args.includes("mcp_servers.clef.enabled=false"));
-assert(codexMaster.args.includes('mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]'));
+assert(codexMaster.args.includes('mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]'));
 const codexReadOnlyMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
 assert(codexReadOnlyMaster.sandbox === "read-only");
 assert(!codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));

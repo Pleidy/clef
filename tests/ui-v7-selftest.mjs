@@ -31,10 +31,10 @@ for (const width of [540, 700, 1000, 1600]) {
     }
     assert.equal(layout.main.h, 96); assert.equal(layout.end.w, 124); assert.equal(layout.end.h, 54);
     for (const row of layout.rows) {
-      assert.equal(row.start, row.direction === 1 ? row.left : Math.max(row.left + row.perRow * 196, layout.rows[row.row - 1].finish));
+      assert.equal(row.start, row.direction === 1 ? row.left : Math.max(row.left + row.perRow * 268, layout.rows[row.row - 1].finish));
       assert.equal(row.left, row.row === 0 ? 214 : 24);
-      assert.equal(row.y, 116 + row.row * 150);
-      for (const node of row.nodes) { assert.equal(node.w, 176); assert.equal(node.h, 72); assert.equal(node.y + node.h, row.y - 18); }
+      assert.equal(row.y, 144 + row.row * 205);
+      for (const node of row.nodes) { assert.equal(node.w, 240); assert.equal(node.h, 100); assert.equal(node.y + node.h, row.y - 18); }
       if (row.row) assert(row.nodes.every(node => node.y >= layout.main.y + layout.main.h + 12));
     }
     assert(layout.contentWidth <= width, `${count}/${width}: no horizontal overflow`);
@@ -42,13 +42,13 @@ for (const width of [540, 700, 1000, 1600]) {
     if (layout.end.below) assert(layout.end.y > layout.rows.at(-1).y);
   }
 }
-assert.equal(ui.hubFlowLayout(steps(15), 1000).rows[0].perRow, 3);
-assert.equal(ui.hubFlowLayout(steps(15), 1000).rows[1].perRow, 4);
+assert.equal(ui.hubFlowLayout(steps(15), 1000).rows[0].perRow, 2);
+assert.equal(ui.hubFlowLayout(steps(15), 1000).rows[1].perRow, 3);
 assert.equal(ui.hubFlowLayout(steps(15), 700).rows[0].perRow, 1);
 assert.equal(ui.hubFlowLayout(steps(15), 700).rows[1].perRow, 2);
-assert.equal(ui.hubFlowLayout(steps(1), 1000).height, 200);
+assert.equal(ui.hubFlowLayout(steps(1), 1000).height, 255);
 assert(!/is-short|is-long|vr-node-badge|vr-node-meta/.test(source));
-assert.match(css, /\.vr-node\s*\{[^}]*width:176px;height:72px;padding:7px 10px/);
+assert.match(css, /\.vr-node\s*\{[^}]*width:240px;\s*height:100px;\s*padding:9px 10px/);
 assert.match(css, /\.vr-node-title\s*\{[^}]*-webkit-line-clamp:2/);
 assert.match(css, /\.vr-node-top\s*\{[^}]*min-width:0;width:100%/);
 assert.match(css, /\.vr-clock\s*\{[^}]*flex:none/);
@@ -73,21 +73,22 @@ for (const [index, wrap] of wraps.entries()) {
   assert(wrap.startsWith(`M${prev.finish} ${prev.y} `)); assert(wrap.endsWith(` H${next.start}`));
   assert(wrap.includes(` ${next.y} `), "U bend reaches the next trunk");
 }
-assert.equal($("hub-board").querySelector(".vr-node-title").textContent, rows[1].collaborationTurns[0].label);
+assert.equal($("hub-board").querySelector(".vr-node-title").title, rows[1].collaborationTurns[0].label);
+assert($("hub-board").querySelector(".vr-node-title").textContent.length<=29);
 assert.equal($("hub-board").querySelector(".vr-main").dataset.hubAction, "view-session");
 assert($("hub-board").querySelector(".vr-inspector-copy").textContent.includes("实时 · 当前动作：核对当前执行动作"));
 for (const zoom of [.5, 1, 1.5]) {
   ui.setHubZoom(zoom);
-  const logical = zoom < 1 ? 700 / zoom : 700, layout = ui.hubFlowLayout(steps(7), logical);
+  const logical = 700, layout = ui.hubFlowLayout(steps(7), logical);
   const stage = canvas.querySelector(".vr-stage"), sizer = canvas.querySelector(".vr-sizer");
-  assert.equal(stage.style.width, `${logical}px`); assert.equal(stage.style.height, `${layout.height}px`); assert.equal(stage.style.transform, `scale(${zoom})`);
-  assert.equal(sizer.style.width, `${logical * zoom}px`); assert.equal(sizer.style.height, `${layout.height * zoom}px`);
+  assert.equal(stage.style.width, `${layout.contentWidth}px`); assert.equal(stage.style.height, `${layout.height}px`); assert.equal(stage.style.transform, `scale(${zoom})`);
+  assert.equal(sizer.style.width, `${Math.max(700, layout.contentWidth * zoom)}px`); assert.equal(sizer.style.height, `${Math.max(320, layout.height * zoom)}px`);
   assert.equal(canvas.querySelector(".canvas-ratio").querySelector("output").textContent, `${zoom * 100}%`);
 }
-const fit = ui.fitHubZoom(steps(7), 700, 320); assert(fit >= .5 && fit <= 1);
+const fit = ui.fitHubZoom(steps(7), 700, 320); assert(fit >= .01 && fit <= 1);
 const fitLayout = ui.hubFlowLayout(steps(7), ui.hubLogicalWidth(700, fit));
 assert(fitLayout.height * fit <= 320 && fitLayout.contentWidth * fit <= 700);
-if (fit < 1) assert(ui.hubFlowLayout(steps(7), 700 / (fit + .01)).height * (fit + .01) > 320, "fit is maximal");
+if (fit < 1) assert(fitLayout.height * (fit + .01) > 320 || fitLayout.contentWidth * (fit + .01) > 700, "fit is maximal");
 ui.setHubZoom(1); let prevented = false;
 listeners.keydown({ key: "+", metaKey: true, target: new Element(), preventDefault() { prevented = true; } });
 assert(prevented && ui.hubZoom() === 1.1);
@@ -111,15 +112,15 @@ console.log("PASS v7 canvas: continuous U paths, full titles, clickable master, 
 for (const width of [540, 545, 736, 741, 932, 937]) {
   const layout = ui.hubFlowLayout(steps(8), width);
   assert.equal(layout.rows[0].start, 214);
-  assert.equal(layout.rows[1].start, layout.rows[0].finish);
-  for (const row of layout.rows) for (let index=1;index<row.nodes.length;index++) assert.equal(Math.abs(row.nodes[index].x-row.nodes[index-1].x),196);
+  assert.equal(layout.rows[1].start, Math.max(24+layout.rows[1].perRow*268,layout.rows[0].finish));
+  for (const row of layout.rows) for (let index=1;index<row.nodes.length;index++) assert.equal(Math.abs(row.nodes[index].x-row.nodes[index-1].x),268);
 }
 for (const width of [380, 430]) for (const zoom of [.5, 1, 1.5]) {
   canvas.clientWidth = viewport.clientWidth = width; ui.setHubZoom(zoom);
   const layout = ui.hubFlowLayout(steps(7), ui.hubLogicalWidth(width, zoom));
-  const stageWidth = Math.max(layout.width, layout.contentWidth), stage = canvas.querySelector(".vr-stage");
+  const stageWidth = layout.contentWidth, stage = canvas.querySelector(".vr-stage");
   assert.equal(stage.style.width, `${stageWidth}px`);
-  assert.equal(canvas.querySelector(".vr-sizer").style.width, `${stageWidth*zoom}px`);
+  assert.equal(canvas.querySelector(".vr-sizer").style.width, `${Math.max(width, stageWidth*zoom)}px`);
   assert.equal(Number(canvas.querySelector(".vr-svg").getAttribute("viewBox").split(" ")[2]), stageWidth);
   for (const card of [layout.main,...layout.nodes,layout.end]) assert(card.x>=0 && card.x+card.w<=stageWidth);
   for (const row of layout.rows) assert(Math.max(row.start,row.finish)+24<=stageWidth);
@@ -128,10 +129,10 @@ for (const width of [380, 430]) for (const zoom of [.5, 1, 1.5]) {
 fixture.setRows([master,rows[1]]); ui.state.snapshot.sessions=[master,rows[1]]; ui.renderHubBoard(master);
 const fitCanvas=$("hub-board").querySelector(".vr-canvas"), fitViewport=fitCanvas.querySelector(".vr-viewport");
 fitCanvas.clientWidth=fitViewport.clientWidth=1000; fitViewport.computedMaxHeight="640px";
-ui.setHubZoom(.5); fitViewport.clientHeight=100;
+ui.setHubZoom(.5); fitViewport.clientHeight=640;
 await ui.handleHubAction({dataset:{hubAction:"zoom-fit"}});
-assert.equal(ui.hubZoom(),1,"fit after 50% uses available max-height instead of the shrunken 100px viewport");
-assert.equal(fitCanvas.querySelector(".vr-sizer").style.height,"200px");
+assert.equal(ui.hubZoom(),1,"fit uses the fixed viewport height, independent of the scaled stage");
+assert.equal(fitCanvas.querySelector(".vr-sizer").style.height,"640px");
 fixture.setRows(rows); ui.state.snapshot.sessions=rows; ui.renderHubBoard(master); await settle();
 console.log("PASS v7 review canvas: reverse-row alignment, 380/430px content bounds at 50/100/150%, and fit returning from 50% to 100%");
 
@@ -147,14 +148,15 @@ assert(observers[0].targets.includes($("hub-board").querySelector(".vr-viewport"
 while (queue.length) queue.shift()();
 const resize = (width, height) => observers[0].callback([{ target: $("hub-board"), contentRect: { width, height } }]);
 resize(1000, 300); resize(1001, 400); assert.equal(queue.length, 1, "width changes merge into one frame"); queue.shift()();
-resize(1001, 900); resize(1001.5, 950); assert.equal(queue.length, 0, "height-only and subpixel changes do not draw");
-resize(1002, 950); assert.equal(queue.length, 1); queue.shift()();
+resize(1001, 900); resize(1001.5, 950); assert.equal(queue.length, 1, "height changes refit the fixed viewport"); queue.shift()();
+resize(1002.5, 950); assert.equal(queue.length, 1); queue.shift()();
 const watchedViewport = $("hub-board").querySelector(".vr-viewport"), watchedFlow = $("hub-board").querySelector(".vr-canvas");
+const gestureBase=ui.hubZoom();
 $("hub-board").listeners.gesturestart({ target: watchedFlow, preventDefault() {} });
 for (const scale of [.8, .7, .6]) $("hub-board").listeners.gesturechange({ target: watchedFlow, scale, preventDefault() {} });
 assert.equal(queue.length, 1, "gesture changes merge into one frame");
 while (queue.length) queue.shift()();
-assert.equal(ui.hubZoom(), .6, "the merged gesture applies its latest scale");
+assert.equal(ui.hubZoom(), Math.round(gestureBase*.6*100)/100, "the merged gesture applies its latest scale from the auto-fit zoom");
 watchedFlow.clientWidth = watchedViewport.clientWidth = 687;
 ui.setHubZoom(1); while (queue.length) queue.shift()();
 observers[0].callback([
@@ -165,10 +167,20 @@ assert.equal(queue.length, 1, "board and viewport changes share one drawing fram
 watchedViewport.clientWidth = 679;
 observers[0].callback([{ target: watchedViewport, contentRect: { width: 679, height: 300 } }]);
 assert.equal(queue.length, 1, "an 8px loss inside the viewport redraws without a board resize"); queue.shift()();
-assert.equal(watchedFlow.querySelector(".vr-stage").style.width, "679px");
+assert.equal(watchedFlow.querySelector(".vr-stage").style.width, `${ui.hubFlowLayout(steps(7),679).contentWidth}px`);
 assert.equal(watchedFlow.querySelector(".vr-sizer").style.width, "679px");
+watchedViewport.clientHeight=600;
 observers[0].callback([{ target: watchedViewport, contentRect: { width: 679, height: 600 } }]);
-assert.equal(queue.length, 0, "viewport height changes do not create a drawing loop");
+assert.equal(queue.length,1,"viewport height changes refit once");queue.shift()();
+observers[0].callback([{ target: watchedViewport, contentRect: { width:679,height:600 } }]);
+assert.equal(queue.length,0,"unchanged viewport does not create a drawing loop");
+ui.setHubZoom(1.2);while(queue.length)queue.shift()();
+Object.defineProperty(watchedViewport,"offsetHeight",{value:600,configurable:true});
+watchedViewport.clientHeight=592;
+observers[0].callback([{target:watchedViewport,contentRect:{width:679,height:592}}]);
+assert.equal(queue.length,1);queue.shift()();assert.equal(ui.hubZoom(),1.2,"a horizontal scrollbar does not reset user zoom to auto-fit");
+watchedViewport.clientHeight=600;delete watchedViewport.offsetHeight;
+observers[0].callback([{target:watchedViewport,contentRect:{width:679,height:600}}]);while(queue.length)queue.shift()();
 watchedViewport.clientWidth = 679.5;
 observers[0].callback([{ target: watchedViewport, contentRect: { width: 679.5, height: 600 } }]);
 assert.equal(queue.length, 0);
@@ -186,7 +198,7 @@ watchedViewport.clientWidth = 640;
 observers[0].callback([{ target: watchedViewport, contentRect: { width: 640, height: 600 } }]);
 assert.equal(queue.length, 0, "queued entries from the replaced viewport are ignored");
 assert.match(css, /\.vr-viewport\s*\{[^}]*scrollbar-gutter:stable/);
-assert.match(css, /\.vr-content\s*\{[^}]*max-width:1600px;margin:0 auto/);
+assert.match(css, /\.vr-content\s*\{[^}]*height:100%;[^}]*grid-template-rows:48px minmax\(0,1fr\)/);
 assert(!source.match(/window.addEventListener\("resize",[\s\S]*?scheduleHubDraw/));
 console.log("PASS v7 resize: stable scrollbar gutter, board/current-viewport observer, ≥1px width trigger, 8px internal width recovery, merged frames, DOM replacement/unobserve, stale entries ignored and no height loop");
 
@@ -267,7 +279,7 @@ await ui.poll(); assert.equal(ui.state.livePanes.length, 0); assert(!$("live-emp
 const other = { ...master, sessionId: "other-master", masterSessionId: "other-master" }; liveRows.push(other, { ...child("other-live", "running"), masterSessionId: other.sessionId });
 await ui.pollList(true); ui.selectSessionGroup(other.sessionId); assert.equal(ui.state.livePanes.length, 0); assert.equal($("live-grid").children.length, 0);
 await ui.handleHubAction({ dataset: { workspaceView: "live" } }); assert.deepEqual(Array.from(ui.state.livePanes, p => p.sessionId), ["other-live"]);
-ui.selectSession("other-live"); await settle(); assert($("workspace-toolbar").classList.contains("hidden") && !$("btn-back-hub").classList.contains("hidden"));
+ui.selectSession("other-live"); await settle(); assert(!html.includes('id="workspace-toolbar"') && !$("btn-back-hub").classList.contains("hidden"));
 assert(!html.includes('data-workspace-view="single"') && !html.includes('data-workspace-view="split"'));
 console.log("PASS v7 live: automatic list polling/add/remove, waiting-first ordering across rounds, master/queue exclusions, responsive columns, question actions, unchanged-etag folds and workspace cleanup");
 

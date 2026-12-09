@@ -31,7 +31,7 @@ workers.forEach((worker, i) => { worker.activeTurnId = `t${i}`; worker.collabora
   status: worker.status, startedAtMs: worker.createdAtMs, completedAtMs: worker.status === 'completed' ? now + 100 : 0, summary: worker.lastPreview }]; });
 ui.state.snapshot.sessions = [master, ...workers]; ui.state.selectedId = master.sessionId; ui.renderHubBoard(master);
 let board = $("hub-board").innerHTML;
-assert(!board.includes("hub-global-stats") && board.includes("vr-readings") && board.includes("vr-workspace") && board.includes("vr-main"));
+assert(!board.includes("hub-global-stats") && board.includes("vr-round-facts") && board.includes("vr-workspace") && board.includes("vr-main"));
 assert.equal($("hub-board").querySelectorAll('.vr-node').length, 6);
 assert(board.includes('data-action="question-other"') && board.includes("待主会话确认"));
 const run = ui.collaborationRuns([master, ...workers])[0]; ui.state.hubSteps[run.key] = run.steps[0].key; ui.renderHubBoard(master);

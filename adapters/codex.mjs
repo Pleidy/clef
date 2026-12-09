@@ -111,7 +111,7 @@ export function buildCommand({
       "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
       "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
       "-c", "mcp_servers.clef.tool_timeout_sec=43200");
-    disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]');
+    disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]');
   }
 
   if (isWorkerMcp) {

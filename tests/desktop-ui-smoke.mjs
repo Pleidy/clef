@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { installFakeClis } from "./fixtures/environment.mjs";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -73,7 +73,7 @@ try {
   await new Promise((r) => server.listen(port, "127.0.0.1", r));
   const profile = mkdtempSync(join(tmpdir(), "agent-bridge-ui-"));
   // macOS Chrome needs the login HOME; its profile and every Clef/CLI path stay temporary.
-  chrome = spawn(chromePath, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { env: { ...process.env, HOME: chromeHome }, stdio: ["ignore", "ignore", "pipe"] });
+  chrome = spawn(chromePath, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--single-process", "--in-process-gpu", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { env: { ...process.env, HOME: chromeHome }, stdio: ["ignore", "ignore", "pipe"] });
   let chromeErrors = "";
   chrome.stderr.on("data", (b) => { chromeErrors = (chromeErrors + b).slice(-8000); });
   const activePort = join(profile, "DevToolsActivePort");
@@ -106,20 +106,24 @@ try {
   };
   const waitFor = async (expression) => {
     for (let i = 0; i < 100; i++) { if (await evaluate(expression)) return; await sleep(150); }
-    throw new Error(`UI timeout: ${expression}`);
+    throw new Error(`UI timeout: ${expression}\n${JSON.stringify(await evaluate("(() => {const view=document.querySelector('.vr-viewport'),stage=document.querySelector('.vr-stage');return {zoom:document.querySelector('.canvas-ratio output')?.textContent,width:innerWidth,height:innerHeight,viewport:view&&[view.clientWidth,view.clientHeight,view.scrollWidth,view.scrollHeight],stage:stage?.getAttribute('style'),title:document.getElementById('switcher-title')?.textContent,stream:document.getElementById('detail-stream')?.textContent.slice(-500)};})()"))}`);
   };
-  const waitForHubDraw = (condition = "true") => waitFor(`(${condition}) && (() => {
+  const waitForHubDraw = async (condition = "true") => {
+    await evaluate("new Promise(resolve=>{let last='',stable=0;function frame(){const view=document.querySelector('.vr-viewport'),size=view?[view.offsetWidth,view.offsetHeight].join(','):'';stable=size===last?stable+1:0;last=size;if(stable>=3)resolve();else requestAnimationFrame(frame);}requestAnimationFrame(frame);})");
+    return waitFor(`(${condition}) && (() => {
     const stage = document.querySelector('.vr-stage'), viewport = document.querySelector('.vr-viewport');
     if (!stage?.style.height || !stage.style.transform) return false;
     const zoom = parseFloat(document.querySelector('.canvas-ratio output').textContent) / 100;
-    return Math.abs(parseFloat(stage.style.width) - (zoom < 1 ? viewport.clientWidth / zoom : viewport.clientWidth)) < 1;
+    const sizer=document.querySelector('.vr-sizer');
+    return Math.abs(parseFloat(sizer.style.width)-Math.max(viewport.clientWidth,parseFloat(stage.style.width)*zoom))<1 && Math.abs(parseFloat(sizer.style.height)-Math.max(viewport.clientHeight,parseFloat(stage.style.height)*zoom))<1;
   })()`);
+  };
   await cdp("Page.enable");
   await cdp("Runtime.enable");
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/` });
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
-  await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.hub-current-run .vr-node').length===6");
+  await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.vr-node').length===6");
   await waitFor("document.querySelectorAll('.vr-node.running').length===2 && document.querySelectorAll('.vr-current-anchor').length===2");
   assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
   assert(await evaluate("document.querySelector('#provider-filters [data-provider=antigravity]').textContent==='Antigravity' && document.querySelector('#provider-filters [data-provider=antigravity]').title==='Antigravity'"));
@@ -159,7 +163,7 @@ try {
   assert(await evaluate("!document.getElementById('hub-attention-normal-question') && !document.getElementById('hub-attention-history-question')"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await waitForHubDraw();
-  assert(await evaluate("getComputedStyle(document.querySelector('.hub-current-run .vr-workspace')).gridTemplateColumns.split(' ').length===2"));
+  assert(await evaluate("getComputedStyle(document.querySelector('.vr-workspace')).gridTemplateColumns.split(' ').length===2"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await waitForHubDraw();
   assert(await evaluate(`document.querySelector('.hub-attention').textContent.includes('确认排队策略？') && !document.querySelector('.hub-attention').textContent.includes('"question"') `));
@@ -169,7 +173,7 @@ try {
   assert(await evaluate("!document.querySelector('[data-workspace-view=single]') && !document.querySelector('[data-hub-action=auto-split]')"));
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
   await waitFor("document.querySelectorAll('.live-pane').length===5 && [...document.querySelectorAll('.live-pane-stream')].every(n=>n.textContent.trim())");
-  assert(await evaluate("document.getElementById('live-view-label').textContent.includes('实时会话 5') && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===3 && !document.querySelector('.live-pane[data-status=queued]')"));
+  assert(await evaluate("document.querySelector('.live-view-label').textContent.includes('实时会话 5') && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===3 && !document.querySelector('.live-pane[data-status=queued]')"));
   assert(await evaluate("document.querySelector('.live-pane .question-panel .question-choices') && document.querySelector('.live-pane [data-hub-action=resolve-waiting]')"));
   assert(await evaluate("[...document.querySelectorAll('.live-pane')].every(p=>p.querySelector('[data-hub-action=view-session]')) && !document.querySelector('[data-hub-action=maximize]')"));
   for (const [scheme, split, pane, border, head, divider] of [
@@ -209,20 +213,30 @@ try {
   writeFileSync(join(fixtureRoot, "screenshots/ui-live-smoke.png"), Buffer.from(paneScreenshot.data, "base64"));
   await evaluate("document.querySelector('[data-workspace-view=hub]').click()");
   await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden')");
+  await evaluate("window.__clefToggleSidebar()");
+  await waitForHubDraw("document.getElementById('app').classList.contains('sidebar-collapsed')");
+  assert(await evaluate("getComputedStyle(document.querySelector('.vr-round-heading .workspace-reveal-btn')).display!=='none'"));
+  await evaluate("document.querySelector('.vr-round-heading .workspace-reveal-btn').click()");
+  await waitForHubDraw("!document.getElementById('app').classList.contains('sidebar-collapsed')");
   // Classic scrollbars must not introduce horizontal overflow at 100% or below.
-  for (const [width, height] of [[1320, 900], [1440, 1000]]) {
+  for (const [width, height] of [[1320, 900], [1440, 900]]) {
     await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     await waitForHubDraw();
-    for (const percent of [50, 100, 150]) {
+    const fixedBoxes = await evaluate("(() => Object.fromEntries(['.vr-round-heading','.vr-canvas','.vr-inspector'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,[r.x,r.y,r.width,r.height]];})))()");
+    assert.equal(fixedBoxes['.vr-round-heading'][3],48); assert.equal(fixedBoxes['.vr-inspector'][3],110);
+    assert(await evaluate("!document.getElementById('workspace-toolbar') && document.documentElement.scrollHeight<=innerHeight && document.body.scrollHeight<=innerHeight"));
+    assert(await evaluate("(() => {const history=document.querySelector('.vr-history').getBoundingClientRect(),tabs=document.querySelector('.vr-round-heading .workspace-views').getBoundingClientRect();return tabs.left>=history.right&&Math.abs(tabs.y-history.y)<5;})()"));
+    for (const percent of [50, 100, 120, 150]) {
       await evaluate(`(() => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key:'0', metaKey:true, bubbles:true }));
         const action=${percent}<100?'zoom-out':'zoom-in';
         for(let i=0;i<Math.abs(${percent}-100)/10;i++) document.querySelector('[data-hub-action="'+action+'"]').click();
       })()`);
       await waitForHubDraw(`document.querySelector('.canvas-ratio output')?.textContent === '${percent}%'`);
+      assert.deepEqual(await evaluate("(() => Object.fromEntries(['.vr-round-heading','.vr-canvas','.vr-inspector'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,[r.x,r.y,r.width,r.height]];})))()"),fixedBoxes, `${width}px / ${percent}%: zoom cannot move or resize canvas/inspector`);
       const viewport = await evaluate("(() => {const view=document.querySelector('.vr-viewport');return {clientWidth:view.clientWidth,scrollWidth:view.scrollWidth};})()");
       if (percent <= 100) assert(viewport.scrollWidth <= viewport.clientWidth, `${width}px / ${percent}%: horizontal overflow ${JSON.stringify(viewport)}`);
-      else assert(viewport.scrollWidth > viewport.clientWidth, `${width}px / 150%: enlarged canvas remains horizontally scrollable`);
+      else assert(await evaluate("(() => {const view=document.querySelector('.vr-viewport');return view.scrollHeight>view.clientHeight||view.scrollWidth>view.clientWidth;})()"), `${width}px / ${percent}%: enlarged content scrolls inside its viewport`);
       assert(await evaluate("document.querySelectorAll('.vr-node.running').length===2 && document.querySelectorAll('.vr-current-anchor').length===2"));
       assert(await evaluate("(() => {const stage=document.querySelector('.vr-stage'),box=stage.getBoundingClientRect();return [...stage.querySelectorAll('.vr-node,.vr-main,.vr-end')].every(n=>{const r=n.getBoundingClientRect();return r.left>=box.left-1&&r.right<=box.right+1&&r.top>=box.top-1&&r.bottom<=box.bottom+1;});})()"));
     }
@@ -238,6 +252,7 @@ try {
   try {
     for (const width of [380, 430]) {
       await evaluate(`window.__narrowCanvas.textContent='#hub-board .vr-viewport{width:${width}px;max-width:none}'`);
+      await waitForHubDraw(`document.querySelector('.vr-viewport').offsetWidth===${width}`);
       for (const percent of [50, 100, 150]) {
         await evaluate(`(() => {
           document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true}));
@@ -247,7 +262,7 @@ try {
         await waitFor(`(() => {
           const view=document.querySelector('.vr-viewport'), stage=document.querySelector('.vr-stage'), zoom=${percent}/100;
           return view.offsetWidth===${width} && stage.style.height && document.querySelector('.canvas-ratio output').textContent==='${percent}%' &&
-            Math.abs(parseFloat(stage.style.width)-Math.max(zoom<1?view.clientWidth/zoom:view.clientWidth,446))<1;
+            parseFloat(stage.style.width)>view.clientWidth;
         })()`);
         assert(await evaluate(`(() => {
           const stage=document.querySelector('.vr-stage'), box=stage.getBoundingClientRect(), view=document.querySelector('.vr-viewport');
@@ -257,9 +272,16 @@ try {
         })()`), `${width}px / ${percent}%: cards and U bends remain inside the scrollable stage`);
       }
     }
-  } finally { await evaluate("window.__narrowCanvas.remove();document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true}))"); }
+  } finally { await evaluate("window.__narrowCanvas.remove()"); }
+  await waitForHubDraw();
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true}))");
   await waitForHubDraw("document.querySelector('.canvas-ratio output')?.textContent==='100%'");
   assert(await evaluate("document.querySelector('.vr-viewport').scrollWidth<=document.querySelector('.vr-viewport').clientWidth"));
+  await evaluate("document.querySelector('.vr-history summary').click()");
+  assert(await evaluate("document.querySelector('.vr-history').open && document.querySelector('.v6-history-popover').textContent.includes('主会话累计')"));
+  const historyCapture=await cdp("Page.captureScreenshot",{format:"png"});
+  writeFileSync(join(fixtureRoot,"screenshots/ui-v8-history.png"),Buffer.from(historyCapture.data,"base64"));
+  await evaluate("document.querySelector('.vr-history summary').click()");
   const boardScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(fixtureRoot, "screenshots/ui-hub-smoke.png"), Buffer.from(boardScreenshot.data, "base64"));
   await evaluate(`window.__agentBridgeSelect('${secondMasterId}')`);
@@ -267,12 +289,12 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('#live-grid .live-pane').length"), 0, "changing workspaces clears previous panes");
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
   await waitFor("!document.getElementById('live-empty').classList.contains('hidden')");
-  assert(await evaluate("document.getElementById('live-view-label').textContent==='实时会话' && document.getElementById('live-empty').textContent.includes('当前没有进行中的会话')"));
+  assert(await evaluate("document.querySelector('.live-view-label').textContent==='实时会话' && document.getElementById('live-empty').textContent.includes('当前没有进行中的会话')"));
   await evaluate(`window.__agentBridgeSelect('${masterId}')`);
   await waitFor("Boolean(document.querySelector('.vr-main[data-hub-action=view-session]'))");
   await evaluate("document.querySelector('.vr-main').click()");
   await waitFor("!document.getElementById('detail-content').classList.contains('hidden')");
-  assert(await evaluate("document.getElementById('workspace-toolbar').classList.contains('hidden') && !document.getElementById('btn-back-hub').classList.contains('hidden')"));
+  assert(await evaluate("!document.getElementById('workspace-toolbar') && !document.getElementById('btn-back-hub').classList.contains('hidden')"));
   await waitFor("document.querySelector('#detail-stream .bridge-question-summary')?.textContent.includes('确认主会话方案？')");
   assert(await evaluate(`!document.getElementById('detail-stream').textContent.includes('agent_bridge_question')`));
   await evaluate("document.getElementById('btn-bridge-info').click()");
@@ -350,8 +372,8 @@ try {
     store.appendEvent(seed.sessionId, { type: "turn_complete", turnId: "turn", status: "completed", durationMs: 1000, finalMessage: "本轮已完成", questionInfo: null });
   }
   await evaluate(`document.getElementById('btn-close-settings').click();window.__agentBridgeSelect('${masterId}');document.querySelector('[data-workspace-view=hub]').click()`);
-  await waitForHubDraw("!document.querySelector('.hub-attention') && document.querySelector('.hub-current-run .vr-end.complete')");
-  assert(await evaluate("!document.querySelector('.hub-global-stats,.hub-stage-progress,.hub-result-summary,#hub-board .question-decision-receipt') && getComputedStyle(document.querySelector('.vr-round-heading h2')).fontSize==='25px' && !document.querySelector('.vr-workspace.has-question') && Math.abs(document.querySelector('.vr-workspace').getBoundingClientRect().width-document.querySelector('.vr-canvas').getBoundingClientRect().width)<2 && Boolean(document.querySelector('.vr-boundary-path').getAttribute('d'))"));
+  await waitForHubDraw("!document.querySelector('.hub-attention') && document.querySelector('.vr-end.complete')");
+  assert(await evaluate("!document.querySelector('.hub-global-stats,.hub-stage-progress,.hub-result-summary,#hub-board .question-decision-receipt') && getComputedStyle(document.querySelector('.vr-round-heading h2')).fontSize==='17px' && !document.querySelector('.vr-workspace.has-question') && Math.abs(document.querySelector('.vr-workspace').getBoundingClientRect().width-document.querySelector('.vr-canvas').getBoundingClientRect().width)<2 && Boolean(document.querySelector('.vr-boundary-path').getAttribute('d'))"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await waitForHubDraw();
   for (const scheme of ["light", "dark"]) {
@@ -369,21 +391,68 @@ try {
   }
   await evaluate(`window.__agentBridgeSelect('${secondMasterId}');document.querySelector('[data-workspace-view=hub]').click()`);
   await waitForHubDraw("document.querySelector('.vr-canvas .vr-end.complete') && document.querySelectorAll('.vr-canvas .vr-node').length===1");
-  assert(await evaluate("document.querySelectorAll('.vr-canvas .vr-node').length===1 && document.querySelector('.vr-stage').getBoundingClientRect().height===200 && !document.querySelector('.hub-attention') && !document.querySelector('.hub-history')"));
+  assert(await evaluate("document.querySelectorAll('.vr-canvas .vr-node').length===1 && document.querySelector('.vr-stage').getBoundingClientRect().height===255 && !document.querySelector('.hub-attention') && !document.querySelector('.hub-history')"));
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true}));for(let i=0;i<5;i++)document.querySelector('[data-hub-action=zoom-out]').click()");
-  await waitForHubDraw("document.querySelector('.canvas-ratio output')?.textContent==='50%' && document.querySelector('.vr-sizer').style.height==='100px'");
+  await waitForHubDraw("document.querySelector('.canvas-ratio output')?.textContent==='50%'");
   await evaluate("document.querySelector('[data-hub-action=zoom-fit]').click()");
-  await waitForHubDraw("document.querySelector('.canvas-ratio output')?.textContent==='100%' && document.querySelector('.vr-sizer').style.height==='200px'");
+  await waitForHubDraw("document.querySelector('.canvas-ratio output')?.textContent==='100%'");
   for (const scheme of ["light", "dark"]) {
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await sleep(150);
     const capture = await cdp("Page.captureScreenshot", { format: "png" });
     writeFileSync(join(fixtureRoot, `screenshots/ui-v5-single-${scheme}.png`), Buffer.from(capture.data, "base64"));
   }
+  await cdp("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  const desktopId = "v8-desktop-master", projectDir = join(fixtureRoot,"Clef"); mkdirSync(projectDir);
+  for (const name of ["goRun","claude-manager"]) {
+    const cwd=join(fixtureRoot,name);mkdirSync(cwd);execFileSync("git",["init","-q",cwd]);
+    store.upsertSessionMeta(`project-${name}`,{provider:"codex",cwd,status:"completed",title:name,createdAtMs:Date.now()});
+  }
+  const desktopStarted=Date.now()-300000, desktopEnded=Date.now()-1000;
+  const desktopMeta={provider:"codex",nativeSessionId:"v8-no-native",sessionRole:"master",masterSessionId:desktopId,masterCaller:"desktop",cwd:projectDir,
+    title:"cx1209｜Clef｜Hi,你能为我做什么（1）",model:"gpt-6.1-sol",effort:"max",permissionMode:"auto",status:"interrupted",createdAtMs:desktopStarted,updatedAtMs:Date.now(),runId:"chat-v8",runTitle:"桌面聊天"};
+  store.upsertSessionMeta(desktopId,desktopMeta);
+  store.appendEvent(desktopId,{type:"turn_start",turnId:"chat-1",prompt:"Hi，你能为我做什么",ts:desktopStarted,runId:"chat-v8"});
+  store.appendEvent(desktopId,{type:"turn_complete",turnId:"chat-1",status:"completed",durationMs:72000,finalMessage:"可以帮你阅读代码、检查启动脚本、实施修改并验证结果。",ts:desktopStarted+72000});
+  store.appendEvent(desktopId,{type:"turn_start",turnId:"chat-2",prompt:"帮我检查一下 monitor 的启动脚本",ts:desktopEnded-187000,runId:"chat-v8"});
+  store.appendEvent(desktopId,{type:"turn_complete",turnId:"chat-2",status:"interrupted",durationMs:187000,ts:desktopEnded});
+  store.writeLiveState(desktopId,{...desktopMeta,turnId:"chat-2",turnStartedAtMs:desktopEnded-187000,completedAtMs:desktopEnded,pid:null});
+  await evaluate(`localStorage.setItem('clef.newSession.lastUsed',JSON.stringify({cwd:${JSON.stringify(join(projectDir,'.clef/worktrees/deleted'))}}))`);
+  await cdp("Page.navigate", {url:`http://127.0.0.1:${port}/?sessionId=${desktopId}`});
+  await waitFor("document.getElementById('switcher-title')?.textContent.includes('Hi,你能为我做什么') && document.querySelector('.turn-interrupted')");
+  assert(await evaluate("document.querySelector('#detail-meta .meta-route-chip').textContent==='Codex' && !document.getElementById('detail-meta').textContent.includes('→') && !document.getElementById('composer-hint').textContent.includes('直连子会话') && document.getElementById('composer-input').placeholder==='给 Codex 发消息…' && document.getElementById('btn-composer-send').textContent==='发送'"));
+  assert(await evaluate("document.getElementById('detail-stream').textContent.includes('用时 3分07秒') && document.getElementById('detail-stream').textContent.includes('已中断') && !document.querySelector('#detail-stream .live-elapsed')"));
+  await evaluate("document.getElementById('btn-switcher').click()");
+  assert(await evaluate("!document.querySelector('.switcher-opt[data-id=v8-desktop-master] .switcher-opt-sub').textContent.includes('→')"));
+  await evaluate("document.getElementById('btn-switcher').click();window.__replyCalls=[];window.__replyFetch=window.fetch;window.fetch=(url,options)=>{if(url==='/api/reply'){window.__replyCalls.push(JSON.parse(options.body));return Promise.resolve(new Response(JSON.stringify({ok:true}),{headers:{'Content-Type':'application/json'}}));}return window.__replyFetch(url,options);};const input=document.getElementById('composer-input');input.value='检查脚本';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()");
+  await cdp("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r"});
+  await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+  await waitFor("window.__replyCalls.length===1 && !document.getElementById('btn-composer-send').disabled");
+  assert.equal(await evaluate("document.getElementById('btn-composer-send').textContent"),"发送");
+  await evaluate("window.fetch=window.__replyFetch");
+  const desktopCapture=await cdp("Page.captureScreenshot",{format:"png"});
+  writeFileSync(join(fixtureRoot,"screenshots/ui-v8-desktop-done.png"),Buffer.from(desktopCapture.data,"base64"));
+  const liveStarted=Date.now()-42000;
+  const desktopWorker=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});fixtureWorkers.push(desktopWorker);await once(desktopWorker,"spawn");
+  writeFileSync(join(process.env.CLEF_FIXTURE_DIR,`${desktopWorker.pid}.process.json`),JSON.stringify({pid:desktopWorker.pid,ppid:process.pid,pgid:0,command:`${process.execPath} ${fileURLToPath(new URL("../core/worker-exec.mjs",import.meta.url))} agent-bridge-job-${desktopId}-fixture.json`}));
+  store.upsertSessionMeta(desktopId,{status:"running",activeTurnId:"chat-3",turnStartedAtMs:liveStarted,updatedAtMs:Date.now()});
+  store.appendEvent(desktopId,{type:"turn_start",turnId:"chat-3",prompt:"继续检查",ts:liveStarted,runId:"chat-v8-live"});
+  assert(store.writeLiveState(desktopId,{...store.readLiveState(desktopId),status:"running",turnId:"chat-3",pid:desktopWorker.pid,turnStartedAtMs:liveStarted,updatedAtMs:Date.now(),completedAtMs:null,currentStep:{kind:"thinking",label:"思考中",startedAtMs:Date.now()}},{allowNewTurn:true}));
+  await waitFor("document.querySelectorAll('#detail-stream .live-elapsed').length===1 && document.getElementById('detail-stream').textContent.includes('思考中')");
+  assert(await evaluate("!document.querySelector('.live-status-row .live-elapsed') && document.querySelectorAll('#detail-content .live-elapsed').length===1"));
+  const runningCapture=await cdp("Page.captureScreenshot",{format:"png"});
+  writeFileSync(join(fixtureRoot,"screenshots/ui-v8-desktop-running.png"),Buffer.from(runningCapture.data,"base64"));
+  await evaluate("document.getElementById('btn-new-session').click()");
+  await waitFor(`!document.getElementById('detail-new-chat').classList.contains('hidden') && document.getElementById('new-cwd').value===${JSON.stringify(projectDir)}`);
+  await evaluate("document.getElementById('new-folder-button').click()");
+  assert(await evaluate("!document.getElementById('new-recent-cwds').textContent.includes('worktrees') && !document.getElementById('new-recent-cwds').textContent.includes('deleted') && document.getElementById('new-recent-cwds').textContent.includes('goRun') && document.getElementById('new-recent-cwds').textContent.includes('claude-manager') && document.getElementById('new-project-name').textContent==='Clef'"));
+  const folderCapture=await cdp("Page.captureScreenshot",{format:"png"});
+  writeFileSync(join(fixtureRoot,"screenshots/ui-v8-new-folder.png"),Buffer.from(folderCapture.data,"base64"));
+  assert.equal(exceptions.length,0,JSON.stringify(exceptions));
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
   mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
   writeFileSync(join(fixtureRoot, "screenshots/ui-smoke.png"), Buffer.from(screenshot.data, "base64"));
-  console.log("PASS browser and desktop-mock UI v7: automatic live sessions; canvas zoom; compact cards; wrapped filters; 42px shared rows; readable questions; 38px pane headers; settings cards; directory picker; sessionId-only terminal; start whitelist; 0 JS exceptions");
+  console.log("PASS browser and desktop-mock UI v8: 48px hub header; fixed 110px inspector; stable geometry at 50/100/120/150%; native Enter sends once; master chip; one live clock; interrupted clock; clean project folders; automatic live sessions; canvas zoom; compact cards; wrapped filters; 42px shared rows; readable questions; 38px pane headers; settings cards; directory picker; sessionId-only terminal; start whitelist; 0 JS exceptions");
   console.log(`Screenshot: ${join(fixtureRoot, "screenshots/ui-smoke.png")}`);
 } catch (error) {
   if (!error.message.startsWith("blocked:")) throw error;

@@ -192,26 +192,36 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
 // monitor for seconds, so names are cached per folder for a few minutes.
 const PROJECT_NAME_TTL_MS = 5 * 60 * 1000;
 const projectNameCache = new Map();
-export function projectName(cwd) {
-  if (!cwd) return NO_PROJECT;
+export function projectInfo(cwd) {
+  if (!cwd) return { name: NO_PROJECT, root: "", exists: false };
   const dir = resolvePath(cwd);
+  const now = Date.now();
   const hit = projectNameCache.get(dir);
-  if (hit && Date.now() - hit.at < PROJECT_NAME_TTL_MS) return hit.name;
-  const name = resolveProjectName(dir);
+  if (hit && now - hit.checkedAt < 30_000) return hit.info;
+  const exists = existsSync(dir);
+  const info = !exists ? { name: fallbackProjectName(dir), root: dir, exists: false }
+    : hit?.info.exists && now - hit.at < PROJECT_NAME_TTL_MS ? hit.info : resolveProjectInfo(dir);
   if (projectNameCache.size > 2000) projectNameCache.clear();
-  projectNameCache.set(dir, { name, at: Date.now() });
-  return name;
+  projectNameCache.set(dir, { info, at: info === hit?.info ? hit.at : now, checkedAt: now });
+  return info;
 }
+export function projectName(cwd) { return projectInfo(cwd).name; }
 
-function resolveProjectName(dir) {
+function resolveProjectInfo(dir) {
   try {
     const common = execGit(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
     }).trim();
-    if (common) return basename(basename(common) === ".git" ? dirname(common) : common);
+    if (common) {
+      const root = basename(common) === ".git" ? dirname(common) : common;
+      return { name: basename(root), root, exists: true };
+    }
   } catch {}
+  return { name: fallbackProjectName(dir), root: dir, exists: true };
+}
+function fallbackProjectName(dir) {
   const home = homedir();
   const noProject =
     dir === home ||

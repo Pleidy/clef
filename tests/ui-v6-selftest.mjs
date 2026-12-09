@@ -86,7 +86,7 @@ assert.equal(run.steps[0].title, titles[0]); assert.equal(run.steps[4].sessionTa
 assert.equal(board.querySelectorAll('.vr-node').length, 8);
 assert.equal(board.querySelectorAll('.hub-attention').length, 1);
 assert(board.querySelector('.vr-workspace.has-question') && board.querySelector('.vr-main') && board.querySelector('.vr-end.future'));
-assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.innerHTML.includes("进行到 07 / 08"));
+assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.querySelector(".vr-round-facts").textContent.includes("6 / 8 步"));
 assert(board.innerHTML.includes("--vr-master:var(--provider-claude") && board.innerHTML.includes("--actor:var(--provider-antigravity"));
 assert(!board.querySelector('[data-hub-action="diff"]') && !board.querySelector('.hub-history'));
 for (const node of board.querySelectorAll('.vr-node')) {
@@ -95,7 +95,7 @@ for (const node of board.querySelectorAll('.vr-node')) {
 }
 await ui.handleHubAction({ dataset: { hubAction: "step", stepKey: run.steps[0].key } });
 assert.equal(board.querySelector('.vr-inspector').dataset.selected, "1");
-assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.innerHTML.includes("进行到 07 / 08"));
+assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.querySelector(".vr-round-facts").textContent.includes("6 / 8 步"));
 assert(board.querySelector('.vr-inspector').querySelector('[data-hub-action="view-turn"]'));
 const waitingStep = run.steps[7]; waitingStep.summary = '<agent_bridge_question risk="normal">{"question":"包含兼容性检查吗？","options":["包含","仅本次"]}</agent_bridge_question>';
 ui.state.hubSteps[run.key] = waitingStep.key;
@@ -106,11 +106,11 @@ console.log("PASS UI v6 flow: per-turn order and usage, immutable cleaned titles
 
 const layoutSteps = Array.from({ length: 14 }, (_, i) => ({ number: i + 1, state: "done" }));
 const layout = ui.hubFlowLayout(layoutSteps, 1104);
-assert.deepEqual(Array.from(layout.rows, row => row.direction), [1, -1, 1, -1]);
-assert.deepEqual(Array.from(layout.rows, row => row.list.length), [3, 4, 4, 3]);
+assert.deepEqual(Array.from(layout.rows, row => row.direction), [1, -1, 1, -1, 1]);
+assert.deepEqual(Array.from(layout.rows, row => row.list.length), [3, 3, 3, 3, 2]);
 for (const row of layout.rows) for (let i = 1; i < row.nodes.length; i++) assert(Math.sign(row.nodes[i].x - row.nodes[i - 1].x) === row.direction);
 assert(layout.end.x >= 0 && layout.end.x + layout.end.w <= 1104);
-assert.equal(ui.hubFlowLayout(layoutSteps.slice(0, 2), 1104).height, 200);
+assert.equal(ui.hubFlowLayout(layoutSteps.slice(0, 2), 1104).height, 255);
 const canvas = board.querySelector('.vr-canvas'); canvas.clientWidth = 824; canvas.querySelector('.vr-viewport').clientWidth = 824; ui.drawHubFlows();
 const svg = canvas.querySelector('.vr-svg').innerHTML;
 assert(svg.includes('data-turn-side="right"') && svg.includes('data-turn-side="left"'));
@@ -118,7 +118,7 @@ assert(svg.includes('data-direction="-1"') && svg.includes('data-provider="codex
 assert(svg.includes('--route-color:var(--provider-antigravity') && svg.includes('data-spine-step="7"'));
 assert.match(css, /stroke-width:3\.5/); assert.match(css, /\.vr-svg \.vr-send,\.vr-svg \.vr-back-path\s*\{[^}]*stroke-width:1\.1/);
 assert(css.includes("stroke-dasharray:7 7") && css.includes("stroke-width:1.7"));
-console.log("PASS UI v6 geometry: 4+5+5 alternating rows, compact short flow, same-side U, provider branch paths and 4.5/1.1px progress semantics");
+console.log("PASS UI v6 geometry: 3+3+3+3+2 alternating rows, compact short flow, same-side U, provider branch paths and 4.5/1.1px progress semantics");
 
 // A later demand reuses the same child without moving any earlier turn.
 const reused = rows.find(row => row.provider === "codex");
@@ -128,7 +128,7 @@ ui.renderHubBoard(master); runs = ui.collaborationRuns(rows);
 assert.equal(runs.length, 2); assert.equal(runs[0].steps.length, 8); assert.equal(runs[1].steps.length, 1);
 assert.equal(board.querySelectorAll('.vr-node').length, 8, "the earlier round is still active");
 await ui.handleHubAction({ dataset: { hubAction: "choose-run", runKey: runs[1].key } });
-assert.equal(board.querySelectorAll('.vr-node').length, 1); assert(board.querySelector('[data-hub-action="current-run"]'));
+assert.equal(board.querySelectorAll('.vr-node').length, 1); assert(board.querySelector(".vr-history-tag") && board.querySelector(".hub-history-choice"));
 assert(!board.querySelector('.hub-attention'));
 assert(!board.querySelector('.vr-workspace.has-question'));
 await ui.handleHubAction({ dataset: { hubAction: "current-run" } });

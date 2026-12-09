@@ -924,3 +924,18 @@ tests/workspace-selftest.mjs
 - 文档：`docs/impl-log.md`。
 
 主会话宿主验收（UI v5，2026-12-08）：全量回归 21/24 首轮通过，`cli-install`、`providers`、`provider-equivalence` 为负载下的 CLI 版本探测抖动（与本轮改动文件无关），单独补跑通过；`monitor-startup` 与 `desktop-ui-smoke` 在宿主通过。实际监听中核对：侧栏行 42px、标题 13.5px / 元信息 10.5px；中控无阶段条、无独立验收横栏、无已结案卡，单任务横向紧凑；执行端表格五列对齐、单一主操作、⋯ 菜单与纯开关。
+
+## 2026-12-09 · 桌面主会话体验与已确认 UI v8
+
+- 按 `docs/desktop-master-chat-plan.md` 落地问题 1–5：主会话仅发送用户原话（只读保留只读约束）；补齐 Codex/pi/dsh MCP 身份；桌面调用方、只读续接角色与派发标题兜底；统一新建、续接、排队和打断重发的轮次 ID/标题。
+- 原生时间线按开始时间与 Clef 完成事件收尾，复制轮次对象保护解析缓存；保留终端新轮次，放宽 completed/interrupted/failed 后的终端续接显示。详情保留原标题、元信息与页面骨架，仅修正主会话芯片、输入框、单一计时和中断标记；设置文案限定为子会话行为约束。
+- 增加工作区感知的 `projectInfo`（存在性 30 秒、项目根与名称 5 分钟缓存）；列表及原生历史附带项目根/存在性；清理最近目录与本地记忆中的失效或临时 worktree 路径，默认使用选中会话的项目根，保留手动路径和目录选择。
+- 中控采用 48px 紧凑抬头、固定剩余空间画布、110px 摘要详情条。缩放仅改变内部内容；轮次打开与尺寸变化自动适应，画布内部滚动/拖动；保留蛇形主线、颜色、开始/完结和当前步骤，问题面板仍在右侧。卡片标题两行、约 28 字，完整句与全文悬停；英文 slug 留在详情，摘要去 Markdown 并限两行。
+- 移除独立 workspace-toolbar，原 seg-tabs 及其切换事件移至中控「历史轮次」右侧和实时会话标题右侧；收起侧栏后的展开按钮移至标题最左侧，单会话返回入口保留。MCP label 说明明确中文步骤标题。
+- 补充桌面主会话服务端/六执行端假 CLI MCP 联动、前端行为与真实 headless 几何验收；更新受影响旧断言。全部测试隔离状态与监听端口，不运行真实模型 CLI 或真实安装。
+- 全量回归仅执行一次：`CLEF_TEST_CHROME_ALLOW=1 CLEF_TEST_CHROME_BIN=/private/tmp/clef-installation-chrome-umvs1jyz/chrome-headless-shell-mac-arm64/chrome-headless-shell node tests/run-regressions.mjs all`。首轮 **27/35** 通过；随后仅定向修复、补跑失败项，最终累计 **35/35 个脚本、205 组 PASS、0 阻塞**。原始全量报告：`/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-rcF6AE/results.json`。
+- 首轮发现并修复：卡片排布容量未计入末端连线造成特定宽度多出 18px；水平滚动条出现时误触自动适应。改为按外框尺寸判定适应、按可用尺寸重绘，保持手动缩放；增加对应回归。新增 MCP 身份改变的 Codex 18 个 / dsh 48 个 argv/config 快照已同步（其他服务商快照保持）；label 说明增加后，工具列表长度预算断言由 10000 调为 11000。旧轮次进度、卡片尺寸、缩放、观察器及用时断言按最终行为更新。
+- 定向通过报告（同一系统临时目录根）：`clef-v8-titles-YtKVcq`（桌面主会话/六端联动/项目根/中断）、`clef-v8-final-UqvH2a`（headless）、`clef-v8-fix-hlsArf`（phase-two）、`clef-v8-fix-7jlAUD`（provider-equivalence）、`clef-v8-fix-5sHdGS`（providers）、`clef-v8-fix-FKvWqp`（UI v6）、`clef-v8-resize-bIUEo9`（UI v7/滚动条）、`clef-v8-folder-label-4moyac`（UI v8/非 Git 目录保留文件夹名）。每个目录均含 `results.json` 和脚本日志。
+- 真实 headless 验证：1440×900 与 1320×900 下抬头 48px、详情条 110px、整页不滚动；50/100/120/150% 画布和详情条外框位置一致，超出仅在画布内部滚动；适应不超过 100%；两处视图切换、侧栏展开、历史下拉、右侧问题、目录入口与原页面骨架正常。原生 Enter 一次发送、主会话路由无箭头、运行中只有轮次头部计时、中断后固定用时、最近目录过滤通过，0 JS 异常。
+- 逐张检查最终浅/深中控、历史下拉、桌面聊天完成/运行及目录菜单截图；未见错位、文字溢出或页面滚动。截图位于 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-ui-smoke-data-ORMi94/screenshots/`。目录菜单中非 Git 路径的项目名「无」已改用文件夹名显示，并通过前端定向断言确认。
+- 修改脚本语法与 `git diff --check` 通过。无 commit/push，未重启生产 43917；真实 Codex/Antigravity 聊天及 Antigravity 真机 MCP 环境继承验收按「不跑真实 CLI」约束留给主会话重启后进行，无实施业务取舍待确认。

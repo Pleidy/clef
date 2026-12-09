@@ -98,7 +98,11 @@
     try { globalThis.localStorage?.setItem("clef.sidebarFilters", JSON.stringify({ source: state.source, provider: state.provider, status: state.statusFilter })); } catch {}
   }
   function loadNewSessionLastUsed() {
-    try { return JSON.parse(globalThis.localStorage?.getItem("clef.newSession.lastUsed") || "{}") || {}; } catch { return {}; }
+    try {
+      const last = JSON.parse(globalThis.localStorage?.getItem("clef.newSession.lastUsed") || "{}") || {};
+      if (/(?:^|\/)\.clef\/worktrees(?:\/|$)/.test(last.cwd || "")) last.cwd = "";
+      return last;
+    } catch { return {}; }
   }
   const initialFilters = loadSidebarFilters();
   const newSessionLastUsed = loadNewSessionLastUsed();
@@ -140,7 +144,7 @@
     updaterError: "",
     settingsTab: "providers", settingsDetail: "", cliPanel: null, cliDialogOpen: false, cliTasks: [], cliLatest: {}, cliChecking: new Set(),
     providers: [], installProviders: [], installActivation: "", protocols: [], providerTemplates: [], newChoice: "", newSessionStarting: false,
-    newSessionInitialized: false, newMenu: "", settingsReturnCanvas: "detail",
+    newDirectoryInfo: null, newSessionInitialized: false, newMenu: "", settingsReturnCanvas: "detail",
     newLastUsed: newSessionLastUsed, newModelsByChoice: { ...newSessionLastUsed.modelsByChoice },
     settingsLoaded: false,
     metaMoreOpen: false,
@@ -303,22 +307,10 @@
   function renderLiveStatusRow(cs) {
     const dot = '<span class="live-pulse-dot"></span>';
     if (!cs) return `${dot}<span class="live-status-main">等待响应…</span>`;
-    if (cs.kind === "thinking") {
-      const start = cs.startedAtMs || Date.now();
-      const elapsed = `<span class="live-elapsed" data-start="${start}">${formatDuration(Date.now() - start)}</span>`;
-      return `${dot}<span class="live-status-main">${esc(cs.label || "思考中")}</span><span class="live-status-sep">·</span><span class="live-status-time">${elapsed}</span>`;
-    }
-    const label = cs.kind === "commandExecution"
+    const label = cs.kind === "thinking" ? cs.label || "思考中" : cs.kind === "commandExecution"
       ? formatCommandActionLabel({ label: cs.label, detail: cs.detail }, true)
       : formatCompactActionLabel(cs.label || "正在执行中…", 68);
-    if (typeof cs.durationMs === "number" && Number.isFinite(cs.durationMs)) {
-      return `${dot}<span class="live-status-main">${esc(label)}</span><span class="live-status-sep">·</span><span class="live-status-time">${esc(formatDuration(cs.durationMs))}</span>`;
-    }
-    if (cs.startedAtMs) {
-      const elapsed = `<span class="live-elapsed" data-start="${cs.startedAtMs}">${formatDuration(Date.now() - cs.startedAtMs)}</span>`;
-      return `${dot}<span class="live-status-main">${esc(label)}</span><span class="live-status-sep">·</span><span class="live-status-time">${elapsed}</span>`;
-    }
-    return `${dot}<span class="live-status-main">${esc(label)}</span>`;
+    return `${dot}<span class="live-status-main">${esc(label)}</span>${typeof cs.durationMs === "number" && Number.isFinite(cs.durationMs) ? `<span class="live-status-sep">·</span><span class="live-status-time">${esc(formatDuration(cs.durationMs))}</span>` : ""}`;
   }
 
   // ==================== MARKDOWN & IMAGES ====================
@@ -534,6 +526,8 @@
   const compareSessions = (a, b) => sessionPriority(b) - sessionPriority(a) || (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
   const chronological = (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || (a.updatedAtMs || 0) - (b.updatedAtMs || 0) || a.sessionId.localeCompare(b.sessionId);
   const isPlatformMaster = (s) => Boolean(s && s.sessionRole === "master" && s.masterSessionId === s.sessionId);
+  const sessionRouteLabel = (s) => isPlatformMaster(s) ? s.providerLabel : `${s.masterCallerLabel} → ${s.providerLabel}`;
+  const composerSendLabel = (s) => isBusySession(s) ? s?.runMode === "direct" ? "等待回复" : "排队发送" : isPlatformMaster(s) ? "发送" : "发送续接";
   const canQueueSession = (s) => Boolean(s && s.runMode !== "direct" && isBridgeSession(s) && !s.legacy && (!s.masterSessionId || isPlatformMaster(s)));
   const chronologicalChain = (a, b) => {
     const am = isPlatformMaster(a) ? 1 : 0;
@@ -726,7 +720,7 @@
     if (!btn) return;
     clearTimeout(btn._confirmTimer);
     btn.classList.remove("confirming");
-    if (!state.composerSending) btn.textContent = isBusySession(getSelectedSession()) ? getSelectedSession()?.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
+    if (!state.composerSending) btn.textContent = composerSendLabel(getSelectedSession());
   }
 
   function selectSession(id, { turnId = "" } = {}) {
@@ -1175,7 +1169,8 @@
       type: "turn",
       sig,
       renderHtml: () => {
-        const durLabel = turn.durationMs ? `用时 ${formatDuration(turn.durationMs)}` : "过程详情";
+        const duration = formatDuration(turn.durationMs).replace(/(\d+)分 (\d+)秒$/, (_, minutes, seconds) => `${minutes}分${seconds.padStart(2, "0")}秒`);
+        const durLabel = turn.durationMs ? `用时 ${duration}` : "过程详情";
         const visible = steps.filter((s) => !(s.kind === "reasoning" && !s.detail));
         const hasProcess = visible.some((s) => s.kind !== "agentMessage");
         let bodyHtml = "";
@@ -1205,7 +1200,7 @@
           ? `<button type="button" class="turn-copy-reply" data-action="copy" data-text="${esc(finalText)}" title="复制本轮最终回复">复制回复</button>`
           : "";
 
-        const headerHtml = leftHead || copyBtn ? `<div class="turn-head-row">${leftHead}${copyBtn}</div>` : "";
+        const headerHtml = leftHead || copyBtn ? `<div class="turn-head-row"><div class="turn-head-left">${leftHead}${turn.status === "interrupted" ? '<span class="turn-interrupted">已中断</span>' : ""}</div>${copyBtn}</div>` : "";
         return `
           <div class="turn-group" data-block-key="turn:${esc(turn.turnId)}" data-sig="${esc(sig)}">
             ${turn.userMessage || turn.userImages?.length ? renderUserBubble(turn.userMessage, turnKey, turn.userImages, session.sessionId) : ""}
@@ -1237,7 +1232,7 @@
     const streamText = ls?.text || "";
     const streamThinking = ls?.thinking || "";
     const streamSig = `${streamText.length}|${streamText.slice(-32)}|${streamThinking.length}`;
-    const statusSig = [cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? "", cs?.startedAtMs || ""].join("|");
+    const statusSig = [cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? ""].join("|");
 
     const renderHead = () => `
       ${prompt || runningTurn?.userImages?.length ? renderUserBubble(prompt, keyPrefix, runningTurn?.userImages, session.sessionId) : ""}
@@ -1258,7 +1253,7 @@
       : cs.kind === "thinking" ? (cs.label || "思考中")
       : cs.kind === "commandExecution" ? formatCommandActionLabel({ label: cs.label, detail: cs.detail }, true)
       : formatCompactActionLabel(cs.label || "正在执行中…", 68);
-    const statusShapeSig = `${cs?.kind || ""}|${cs?.durationMs ?? ""}|${cs?.startedAtMs || ""}`;
+    const statusShapeSig = `${cs?.kind || ""}|${cs?.durationMs ?? ""}`;
 
     return {
       key: `active:${activeTurnId}`,
@@ -1448,7 +1443,7 @@
             <span class="status-dot ${esc(dotStatusClass(s))}"></span>
             <span class="switcher-opt-main">
               <div class="switcher-opt-title">${esc(s.title)}</div>
-              <div class="switcher-opt-sub">${esc(s.masterCallerLabel)} → ${esc(s.providerLabel)} · ${esc(formatSummaryStatus(s))}</div>
+              <div class="switcher-opt-sub">${esc(sessionRouteLabel(s))} · ${esc(formatSummaryStatus(s))}</div>
             </span>
           </button>
         `
@@ -1635,7 +1630,7 @@
       } else if (session.status === "interrupting") {
         pill.textContent = "正在中断…";
       } else if (isRunning && session.turnStartedAtMs) {
-        pill.innerHTML = `运行中 <span class="live-elapsed" data-start="${session.turnStartedAtMs}">${formatDuration(Date.now() - session.turnStartedAtMs)}</span>`;
+        pill.textContent = "运行中";
       } else if (session.status === "waiting_input") {
         pill.textContent = session.questionInfo?.riskLevel === "high" ? "待用户确认" : "待主会话确认";
       } else if (session.status === "failed") {
@@ -1649,7 +1644,7 @@
 
     renderSwitcherDropdown();
 
-    const metaParts = [session.readonlyNative ? `原生 ${session.providerLabel} · 只读历史` : `${session.masterCallerLabel} → ${session.providerLabel}`];
+    const metaParts = [session.readonlyNative ? `原生 ${session.providerLabel} · 只读历史` : sessionRouteLabel(session)];
     if (session.project && session.project !== "无") metaParts.push(session.project);
     if (session.model) metaParts.push(session.effort ? `${session.model} · ${session.effort}` : session.model);
     const permBadge = formatPermissionBadge(session);
@@ -1757,7 +1752,7 @@
     composerEl.classList.toggle("hidden", !canReply);
     $("composer-input").disabled = composerBlocked;
     $("btn-composer-send").disabled = composerBlocked || state.composerSending;
-    if (!state.composerSending) $("btn-composer-send").textContent = isRunning ? session.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
+    if (!state.composerSending) $("btn-composer-send").textContent = composerSendLabel(session);
     renderQueuedMessages(session);
     if (canReply) {
       const modeBadge = permBadge || {
@@ -1765,21 +1760,21 @@
         cls: isRo ? "is-readonly" : "is-writable",
         title: isRo ? "只读权限：仅允许读取与检索，禁止修改文件" : "可写权限：允许在工作区内执行操作",
       };
-      const modelLabel = session.model ? (session.effort ? `${session.model} ${session.effort}` : session.model) : "";
-      const hintSig = `${session.sessionId}|${modeBadge.cls}|${modeBadge.label}|${modelLabel}|${isRunning}|${queueAllowed}`;
+      const modelLabel = session.model ? (session.effort ? `${session.model}${isPlatformMaster(session) ? " · " : " "}${session.effort}` : session.model) : "";
+      const hintSig = `${session.sessionId}|${modeBadge.cls}|${modeBadge.label}|${modelLabel}|${isRunning}|${queueAllowed}|${isPlatformMaster(session)}`;
       const hintEl = $("composer-hint");
       if (hintEl.dataset.sig !== hintSig) {
         hintEl.dataset.sig = hintSig;
         hintEl.innerHTML = `
           <span class="composer-hint-left">
             <span class="mode-badge ${modeBadge.cls}" title="${esc(modeBadge.title)}">${esc(modeBadge.label)}</span>
-            ${modelLabel ? `<span>继承 ${esc(modelLabel)}</span>` : ""}
+            ${modelLabel ? `<span>${isPlatformMaster(session) ? "" : "继承 "}${esc(modelLabel)}</span>` : ""}
           </span>
-          <span>${session.runMode === "direct" ? "直接 API · 仅对话 · 保留多轮历史" : composerBlocked ? "外部主会话正在等待此轮完成，请通过主会话续接" : isRunning ? "完成后自动发送 · ⌘↩ 立即打断重发" : "直连子会话 · 不会同步至主会话上下文"}</span>
+          ${isPlatformMaster(session) ? "" : `<span>${session.runMode === "direct" ? "直接 API · 仅对话 · 保留多轮历史" : composerBlocked ? "外部主会话正在等待此轮完成，请通过主会话续接" : isRunning ? "完成后自动发送 · ⌘↩ 立即打断重发" : "直连子会话 · 不会同步至主会话上下文"}</span>`}
         `;
       }
       $("composer-input").placeholder =
-        composerBlocked ? session.runMode === "direct" ? "模型正在回复，请等待完成或先停止" : "由外部主会话控制，运行中暂不支持排队" : isRunning ? "输入消息排队，或按 ⌘↩ 立即打断重发…" : session.status === "waiting_input"
+        isPlatformMaster(session) ? `给 ${session.providerLabel} 发消息…` : composerBlocked ? session.runMode === "direct" ? "模型正在回复，请等待完成或先停止" : "由外部主会话控制，运行中暂不支持排队" : isRunning ? "输入消息排队，或按 ⌘↩ 立即打断重发…" : session.status === "waiting_input"
           ? "输入自定义回复或补充说明，发送后立即续接此会话…"
           : isRo
             ? "向此只读会话发送追问（不会修改文件）…"
@@ -1799,7 +1794,7 @@
     const focused = state.detailTurnId && session.focusedTurn?.turnId === state.detailTurnId ? session.focusedTurn : null;
     const turns = focused ? [focused] : session.turns;
     const lastTurn = turns[turns.length - 1] || null;
-    const hasRunningTurn = Boolean(!session.readonlyNative && lastTurn && lastTurn.status === "running");
+    const hasRunningTurn = Boolean(!session.readonlyNative && isBusySession(session) && lastTurn && lastTurn.status === "running");
     const completed = hasRunningTurn ? turns.slice(0, -1) : turns;
     const errText = typeof session.error === "string" ? session.error.trim() : "";
     const descriptors = completed.map((t, idx) => {
@@ -1894,10 +1889,12 @@
     render();
   }
 
-  function renderWorkspaceToolbar(session) {
-    $("workspace-title").textContent = `${(session.worktreeRoot || session.cwd || "").split("/").filter(Boolean).at(-1) || "Clef"} / 协作工作区`;
+  function workspaceViewTabs(active) {
+    return `<nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab ${active === "hub" ? "active" : ""}" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab ${active === "live" ? "active" : ""}" data-workspace-view="live"><span class="live-view-label">实时会话</span></button></nav>`;
+  }
+  function renderWorkspaceViews(session) {
     const count = liveSessions(session).length;
-    $("live-view-label").innerHTML = `<i class="live-dot ${count ? "busy" : ""}"></i>实时会话${count ? ` <span class="tab-count">${count}</span>` : ""}`;
+    for (const label of document.querySelectorAll(".live-view-label")) label.innerHTML = `<i class="live-dot ${count ? "busy" : ""}"></i>实时会话${count ? ` <span class="tab-count">${count}</span>` : ""}`;
     for (const button of document.querySelectorAll("[data-workspace-view]")) {
       button.classList.toggle("active", button.dataset.workspaceView === state.viewMode);
       button.setAttribute("aria-pressed", String(button.dataset.workspaceView === state.viewMode));
@@ -1999,17 +1996,22 @@
       .replace(/^(?:(?:【[^】]*】|\[[^\]\n]*\]|#{1,6}|[-+>]\s|\d+[.、]\s*)\s*|(?:任务|用户已确认|用户补充|用户反馈|用户选定|用户对|请(?:你)?|需要你)\s*[：:，,]?\s*|(?:第\s*\d+\s*轮(?:协作)?|B\d+|步骤\s*\d+)\s*[·｜|.:：、\-]*\s*)+/i, "")
       .replace(/\s+/g, " ").trim().replace(/^[：:，,·\s]+|[：:，,·\s]+$|的反馈$/g, "");
   }
+  const isHubSlug = (value) => /^[A-Za-z0-9_-]+$/.test(String(value || "").trim());
+  function hubTaskText(value) {
+    return String(value || "").replace(/(?:\[|【)(?:执行规范|行为约束)(?:\]|】)[\s\S]*?(?=\n\s*\n|$)/g, "")
+      .replace(/(?:\[|【)(?:分析约束|只读约束)(?:\]|】)[^\n]*/g, "");
+  }
   function hubStepTitle(turn) {
-    const fixed = [turn.label, turn.roleLabel, turn.taskTitle].map(cleanHubStepText).find(Boolean);
+    const fixed = [turn.label, turn.roleLabel].filter((value) => !isHubSlug(value)).map(cleanHubStepText).find(Boolean);
     if (fixed) return fixed;
     for (const [sourceIndex, source] of [turn.prompt || turn.userMessage, turn.summary || turn.finalMessage].entries()) {
-      const sentences = String(source || "").replace(/<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>/gi, (_, body) => questionDetails({ questionInfo: { question: body } }).question)
-        .split(/[。！？\n；;]+/).map(cleanHubStepText);
-      for (const sentence of sentences) {
-        if (/^(?:执行规范|行为约束|用户原话|修改要求|任务要求|交付与约束|你(?:当前)?(?:是|在)|工作区(?:里)?已有|约束不变|只在|不(?:要)?\s*(?:commit|push|重启|改动仓库外))/.test(sentence)) continue;
-        const meaningful = sentence.split(/[，,]/).map(cleanHubStepText).find((text) => /[\p{L}\p{N}]/u.test(text) && [...text.replace(/\s/g, "")].length >= 5
-          && !(sourceIndex === 0 && (/^用户(?:看|又|提出)/.test(text) || /(?:已实施(?:并提交)?|已提交|已通过|满足要求|不用再动|没问题)$/.test(text))));
-        if (meaningful) return meaningful;
+      const sentences = hubTaskText(source).replace(/<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>/gi, (_, body) => questionDetails({ questionInfo: { question: body } }).question)
+        .split(/[。！？\n；;]+/).map((value) => value.trim()).filter(Boolean);
+      for (const raw of sentences) {
+        if (/^(?:执行规范|行为约束|用户原话|修改要求|任务要求|交付与约束|\d+[.、]\s|你(?:当前)?(?:是|在)|工作区(?:里)?已有|约束不变|只在|不(?:要)?\s*(?:commit|push|重启|改动仓库外))/.test(raw)) continue;
+        if (sourceIndex === 0 && /^(?:【?用户(?:反馈|补充|提出|看|又|原话|对)|(?:引用|转述)用户|用户说)/.test(raw)) continue;
+        const sentence = cleanHubStepText(raw);
+        if (/[\p{L}\p{N}]/u.test(sentence) && [...sentence.replace(/\s/g, "")].length >= 5 && !isHubSlug(sentence)) return sentence;
       }
     }
     return `${hubProviderName(turn.provider)} ${turn.workflowStage ? hubPhase(turn.workflowStage) : "任务"}`;
@@ -2132,19 +2134,26 @@
     const stateName = hubStepState(step), number = String(step.number).padStart(2, "0"), running = stateName === "running";
     const title = step.fullTitle || step.title, shortName = ({ claude: "Claude", antigravity: "Agy" })[step.provider] || hubProviderName(step.provider);
     const symbol = ({ done: "✓", running: "●", waiting: "!", queued: "◷", failed: "×" })[stateName];
-    return `<button type="button" class="vr-node ${stateName} ${selected ? "is-selected" : ""}" style="--actor:${esc(hubProviderColor(step.provider))}" data-hub-action="step" data-step-key="${esc(step.key)}" data-step="${step.number}" data-state="${stateName}" data-provider="${esc(step.provider)}" data-flow-session="${esc(step.sessionId)}" aria-pressed="${selected}" aria-label="步骤 ${step.number}，${esc(hubProviderName(step.provider))}，${esc(title)}，${esc(hubStepStatus(step))}"><span class="vr-node-top"><span class="vr-number">${number}</span><span class="vr-separator">·</span>${providerMark(step.provider, "tiny")}<span class="vr-provider-name" title="${esc(hubProviderName(step.provider))}">${esc(shortName)}</span><span class="vr-session" title="${esc(step.sessionTag)}">${esc(step.sessionTag)}</span><span class="vr-node-status ${stateName}" title="${esc(hubStepStatus(step))}" aria-label="${esc(hubStepStatus(step))}">${symbol}</span><time class="vr-clock ${running && step.startedAtMs ? "live-elapsed" : ""}"${running && step.startedAtMs ? ` data-start="${step.startedAtMs}" data-clock="true"` : ""}>${hubStepDuration(step)}</time></span><span class="vr-node-title" title="${esc(title)}">${esc(title)}</span></button>`;
+    return `<button type="button" class="vr-node ${stateName} ${selected ? "is-selected" : ""}" style="--actor:${esc(hubProviderColor(step.provider))}" data-hub-action="step" data-step-key="${esc(step.key)}" data-step="${step.number}" data-state="${stateName}" data-provider="${esc(step.provider)}" data-flow-session="${esc(step.sessionId)}" aria-pressed="${selected}" aria-label="步骤 ${step.number}，${esc(hubProviderName(step.provider))}，${esc(title)}，${esc(hubStepStatus(step))}"><span class="vr-node-top"><span class="vr-number">${number}</span><span class="vr-separator">·</span>${providerMark(step.provider, "tiny")}<span class="vr-provider-name" title="${esc(hubProviderName(step.provider))}">${esc(shortName)}</span><span class="vr-session" title="${esc(step.sessionTag)}">${esc(step.sessionTag)}</span><span class="vr-node-status ${stateName}" title="${esc(hubStepStatus(step))}" aria-label="${esc(hubStepStatus(step))}">${symbol}</span><time class="vr-clock ${running && step.startedAtMs ? "live-elapsed" : ""}"${running && step.startedAtMs ? ` data-start="${step.startedAtMs}" data-clock="true"` : ""}>${hubStepDuration(step)}</time></span><span class="vr-node-title" title="${esc(title)}">${esc([...title].length > 28 ? [...title].slice(0, 28).join("") + "…" : title)}</span><span class="vr-node-foot">${hubTurnTokens(step)}</span></button>`;
   }
 
-  function renderHubInspector(step, compact) {
-    if (!step) return "";
+  function hubPlainSummary(value) {
+    return String(value || "").replace(/<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>/gi, (_, body) => questionDetails({ questionInfo: { question: body } }).question)
+      .replace(/!\[([^\]]*)\]\([^)]*\)|\[([^\]]*)\]\([^)]*\)/g, "$1$2")
+      .replace(/```[^\n]*\n?|```/g, " ").replace(/(^|\n)\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*(?=\n|$)/g, "$1")
+      .replace(/[ \t]*\|[ \t]*/g, " ").replace(/(^|\n)\s*(?:#{1,6}|>|[-+*]|\d+[.)、])\s+/g, "$1")
+      .replace(/[*`_~]/g, "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  }
+  function renderHubInspector(step, overflow = "") {
+    if (!step) return '<section class="vr-inspector" aria-label="步骤详情检查器"></section>';
     const session = step.session, blocked = session.queueInfo?.blockedBy || [];
     const actions = hubSessionActions(session).replace('data-action="select"', `data-hub-action="view-turn" data-turn-id="${esc(step.turnId)}"`).replace('>查看</button>', '>查看会话 ↗</button>');
-    const records = `<p class="hub-turn-record">${esc(step.sessionId)} · turn ${esc(step.turnId)}<br>阶段：${esc(hubPhase(step.workflowStage))}${step.inferred ? " · 旧记录" : ""}</p><p>依赖：${blocked.length ? blocked.map(esc).join("、") : "无"}</p>${session.queueInfo ? `<p>队列：${esc(session.queueInfo.reason || "排队记录")} · ${esc(hubTime(session.queueInfo.enqueuedAtMs))}</p>` : ""}`;
-    const detailedActions = actions.replace('<div>', `<div>${records}`);
+    const slug = [step.label, step.roleLabel].find(isHubSlug);
+    const records = `<p class="hub-turn-record">${esc(step.sessionId)} · turn ${esc(step.turnId)}<br>阶段：${esc(hubPhase(step.workflowStage))}${step.inferred ? " · 旧记录" : ""}${slug ? `<br>标签：${esc(slug)}` : ""}</p><p>依赖：${blocked.length ? blocked.map(esc).join("、") : "无"}</p>${session.queueInfo ? `<p>队列：${esc(session.queueInfo.reason || "排队记录")} · ${esc(hubTime(session.queueInfo.enqueuedAtMs))}</p>` : ""}`;
+    const detailedActions = actions.replace('<div>', `<div>${records}${overflow}`);
     const live = hubStepState(step) === "running" && (step.currentStep?.label || step.currentStep?.text || step.currentStep?.title);
-    const summary = String(live ? `实时 · 当前动作：${live}` : step.summary || "进入会话查看该 turn 的完整记录")
-      .replace(/<agent_bridge_question\b[^>]*>([\s\S]*?)<\/agent_bridge_question>/gi, (_, body) => questionDetails({ questionInfo: { question: body } }).question);
-    return `<section class="vr-inspector ${hubStepState(step) === "running" ? "is-running" : ""} ${compact ? "is-compact" : ""}" aria-label="步骤详情检查器" data-selected="${step.number}"><div><div class="vr-inspector-kicker"><b>步骤 ${String(step.number).padStart(2, "0")}</b><span>· ${esc(hubProviderName(step.provider))} · ${esc(step.sessionTag)} · 步骤详情</span></div><h3 title="${esc(step.fullTitle || step.title)}">${esc(step.fullTitle || step.title)}</h3><p class="vr-inspector-copy" title="${esc(summary)}">${esc(summary)}</p></div><dl class="vr-inspector-metrics"><div><dt>耗时</dt><dd>${hubStepDuration(step)}</dd></div><div><dt>用量</dt><dd>${hubTurnTokens(step)}</dd></div><div><dt>开始时间</dt><dd>${esc(hubTime(step.startedAtMs))}</dd></div><div><dt>状态</dt><dd>${esc(hubStepStatus(step))}</dd></div></dl><footer class="vr-inspector-footer"><span class="vr-inspector-context">${step.workflowStage ? esc(hubPhase(step.workflowStage)) : "阶段未记录"} · ${esc(step.sessionTag)}${step.inferred ? " · 旧记录 · 轮次按历史推断" : ""}</span><div class="vr-inspector-actions">${detailedActions}</div></footer></section>`;
+    const summary = hubPlainSummary(live ? `实时 · 当前动作：${live}` : step.summary || "进入会话查看该 turn 的完整记录");
+    return `<section class="vr-inspector ${live ? "is-running" : ""}" aria-label="步骤详情检查器" data-selected="${step.number}"><div class="vr-inspector-head"><span class="vr-inspector-kicker"><b>步骤 ${String(step.number).padStart(2, "0")}</b><span> · ${esc(hubProviderName(step.provider))} · ${esc(step.sessionTag)}</span></span><h3 title="${esc(step.fullTitle || step.title)}">${esc(step.fullTitle || step.title)}</h3><span class="hub-pill ${{ running: "is-running", waiting: "is-amber", queued: "is-amber", failed: "is-danger", done: "is-done" }[hubStepState(step)]}">${esc(hubStepStatus(step))}</span><dl class="vr-inspector-metrics"><div><dt>耗时</dt><dd>${hubStepDuration(step)}</dd></div><div><dt>用量</dt><dd>${hubTurnTokens(step)}</dd></div><div><dt>开始</dt><dd>${esc(hubTime(step.startedAtMs))}</dd></div></dl><div class="vr-inspector-actions">${detailedActions}</div></div><p class="vr-inspector-copy" title="${esc(summary)}">${slug ? `<span class="vr-inspector-label">标签：${esc(slug)} · </span>` : ""}${esc(summary)}</p></section>`;
   }
   function renderHubRun(run, sessions, master = null) {
     if (run.loading || !run.steps.length) return `<section class="vr-loading" role="status" aria-busy="${Boolean(run.loading)}">${run.loading ? "正在载入步骤…" : "本轮没有可用的步骤记录"}</section>`;
@@ -2155,21 +2164,22 @@
     const attention = renderHubAttention(attentionSessions);
     let visible = run.steps.slice(0, 40);
     if (total > 40) visible = [...new Map([...run.steps.slice(-39), run.current].filter(Boolean).map((step) => [step.key, step])).values()].sort((a, b) => a.number - b.number);
+    const overflow = total > visible.length ? `<details class="hub-overflow-tasks" data-preserve="overflow"><summary>展开全部 ${total} 步记录</summary><div class="hub-overflow-list">${run.steps.filter((step) => !visible.includes(step)).map((step) => `<button class="copy-btn" data-hub-action="step" data-step-key="${esc(step.key)}">${step.number} · ${esc(hubProviderName(step.provider))} · ${esc(step.title)} · ${esc(hubStepStatus(step))}</button>`).join("")}</div></details>` : "";
     const mainProvider = master?.provider || sessions[0]?.masterCaller || sessions[0]?.provider;
     const masterStart = run.masterTurns[0]?.startedAtMs || run.startedAtMs;
-    const mainTitle = hubStepTitle({ ...run.masterTurns[0], provider: mainProvider, taskTitle: run.masterTurns[0]?.taskTitle || run.title });
+    const mainTitle = hubStepTitle({ ...run.masterTurns[0], provider: mainProvider, prompt: run.masterTurns[0]?.prompt || run.title });
     const end = `<div class="vr-end ${run.complete ? "complete" : run.allReturned ? "future awaiting-verification" : "future"}" data-boundary="end"><strong>${run.complete ? `✓ 完结${run.inferredCompletion ? "（推断）" : ""}` : run.allReturned ? "待主会话验收" : "完结 ·"}</strong><span>${run.complete ? "全部结果已回收" : run.allReturned ? "子会话已全部回收" : "验收与整合"}</span></div>`;
     const masterId = master?.sessionId || run.masterId, hasMaster = sessions.some((item) => item.sessionId === masterId);
-    return `<div class="vr-workspace ${attention ? "has-question" : ""}" data-run="${esc(run.key)}"><div class="vr-main-area"><section class="vr-canvas" data-running="${!run.complete}" data-returned="${Boolean(run.allReturned)}" data-master-provider="${esc(mainProvider)}"><header class="vr-canvas-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="vr-legend"><i></i>主会话主线<i class="back"></i>子会话流转</span><div class="canvas-ratio" role="group" aria-label="画布比例"><button type="button" data-hub-action="zoom-out" aria-label="减小画布比例">−</button><output>100%</output><button type="button" data-hub-action="zoom-in" aria-label="增大画布比例">+</button><button type="button" class="fit" data-hub-action="zoom-fit">适应</button></div></header><div class="vr-viewport"><div class="vr-sizer"><div class="vr-stage"><svg class="vr-svg" aria-label="主会话与各步骤间派发、回收的蛇形流转"></svg><${hasMaster ? 'button type="button"' : "article"} class="vr-main" data-master-id="${esc(masterId)}"${hasMaster ? ` data-hub-action="view-session" data-id="${esc(masterId)}" title="查看主会话 ↗"` : ""}><header class="vr-main-head"><img class="vr-logo" src="/favicon.png" alt="Clef"><h3>主会话</h3></header><p class="vr-main-cli">${providerMark(mainProvider, "tiny")}${esc(hubProviderName(mainProvider))} 主控</p><p class="vr-main-task" title="${esc(mainTitle)}">${esc(mainTitle)}</p><span class="vr-main-open"><time>${hubTime(masterStart)}</time>${hasMaster ? '<span class="hint">查看主会话 ↗</span>' : ""}</span></${hasMaster ? "button" : "article"}>${visible.map((step) => renderHubStep(step, selected?.key === step.key)).join("")}${end}</div></div></div><footer class="vr-canvas-note"><span>${run.complete ? "全部结果已回收 · 本轮已整合" : "主线标记进度 · 点击步骤查看详情"}</span><span>${visible.length} / ${total} 步</span></footer></section>${total > visible.length ? `<details class="hub-overflow-tasks" data-preserve="overflow"><summary>展开全部 ${total} 步记录</summary><div class="hub-overflow-list">${run.steps.filter((step) => !visible.includes(step)).map((step) => `<button class="copy-btn" data-hub-action="step" data-step-key="${esc(step.key)}">${step.number} · ${esc(hubProviderName(step.provider))} · ${esc(step.title)} · ${esc(hubStepStatus(step))}</button>`).join("")}</div></details>` : ""}${renderHubInspector(selected, false)}</div>${attention}</div>`;
+    return `<div class="vr-workspace ${attention ? "has-question" : ""}" data-run="${esc(run.key)}"><div class="vr-main-area"><section class="vr-canvas" data-running="${!run.complete}" data-returned="${Boolean(run.allReturned)}" data-master-provider="${esc(mainProvider)}"><header class="vr-canvas-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="vr-legend"><i></i>主会话主线<i class="back"></i>子会话流转</span><div class="canvas-ratio" role="group" aria-label="画布比例"><button type="button" data-hub-action="zoom-out" aria-label="减小画布比例">−</button><output>100%</output><button type="button" data-hub-action="zoom-in" aria-label="增大画布比例">+</button><button type="button" class="fit" data-hub-action="zoom-fit">适应</button></div></header><div class="vr-viewport"><div class="vr-sizer"><div class="vr-stage"><svg class="vr-svg" aria-label="主会话与各步骤间派发、回收的蛇形流转"></svg><${hasMaster ? 'button type="button"' : "article"} class="vr-main" data-master-id="${esc(masterId)}"${hasMaster ? ` data-hub-action="view-session" data-id="${esc(masterId)}" title="查看主会话 ↗"` : ""}><header class="vr-main-head"><img class="vr-logo" src="/favicon.png" alt="Clef"><h3>主会话</h3></header><p class="vr-main-cli">${providerMark(mainProvider, "tiny")}${esc(hubProviderName(mainProvider))} 主控</p><p class="vr-main-task" title="${esc(mainTitle)}">${esc(mainTitle)}</p><span class="vr-main-open"><time>${hubTime(masterStart)}</time>${hasMaster ? '<span class="hint">查看主会话 ↗</span>' : ""}</span></${hasMaster ? "button" : "article"}>${visible.map((step) => renderHubStep(step, selected?.key === step.key)).join("")}${end}</div></div></div></section>${renderHubInspector(selected, overflow)}</div>${attention}</div>`;
   }
 
   function hubFlowLayout(steps, width) {
-    const NODE_W = 176, NODE_H = 72, PITCH = 196, ROW_GAP = 150, END_W = 124, END_H = 54;
+    const NODE_W = 240, NODE_H = 100, PITCH = 268, ROW_GAP = 205, END_W = 124, END_H = 54;
     const rows = [], nodes = []; let index = 0;
     while (index < steps.length) {
-      const row = rows.length, left = row === 0 ? 214 : 24, perRow = Math.max(1, Math.floor((width - left - 130) / PITCH));
+      const row = rows.length, left = row === 0 ? 214 : 24, perRow = Math.max(1, Math.floor((width - left - 36) / PITCH));
       const list = steps.slice(index, index + perRow), direction = row % 2 ? -1 : 1;
-      const start = direction === 1 ? left : Math.max(left + perRow * PITCH, rows.at(-1).finish), y = 116 + row * ROW_GAP;
+      const start = direction === 1 ? left : Math.max(left + perRow * PITCH, rows.at(-1).finish), y = 144 + row * ROW_GAP;
       const entry = { row, left, perRow, direction, start, y, list, finish: start + direction * list.length * PITCH, nodes: [] };
       list.forEach((step, i) => {
         const ax = start + direction * i * PITCH, x = direction === 1 ? ax : ax - PITCH;
@@ -2184,7 +2194,7 @@
       y: below ? last.y + 22 : last.y - END_H / 2, w: END_W, h: END_H, below, direction: last.direction };
     const target = below ? [end.x + END_W / 2, end.y] : [last.direction === 1 ? end.x : end.x + END_W, last.y];
     end.route = [[[last.finish, last.y], [last.finish, below ? last.y + 14 : last.y], [target[0], below ? last.y + 14 : last.y], target]];
-    const main = { x: 18, y: 68, w: 176, h: 96 }, height = Math.max(rows.length * ROW_GAP + 50, end.y + END_H + 8);
+    const main = { x: 18, y: 96, w: 176, h: 96 }, height = Math.max(rows.length * ROW_GAP + 50, end.y + END_H + 8);
     return { width, height, rows, nodes, main, end, contentWidth: Math.max(main.x + main.w, end.x + end.w, ...nodes.map((n) => n.x + n.w), ...rows.map((r) => Math.max(r.start, r.finish) + 24)) + 12 };
   }
   function loadHubZoom() {
@@ -2192,25 +2202,23 @@
     catch { return new Map(); }
   }
   function hubZoom() { return Number(state.hubZoom.get($("hub-board").dataset.master)) || 1; }
-  function hubLogicalWidth(width, zoom) { return zoom < 1 ? width / zoom : width; }
+  function hubLogicalWidth(width) { return width; }
   function fitHubZoom(steps, width, height) {
-    for (let percent = 100; percent >= 50; percent--) {
-      const zoom = percent / 100, layout = hubFlowLayout(steps, hubLogicalWidth(width, zoom));
-      if (layout.contentWidth * zoom <= width + .01 && layout.height * zoom <= height + .01) return zoom;
-    }
-    return .5;
+    const layout = hubFlowLayout(steps, width);
+    return Math.max(.01, Math.floor(Math.min(1, width / layout.contentWidth, height / layout.height) * 100) / 100);
   }
   function setHubZoom(zoom) {
     const id = $("hub-board").dataset.master;
     if (!id) return;
-    zoom = Math.round(Math.max(.5, Math.min(1.5, zoom)) * 100) / 100;
+    zoom = Math.round(Math.max(.01, Math.min(1.5, zoom)) * 100) / 100;
     state.hubZoom.delete(id); state.hubZoom.set(id, zoom);
     while (state.hubZoom.size > 50) state.hubZoom.delete(state.hubZoom.keys().next().value);
     try { globalThis.localStorage?.setItem("clef.hubZoom", JSON.stringify(Object.fromEntries(state.hubZoom))); } catch {}
     scheduleHubDraw();
   }
   let hubDrawQueued = false;
-  let hubResizeObserver = null, observedHubViewport = null, hubViewportWidth = 0;
+  let hubResizeObserver = null, observedHubViewport = null, hubViewportWidth = 0, hubViewportHeight = 0, hubClientWidth = 0, hubClientHeight = 0;
+  let hubNeedsFit = true, pendingHubScroll = null;
   function scheduleHubDraw() {
     if (hubDrawQueued) return;
     hubDrawQueued = true;
@@ -2222,20 +2230,34 @@
     if (viewport === observedHubViewport) return;
     if (observedHubViewport) hubResizeObserver.unobserve(observedHubViewport);
     observedHubViewport = viewport;
-    hubViewportWidth = viewport ? viewport.clientWidth : 0;
-    if (viewport) hubResizeObserver.observe(viewport);
+    if (viewport) {
+      if (Math.abs(viewport.offsetWidth - hubViewportWidth) >= 1 || Math.abs(viewport.offsetHeight - hubViewportHeight) >= 1) hubNeedsFit = true;
+      hubViewportWidth = viewport.offsetWidth; hubViewportHeight = viewport.offsetHeight;
+      hubClientWidth = viewport.clientWidth; hubClientHeight = viewport.clientHeight;
+      hubResizeObserver.observe(viewport);
+    }
   }
 
   function drawHubFlows() {
     const flow = $("hub-board").querySelector(".vr-canvas");
     if (!flow?.clientWidth) return;
     const viewport = flow.querySelector(".vr-viewport"), stage = flow.querySelector(".vr-stage"), sizer = flow.querySelector(".vr-sizer");
-    const nodes = [...flow.querySelectorAll(".vr-node")], zoom = hubZoom(), width = hubLogicalWidth(viewport.clientWidth, zoom);
+    const nodes = [...flow.querySelectorAll(".vr-node")], width = hubLogicalWidth(viewport.clientWidth);
+    if (hubNeedsFit && width && nodes.length && viewport.clientHeight) {
+      const id = $("hub-board").dataset.master;
+      state.hubZoom.set(id, fitHubZoom(nodes, width, viewport.clientHeight));
+      hubNeedsFit = false; pendingHubScroll = null;
+      viewport.scrollLeft = viewport.scrollTop = 0;
+    }
+    const zoom = hubZoom();
     if (!width || !nodes.length) return;
     const layout = hubFlowLayout(nodes.map((node) => ({ number: Number(node.dataset.step), state: node.dataset.state, provider: node.dataset.provider, node })), width);
-    const stageWidth = Math.max(width, layout.contentWidth);
+    const stageWidth = layout.contentWidth;
     stage.style.width = `${stageWidth}px`; stage.style.height = `${layout.height}px`; stage.style.transform = `scale(${zoom})`;
-    sizer.style.width = `${stageWidth * zoom}px`; sizer.style.height = `${layout.height * zoom}px`;
+    sizer.style.width = `${Math.max(viewport.clientWidth, stageWidth * zoom)}px`; sizer.style.height = `${Math.max(viewport.clientHeight, layout.height * zoom)}px`;
+    stage.style.left = `${Math.max(0, (viewport.clientWidth - stageWidth * zoom) / 2)}px`;
+    stage.style.top = `${Math.max(0, (viewport.clientHeight - layout.height * zoom) / 2)}px`;
+    if (pendingHubScroll) { viewport.scrollLeft = pendingHubScroll.left; viewport.scrollTop = pendingHubScroll.top; pendingHubScroll = null; }
     flow.querySelector(".canvas-ratio").querySelector("output").textContent = `${Math.round(zoom * 100)}%`;
     flow.dataset.endDirection = String(layout.end.direction);
     const put = (node, x, y) => { node.style.left = `${x}px`; node.style.top = `${y}px`; };
@@ -2282,8 +2304,8 @@
     if (run.loading) return "正在载入步骤…";
     if (!run.steps.length) return "未记录步骤";
     if (run.complete) return run.inferredCompletion ? "✓ 完结（推断）" : "✓ 全部完成";
-    if (run.allReturned) return "子会话已全部回收 · 待主会话验收";
-    return run.active ? "正在执行" : "待处理";
+    if (run.allReturned) return "待主会话验收";
+    return run.active ? "运行中" : "待处理";
   }
   function hubRunTitle(run) { return `第 ${run.number} 轮 · ${cleanHubTitle(run.title).replace(/^第\s*\d+\s*轮(?:协作)?\s*[·:：-]?\s*/, "") || "协作任务"}`; }
   function renderHubBoard(session) {
@@ -2292,10 +2314,15 @@
     const runs = collaborationRuns(sessions), latest = currentCollaborationRun(runs), current = runs.find((run) => run.key === state.hubRuns[masterId]) || latest;
     const loading = sessions.some((item) => { const detail = hubSessionDetail(item); return !Array.isArray(detail.collaborationTurns) && !Array.isArray(detail.turns); });
     const historical = current && current !== latest, totalUsage = sumUsage(sessions), progress = current?.current?.number || 0;
-    const history = `<details class="vr-history" data-preserve="history-picker"><summary class="copy-btn">历史轮次⌄</summary><div class="v6-history-popover"><header><strong>历史轮次</strong><span>一次展示一轮</span></header>${runs.slice().reverse().map((run) => `<button type="button" class="hub-history-choice ${run === current ? "selected" : ""}" data-hub-action="choose-run" data-run-key="${esc(run.key)}" aria-pressed="${run === current}"><strong>${esc(hubRunTitle(run))}${run === latest ? '<i>当前</i>' : ""}</strong><span>${run.loading ? "正在载入步骤…" : !run.steps.length ? "未记录步骤" : `${run.steps.length} 步 · ${hubRunDuration(run)} · ${run.usageKnown ? formatTokens(run.usage) : "—"} tokens · ${hubRunStatus(run)}`}</span>${run.inferred ? '<small>旧记录 · 轮次按历史推断</small>' : ""}</button>`).join("") || '<p>暂无轮次</p>'}</div></details>`;
-    const html = `<div class="vr-content" style="--vr-master:${esc(hubProviderColor(provider))}"><header class="vr-project"><div><h1>${esc(cleanHubTitle(master?.masterTitle || session.masterTitle || master?.title || session.title))}</h1><div class="vr-project-context"><span class="chain-provider" style="${esc(providerStyle(provider))}">${providerMark(provider, "tiny")}${esc(hubProviderName(provider))} 主控</span><span>${state.settings.workspaceConflictPolicy === "worktree" ? "独立 worktree" : "默认队列"}</span><code>master: ${esc(masterId.slice(0, 8))}</code><span>累计 ${totalUsage ? formatTokens(totalUsage.total) : "未知"} tokens</span></div></div><div class="vr-project-actions">${history}</div></header>${current ? `<section class="hub-current-run"><div class="vr-round-kicker">${historical ? "历史轮次" : "当前轮次"}</div><header class="vr-round-heading"><h2>${esc(hubRunTitle(current))}</h2><span class="vr-round-state ${current.complete ? "done" : ""}">${hubRunStatus(current)}</span>${historical ? '<button class="copy-btn vr-back" data-hub-action="current-run">回到当前轮 ↗</button>' : ""}</header>${!current.loading && current.steps.length ? `<div class="vr-readings"><span class="vr-progress-readout ${current.complete ? "complete" : ""}">${current.complete ? "已走完" : "进行到"} ${String(progress).padStart(2, "0")} / ${String(current.steps.length).padStart(2, "0")}</span><strong>${current.steps.filter((step) => ["completed", "answered"].includes(step.status)).length} 步已完成</strong><span>本轮 ${hubRunDuration(current)}</span><span>${current.usageKnown ? formatTokens(current.usage) : "—"} tokens</span>${current.inferred ? '<span class="hub-inferred">旧记录 · 轮次按历史推断</span>' : ""}</div>` : ""}${renderHubRun(current, sessions, master)}</section>` : loading ? '<section class="vr-loading" role="status" aria-busy="true">正在载入步骤…</section>' : `<p class="hub-empty">${session.runMode === "direct" ? "直接 API · 仅对话，无子任务" : "尚无 turn 记录"}</p>`}</div>`;
+    const history = `<details class="vr-history" data-preserve="history-picker"><summary class="copy-btn">历史轮次 ⌄</summary><div class="v6-history-popover"><header><strong>主会话累计</strong><span>${totalUsage ? formatTokens(totalUsage.total) : "未知"} tokens</span></header>${runs.slice().reverse().map((run) => `<button type="button" class="hub-history-choice ${run === current ? "selected" : ""}" data-hub-action="choose-run" data-run-key="${esc(run.key)}" aria-pressed="${run === current}"><strong>${esc(hubRunTitle(run))}${run === latest ? '<i>当前</i>' : ""}</strong><span>${run.loading ? "正在载入步骤…" : !run.steps.length ? "未记录步骤" : `${run.steps.length} 步 · ${hubRunDuration(run)} · ${run.usageKnown ? formatTokens(run.usage) : "—"} tokens · ${hubRunStatus(run)}`}</span>${run.inferred ? '<small>旧记录 · 轮次按历史推断</small>' : ""}</button>`).join("") || '<p>暂无轮次</p>'}</div></details>`;
+    const facts = current && !current.loading && current.steps.length ? `<span class="vr-round-facts">${current.steps.filter((step) => ["completed", "answered"].includes(step.status)).length} / ${current.steps.length} 步 · 本轮 ${hubRunDuration(current)} · ${current.usageKnown ? formatTokens(current.usage) : "—"} tokens</span>` : "";
+    const html = `<div class="vr-content" style="--vr-master:${esc(hubProviderColor(provider))}"><header class="vr-round-heading"><button type="button" class="icon-btn workspace-reveal-btn" data-action="toggle-sidebar" aria-label="展开侧边栏">☷</button>${historical ? '<span class="vr-history-tag">历史</span>' : ""}<h2 title="${esc(current ? hubRunTitle(current) : "中控版面")}">${esc(current ? hubRunTitle(current) : "中控版面")}</h2>${current ? `<span class="vr-round-state ${current.complete ? "done" : ""}">${hubRunStatus(current)}</span>` : ""}${facts}<div class="vr-project-actions">${history}${workspaceViewTabs("hub")}</div></header>${current ? renderHubRun(current, sessions, master) : loading ? '<section class="vr-loading" role="status" aria-busy="true">正在载入步骤…</section>' : `<p class="hub-empty">${session.runMode === "direct" ? "直接 API · 仅对话，无子任务" : "尚无 turn 记录"}</p>`}</div>`;
     const board = $("hub-board"), signature = html;
+    const runKey = current?.key || "";
+    if (board.dataset.runKey !== runKey || board.dataset.master !== masterId) hubNeedsFit = true;
     if (board.dataset.sig !== signature) {
+      const viewport = board.querySelector(".vr-viewport");
+      if (viewport && !hubNeedsFit) pendingHubScroll = { left: viewport.scrollLeft, top: viewport.scrollTop };
       const opened = new Set(board.dataset.master === masterId ? [...board.querySelectorAll("details[data-preserve]")].filter((node) => node.open).map((node) => node.dataset.preserve) : []);
       const answer = document.activeElement?.closest?.(".question-choices");
       const editing = answer && board.contains(answer) ? { id: answer.dataset.id, turn: answer.dataset.questionTurn, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
@@ -2307,7 +2334,7 @@
           input?.focus({ preventScroll: true }); if (input && editing.start != null) input.setSelectionRange(editing.start, editing.end);
         }
       }
-      board.dataset.sig = signature; board.dataset.master = masterId;
+      board.dataset.sig = signature; board.dataset.master = masterId; board.dataset.runKey = runKey;
     }
     observeHubViewport();
     scheduleHubDraw();
@@ -2402,7 +2429,7 @@
         pane.etag = data.etag || ""; pane.session = data.session;
         const summary = state.snapshot?.sessions?.find((item) => item.sessionId === pane.sessionId);
         if (summary) Object.assign(summary, { status: data.session.status, turnStartedAtMs: data.session.turnStartedAtMs });
-        if (state.canvas === "detail" && state.viewMode === "live") { renderLiveWorkspace(); renderWorkspaceToolbar(getSelectedSession()); }
+        if (state.canvas === "detail" && state.viewMode === "live") { renderLiveWorkspace(); renderWorkspaceViews(getSelectedSession()); }
       } else if (state.canvas === "detail" && state.viewMode === "live") renderPane(pane);
     } finally { if (pane.seq === seq) pane.inFlight = false; }
   }
@@ -2419,9 +2446,8 @@
       const viewport = $("hub-board").querySelector(".vr-viewport");
       if (!viewport) return;
       if (action === "zoom-fit") {
-        const maxHeight = parseFloat(getComputedStyle(viewport).maxHeight);
-        const height = Number.isFinite(maxHeight) && maxHeight > 0 ? maxHeight : viewport.clientHeight;
-        setHubZoom(fitHubZoom([...viewport.querySelectorAll(".vr-node")], viewport.clientWidth, height));
+        hubNeedsFit = true;
+        scheduleHubDraw();
       }
       else setHubZoom(action === "zoom-reset" ? 1 : hubZoom() + (action === "zoom-in" ? .1 : -.1));
       return;
@@ -2531,12 +2557,11 @@
     $("detail-content").classList.toggle("hidden", !showDetail);
     $("detail-placeholder").classList.toggle("hidden", !showPlaceholder);
 
-    $("workspace-toolbar").classList.toggle("hidden", !showWorkspace || showDetail || workspaceSessions(sel).length <= 1);
     $("hub-board").classList.toggle("hidden", !showWorkspace || state.viewMode !== "hub");
     $("live-workspace").classList.toggle("hidden", !showWorkspace || state.viewMode !== "live");
-    if (showWorkspace) renderWorkspaceToolbar(sel);
     if (showWorkspace && state.viewMode === "hub") renderHubBoard(sel);
     if (showWorkspace && state.viewMode === "live") renderLiveWorkspace();
+    if (showWorkspace) renderWorkspaceViews(sel);
     if (showDetail) renderDetailView(sel);
   }
 
@@ -2928,8 +2953,19 @@
     if (name === "model") { $("new-model-search").value = ""; renderNewModelOptions(); $("new-model-search").focus(); }
     if (name === "folder") renderRecentCwds();
   }
-  function updateNewDirectory() {
-    const cwd = $("new-cwd").value.trim(), name = cwd.split("/").filter(Boolean).at(-1) || (cwd === "/" ? "/" : "此项目");
+  async function readNewProject(cwd) {
+    if (!cwd) return { name: "", root: "", exists: false };
+    const known = (state.snapshot?.sessions || []).find((session) => session.projectRoot === cwd && session.projectRootExists);
+    if (known) return { name: known.project, root: known.projectRoot, exists: true };
+    const response = await fetch(`/api/project-info?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+    return response.json();
+  }
+  async function updateNewDirectory() {
+    const cwd = $("new-cwd").value.trim();
+    const info = await readNewProject(cwd);
+    if ($("new-cwd").value.trim() !== cwd) return;
+    state.newDirectoryInfo = info;
+    const name = info.name && info.name !== "无" ? info.name : cwd.split("/").filter(Boolean).at(-1) || (cwd === "/" ? "/" : "此项目");
     $("new-project-name").textContent = name;
     $("new-project-name").title = cwd || "切换工作目录";
     $("new-folder-name").textContent = cwd ? name : "选择文件夹";
@@ -2938,8 +2974,9 @@
   function renderRecentCwds() {
     const current = $("new-cwd").value.trim();
     const sessions = (state.snapshot?.sessions || []).slice().sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-    const dirs = [...new Set([current, state.newLastUsed.cwd, ...sessions.map((session) => session.cwd)].filter(Boolean))].slice(0, 6);
-    $("new-recent-cwds").innerHTML = dirs.map((dir) => `<button type="button" class="new-menu-item ${dir === current ? "selected" : ""}" data-action="pick-recent-cwd" data-cwd="${esc(dir)}" title="${esc(dir)}">${newUiIcon("folder")}<span class="new-menu-text"><strong>${esc(dir.split("/").filter(Boolean).at(-1) || dir)}</strong><span class="new-folder-path">${esc(dir)}</span></span>${dir === current ? '<span class="new-menu-check">✓</span>' : ""}</button>`).join("");
+    const selectedRoot = state.newDirectoryInfo?.exists ? state.newDirectoryInfo.root : "";
+    const dirs = [...new Set([selectedRoot, state.newLastUsed.cwd, ...sessions.filter((session) => session.projectRootExists && session.project !== "无").map((session) => session.projectRoot)].filter(Boolean))].slice(0, 6);
+    $("new-recent-cwds").innerHTML = dirs.map((dir) => `<button type="button" class="new-menu-item ${dir === current ? "selected" : ""}" data-action="pick-recent-cwd" data-cwd="${esc(dir)}" title="${esc(dir)}">${newUiIcon("folder")}<span class="new-menu-text"><strong>${esc(sessions.find((session) => session.projectRoot === dir && session.project !== "无")?.project || dir.split("/").filter(Boolean).at(-1) || dir)}</strong><span class="new-folder-path">${esc(dir)}</span></span>${dir === current ? '<span class="new-menu-check">✓</span>' : ""}</button>`).join("");
   }
   function saveNewSessionLastUsed(choice, cwd, model) {
     state.newModelsByChoice[choice.value] = model;
@@ -3023,7 +3060,7 @@
     ).join("")}</div>`;
   }
   function guardrailsFields(cfg) {
-    return `<div class="scard guardrails-card"><label class="toggle-switch-row"><span>行为纠偏规则（Guardrails）</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${cfg.guardrails?.enabled !== false ? "checked" : ""} /></label><textarea data-guardrails-text rows="5" placeholder="首轮注入的行为规则，可留空">${esc(cfg.guardrails?.text || "")}</textarea></div>`;
+    return `<div class="scard guardrails-card"><label class="toggle-switch-row"><span>子会话行为约束</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${cfg.guardrails?.enabled !== false ? "checked" : ""} /></label><p>注入派发子会话的首轮消息；桌面主会话不注入，可留空</p><textarea data-guardrails-text rows="5" placeholder="注入派发子会话的首轮消息；桌面主会话不注入，可留空">${esc(cfg.guardrails?.text || "")}</textarea></div>`;
   }
   function advancedFields(key, provider, cfg, custom = false) {
     const permission = cfg.permissionMode || (cfg.readOnly ? "read-only" : custom ? "" : "auto");
@@ -4146,7 +4183,7 @@
         showComposerMsg(data.error || "续接发送失败", "is-error");
       } else {
         if (clearInput && $("composer-input")) $("composer-input").value = "";
-        showComposerMsg(queue ? immediate ? "已请求中断，清理完成后立即发送" : "已排队，本轮完成后自动发送" : "已发送，子会话正在继续执行…", "is-ok");
+        showComposerMsg(queue ? immediate ? "已请求中断，清理完成后立即发送" : "已排队，本轮完成后自动发送" : isPlatformMaster(sel) ? "已发送" : "已发送，子会话正在继续执行…", "is-ok");
         setTimeout(() => showComposerMsg(""), 3000);
         state.detailEtag = "";
         state.listEtag = "";
@@ -4159,7 +4196,7 @@
       state.composerSending = false;
       if (sendBtn) {
         sendBtn.disabled = isBusySession(getSelectedSession()) && !canQueueSession(getSelectedSession());
-        sendBtn.textContent = isBusySession(getSelectedSession()) ? getSelectedSession()?.runMode === "direct" ? "等待回复" : "排队发送" : "发送续接";
+        sendBtn.textContent = composerSendLabel(getSelectedSession());
       }
       for (const btn of $("detail-alert")?.querySelectorAll(".quick-reply-btn") || []) btn.disabled = false;
       if (sourceBtn) {
@@ -4183,7 +4220,7 @@
       return;
     }
     const isRo = isReadOnlySession(sel);
-    const needsConfirm = !isRo && sel?.status !== "waiting_input";
+    const needsConfirm = !isPlatformMaster(sel) && !isRo && sel?.status !== "waiting_input";
     const sendBtn = $("btn-composer-send");
 
     if (needsConfirm && !sendBtn.classList.contains("confirming")) {
@@ -4724,10 +4761,17 @@
     if (!state.newSessionInitialized) {
       $("new-permission").value = "auto";
       const choice = providerChoice($("new-provider").value);
-      $("new-cwd").value = getSelectedSession()?.cwd || state.newLastUsed.cwd || choice.profile.defaultCwd || "";
+      const previousCwd = state.newLastUsed.cwd;
+      const saved = await readNewProject(previousCwd);
+      state.newLastUsed.cwd = saved.exists ? saved.root : "";
+      if (previousCwd && previousCwd !== state.newLastUsed.cwd) {
+        try { globalThis.localStorage?.setItem("clef.newSession.lastUsed", JSON.stringify(state.newLastUsed)); } catch {}
+      }
+      const selected = getSelectedSession();
+      $("new-cwd").value = (selected?.projectRootExists ? selected.projectRoot : "") || state.newLastUsed.cwd || choice.profile.defaultCwd || "";
       state.newSessionInitialized = true;
     }
-    updateNewDirectory(); renderRecentCwds(); renderNewControls(); setNewMenu();
+    await updateNewDirectory(); renderRecentCwds(); renderNewControls(); setNewMenu();
     $("new-session-error").classList.add("hidden");
     render();
     void loadCliAuth({ all: providerIds().length === 0 });
@@ -4885,17 +4929,23 @@
   });
   $("hub-board").addEventListener("toggle", scheduleHubDraw, true);
   if (typeof ResizeObserver === "function") {
-    let boardWidth = 0, liveWidth = 0;
+    let boardWidth = 0, boardHeight = 0, liveWidth = 0;
     hubResizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const width = entry.contentRect.width;
         if (entry.target === $("hub-board")) {
-          if (Math.abs(width - boardWidth) < 1) continue;
-          boardWidth = width; scheduleHubDraw();
+          if (Math.abs(width - boardWidth) < 1 && Math.abs(entry.contentRect.height - boardHeight) < 1) continue;
+          boardWidth = width; boardHeight = entry.contentRect.height; hubNeedsFit = true; scheduleHubDraw();
         } else if (entry.target === observedHubViewport) {
-          const availableWidth = observedHubViewport.clientWidth;
-          if (Math.abs(availableWidth - hubViewportWidth) < 1) continue;
-          hubViewportWidth = availableWidth; scheduleHubDraw();
+          const width = observedHubViewport.offsetWidth, height = observedHubViewport.offsetHeight;
+          const resized = Math.abs(width - hubViewportWidth) >= 1 || Math.abs(height - hubViewportHeight) >= 1;
+          const clientChanged = Math.abs(observedHubViewport.clientWidth - hubClientWidth) >= 1 || Math.abs(observedHubViewport.clientHeight - hubClientHeight) >= 1;
+          if (!resized && !clientChanged) continue;
+          hubViewportWidth = width; hubViewportHeight = height;
+          hubClientWidth = observedHubViewport.clientWidth; hubClientHeight = observedHubViewport.clientHeight;
+          // Scrollbars change usable space during zoom, but must not trigger auto-fit.
+          if (resized) hubNeedsFit = true;
+          scheduleHubDraw();
         } else if (entry.target === $("live-workspace")) {
           if (Math.abs(width - liveWidth) < 1) continue;
           liveWidth = width;
@@ -4912,6 +4962,21 @@
     const action = ({ "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "−": "zoom-out", "0": "zoom-reset" })[event.key];
     if (action) { event.preventDefault(); void handleHubAction({ dataset: { hubAction: action } }); }
   });
+  let hubPan = null;
+  $("hub-board").addEventListener("pointerdown", (event) => {
+    const viewport = event.target.closest?.(".vr-viewport");
+    if (event.button !== 0 || !viewport || event.target.closest("button,a,summary,input,textarea")) return;
+    hubPan = { viewport, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    viewport.setPointerCapture(event.pointerId); viewport.classList.add("is-panning"); event.preventDefault();
+  });
+  $("hub-board").addEventListener("pointermove", (event) => {
+    if (!hubPan) return;
+    hubPan.viewport.scrollLeft = hubPan.left + hubPan.x - event.clientX;
+    hubPan.viewport.scrollTop = hubPan.top + hubPan.y - event.clientY;
+  });
+  const endHubPan = () => { if (hubPan) hubPan.viewport.classList.remove("is-panning"); hubPan = null; };
+  $("hub-board").addEventListener("pointerup", endHubPan);
+  $("hub-board").addEventListener("pointercancel", endHubPan);
   let gestureZoom = 1, pendingGestureZoom = null, gestureQueued = false, wheelZoom = null, wheelQueued = false;
   $("hub-board").addEventListener("gesturestart", (event) => {
     if (!hubVisible() || !event.target?.closest?.(".vr-canvas")) return;

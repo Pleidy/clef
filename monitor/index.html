@@ -95,13 +95,9 @@
 
     <!-- ==================== DETAIL PANE ==================== -->
     <section id="pane-detail" class="pane-detail">
-      <header id="workspace-toolbar" class="workspace-toolbar hidden">
-        <div class="workspace-heading"><button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" aria-label="展开侧边栏">☷</button><strong id="workspace-title"></strong></div>
-        <nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab" data-workspace-view="live" id="live-view-label">实时会话</button></nav>
-      </header>
       <section id="hub-board" class="hub-board hidden" aria-label="协作中控版面"></section>
       <section id="live-workspace" class="live-workspace hidden" aria-label="实时会话">
-        <header class="live-workspace-heading"><div><h2>实时会话</h2><p>待确认优先 · 同状态按开始时间排序</p></div><span class="live-heading-status"><i></i>会话状态自动同步</span></header>
+        <header class="live-workspace-heading"><button type="button" class="icon-btn workspace-reveal-btn" data-action="toggle-sidebar" aria-label="展开侧边栏">☷</button><div><h2>实时会话</h2><p>待确认优先 · 同状态按开始时间排序</p></div><span class="live-heading-status"><i></i>会话状态自动同步</span><nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab" data-workspace-view="live"><span class="live-view-label">实时会话</span></button></nav></header>
         <div id="live-empty" class="live-empty hidden"><div class="live-empty-icon" aria-hidden="true">⊞</div><h2>当前没有进行中的会话</h2><p>会话开始运行后会自动出现在这里；已结束的会话可在中控版面查看。</p><p id="live-queue-note" class="queue-note"></p><button type="button" class="copy-btn" data-workspace-view="hub">查看中控版面 →</button></div>
         <div class="live-region"><div id="live-grid" class="live-grid" data-count="0"></div></div>
         <footer class="live-workspace-foot"><span>当前工作区子会话 · 不含主会话与排队任务</span><span>结束即移出 · 新运行会话自动加入</span></footer>
@@ -215,7 +211,7 @@
               <input id="composer-input" type="text" placeholder="向此会话发送追问或确认回复，直接续接原上下文…" autocomplete="off" />
               <div class="composer-foot">
                 <div id="composer-hint" class="composer-hint"></div>
-                <button id="btn-composer-send" type="submit" class="send-btn">发送续接</button>
+                <button id="btn-composer-send" type="submit" class="send-btn">发送</button>
               </div>
             </form>
             <div id="composer-msg" class="composer-msg hidden"></div>

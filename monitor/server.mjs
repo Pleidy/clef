@@ -67,7 +67,7 @@ import {
   hasPendingWorktree,
   logPath,
   parseBridgeEventsIncremental,
-  projectName,
+  projectInfo,
   readHiddenLegacySet,
   readJsonSafe,
   readLiveState,
@@ -320,7 +320,13 @@ function loadSessionTimeline(meta, live) {
   if (getDescriptor(provider)?.liveTimeline && meta.nativeSessionId) {
     const rollout = getDescriptor(provider).liveTimeline(meta.nativeSessionId);
     if (rollout.turns.length || rollout.usage) {
-      return rollout;
+      const last = rollout.turns.at(-1);
+      const complete = parseBridgeEventsIncremental(eventsPath(sid), provider).turns.findLast((turn) => turn.completedAtMs);
+      if (last?.status === "running" && complete && last.startedAtMs <= complete.completedAtMs + 2000) {
+        return { ...rollout, turns: [...rollout.turns.slice(0, -1), { ...last, status: complete.status,
+          completedAtMs: complete.completedAtMs, durationMs: complete.durationMs }] };
+      }
+      return { ...rollout, terminalTurn: Boolean(last?.status === "running" && complete && last.startedAtMs > complete.completedAtMs + 2000) };
     }
   }
   const evs = parseBridgeEventsIncremental(eventsPath(sid), provider);
@@ -374,7 +380,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     getDescriptor(provider)?.liveTimeline &&
     lastTurn &&
     lastTurn.status === "running" &&
-    status === "completed" &&
+    ["completed", "interrupted", "failed"].includes(status) && timeline.terminalTurn &&
     rolloutActiveMs > 0 &&
     now - rolloutActiveMs < 15 * 60 * 1000
   ) {
@@ -410,6 +416,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   const questionInfo = status === "waiting_input" ? live?.questionInfo || meta.questionInfo || lastTurn?.questionInfo || null : null;
   const deniedActions = live?.deniedActions || lastTurn?.deniedActions || [];
   const cwd = meta.cwd || live?.cwd || "";
+  const project = projectInfo(meta.isolation?.repoCwd || live?.isolation?.repoCwd || cwd);
   const nativeSessionId = meta.nativeSessionId || live?.nativeSessionId || null;
 
   const totalTurns = timeline.totalTurns || Number(meta.totalTurns) || 0;
@@ -444,7 +451,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     masterTitle: meta.masterTitle || live?.masterTitle || "",
     title: meta.title || live?.title || sid.slice(0, 8),
     cwd,
-    project: projectName(cwd),
+    project: project.name, projectRoot: project.root, projectRootExists: project.exists,
     model: meta.model || live?.model || null,
     effort: meta.effort || live?.effort || null,
     sandbox: resolvedSandbox,
@@ -1331,6 +1338,7 @@ export const server = createServer(async (req, res) => {
     if (!info) return sendJson(res, { error: "not found" }, 404);
     return sendJson(res, { ok: true, batch: info });
   }
+  if (req.method === "GET" && p === "/api/project-info") return sendJson(res, projectInfo(url.searchParams.get("cwd") || ""));
   if (req.method === "GET" && p === "/api/bridge-info") {
     const idx = readSessionsIndex();
     let batchCount = 0;
@@ -1521,7 +1529,7 @@ export const server = createServer(async (req, res) => {
         model: body.model,
         effort: body.effort,
         role,
-        masterCaller: body.provider,
+        masterCaller: "desktop",
         waitForCompletion: false,
       });
       return sendJson(res, result, result.ok ? 200 : 400);
@@ -1564,7 +1572,7 @@ export const server = createServer(async (req, res) => {
           isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
           runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage, permissionMode: body.permissionMode,
           model: body.model, effort: body.effort, readOnly: body.readOnly, fork: body.fork,
-          role: rec.sessionRole === "master" && !rec.readOnly ? "master" : "worker",
+          role: rec.sessionRole === "master" ? "master" : "worker",
           masterCaller: meta.masterCaller || "cli",
           waitForCompletion: false,
         });
