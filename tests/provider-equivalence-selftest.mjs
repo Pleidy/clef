@@ -57,7 +57,10 @@ for (const provider of ["codex", "claude", "antigravity"]) {
     }
   }
 }
-if (process.argv.includes("--update-nested-fixture")) writeFileSync(nestedFixture, JSON.stringify(actual, null, 2) + "\n");
+if (process.argv.includes("--update-nested-fixture")) {
+  writeFileSync(nestedFixture, JSON.stringify(actual, null, 2) + "\n");
+  process.exit(0);
+}
 assert.deepEqual(actual, JSON.parse(readFileSync(nestedFixture, "utf8")));
 const raw = { input_tokens: 10, cached_input_tokens: 4, cache_write_input_tokens: 2, cache_read_input_tokens: 3,
   cache_creation_input_tokens: 5, output_tokens: 7, reasoning_output_tokens: 2, output_tokens_details: { thinking_tokens: 6 } };
@@ -96,8 +99,9 @@ assert.equal(registry.normalizeProvider(" AGY "), "antigravity");
 assert.equal(registry.getDescriptor("unknown"), null);
 
 const store = await import("../core/store.mjs");
-assert.deepEqual(store.DEFAULT_SETTINGS.providers.codex.deep, { model: "", effort: "" });
-assert.deepEqual(store.DEFAULT_SETTINGS.providers.claude.standard, { model: "", effort: "" });
+assert.equal(store.DEFAULT_SETTINGS.providers.codex.modelProfiles[0].id, "default");
+assert.equal(store.DEFAULT_SETTINGS.providers.codex.modelProfiles[0].model, "");
+assert.equal(store.DEFAULT_SETTINGS.providers.claude.modelProfiles[0].effort, "");
 for (const id of registry.PROVIDER_IDS) {
   assert.deepEqual(store.readSettings(join(root, "missing-settings.json")).providers[id], store.DEFAULT_SETTINGS.providers[id]);
 }

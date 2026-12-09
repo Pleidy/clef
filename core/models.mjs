@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
 import { PROVIDER_CATALOG, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
+import { normalizeProviderModels } from "./model-profiles.mjs";
 import { normalizeProviderBaseUrl, readSettings } from "./store.mjs";
 
 export const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -53,7 +54,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
     return { provider, key: provider };
   }
   const fallback = (src) => src.custom
-    ? [...new Set([...(src.custom.models || []), src.custom.deep?.model, src.custom.standard?.model].filter(Boolean))].map((id) => item(id))
+    ? normalizeProviderModels(src.custom.models || [])
     : PROVIDER_CATALOG[src.provider].models.map((id) => item(id, id, src.provider === "codex" ? null : PROVIDER_CATALOG[src.provider].efforts));
   async function fetchModels(src) {
     if (src.custom) {
@@ -72,6 +73,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
   function result(src) {
     const entry = cache.get(src.key);
     return { provider: src.provider, customProviderId: src.custom?.id || "", models: entry?.models || fallback(src),
+      modelProfiles: (src.custom?.modelProfiles || settingsReader().providers?.[src.provider]?.modelProfiles || []).map(({ id, alias, model, effort, fast, permissionMode }) => ({ id, alias, model, effort, fast, permissionMode })),
       updatedAtMs: entry?.at || null, stale: !entry || now() - entry.at >= MODEL_CACHE_TTL_MS,
       refreshing: inFlight.has(src.key) };
   }
@@ -94,7 +96,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
   }
   function sources({ provider = "", customProviderId = "" } = {}) {
     if (customProviderId || provider) return [source(provider, customProviderId)];
-    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.runMode === "direct" || p.defaultDriver).map((p) => source("", p.id))];
+    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.enabled !== false).filter((p) => p.runMode === "direct" || p.defaultDriver).map((p) => source("", p.id))];
   }
   return {
     get(options = {}) {

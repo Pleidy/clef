@@ -135,7 +135,7 @@ console.log("PASS rounds/silence UI: running precedes unresolved waiting_input, 
 
 // Exhaustive v7 geometry lives in ui-v7-selftest; retain legacy completion rendering here.
 holder.innerHTML = ui.renderHubRun(run, rows);
-board.innerHTML = holder.innerHTML;
+board.innerHTML = '<header class="vr-canvas-head"><div class="canvas-ratio"><output></output></div></header>' + holder.innerHTML;
 board.querySelector('.vr-canvas').clientWidth = 1104;
 board.querySelector('.vr-viewport').clientWidth = 1104;
 ui.drawHubFlows();

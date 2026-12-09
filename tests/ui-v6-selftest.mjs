@@ -23,12 +23,12 @@ for (const row of $("settings-cli-table").querySelectorAll(".cli-row")) {
   assert(row.querySelector('[data-cli-action="detail"]'));
   assert(row.querySelectorAll('.cli-main-action').length <= 1);
   const menu = row.querySelector(".cli-more");
-  assert.deepEqual(menu.querySelectorAll("button").map(node => node.dataset.cliAction), ["detect"]);
-  assert(menu.querySelector("a") && !menu.querySelector('[data-cli-action="detail"]'));
+  assert.deepEqual(menu.querySelectorAll("button").map(node => node.dataset.cliAction), ["detail", "detect"]);
+  assert(menu.querySelector("a"));
 }
 const api = $("settings-custom-list").querySelector(".cli-custom-card");
-assert.equal(api.children.length, 3); assert(api.querySelector('[data-cli-action="detail"]'));
-assert.equal(api.querySelectorAll('[role="switch"]').length, 0);
+assert.equal(api.children.length, 5); assert(api.querySelector('[data-cli-action="detail"]'));
+assert.equal(api.querySelectorAll('[role="switch"]').length, 1);
 assert.match(css, /\.cli-actions\s*\{[^}]*display:flex/);
 assert.match(css, /\.cli-main-action\s*\{[^}]*height:28px;[^}]*white-space:nowrap/);
 console.log("PASS UI v6 settings: aligned five cells, compact main slot, visible details and detect/docs-only menu, API configuration retained");

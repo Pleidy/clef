@@ -123,6 +123,8 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/` });
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
+  await waitFor("!document.getElementById('detail-content').classList.contains('hidden') && document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]')");
+  await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
   await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.vr-node').length===6");
   await waitFor("document.querySelectorAll('.vr-node.running').length===2 && document.querySelectorAll('.vr-current-anchor').length===2");
   assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
@@ -170,10 +172,10 @@ try {
   assert(await evaluate("document.querySelector('.vr-history') && !document.querySelector('.hub-history') && !document.querySelector('[data-hub-action=diff]')"));
   assert(await evaluate("[...document.querySelectorAll('#list-items .compact-session-row')].every(n=>n.getBoundingClientRect().height===42 && n.children.length===2)"));
   assert(await evaluate("[...document.querySelectorAll('.vr-node-top')].every(node=>node.scrollWidth<=node.clientWidth+1)"), "provider identity and state must fit inside every step");
-  assert(await evaluate("!document.querySelector('[data-workspace-view=single]') && !document.querySelector('[data-hub-action=auto-split]')"));
+  assert(await evaluate("document.querySelectorAll('.vr-round-heading [data-workspace-view]').length===3 && !document.querySelector('[data-hub-action=auto-split]')"));
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
   await waitFor("document.querySelectorAll('.live-pane').length===5 && [...document.querySelectorAll('.live-pane-stream')].every(n=>n.textContent.trim())");
-  assert(await evaluate("document.querySelector('.live-view-label').textContent.includes('实时会话 5') && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===3 && !document.querySelector('.live-pane[data-status=queued]')"));
+  assert(await evaluate("Boolean(document.querySelector('.live-workspace-heading [data-workspace-view=live].active')) && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===3 && !document.querySelector('.live-pane[data-status=queued]')"));
   assert(await evaluate("document.querySelector('.live-pane .question-panel .question-choices') && document.querySelector('.live-pane [data-hub-action=resolve-waiting]')"));
   assert(await evaluate("[...document.querySelectorAll('.live-pane')].every(p=>p.querySelector('[data-hub-action=view-session]')) && !document.querySelector('[data-hub-action=maximize]')"));
   for (const [scheme, split, pane, border, head, divider] of [
@@ -215,8 +217,8 @@ try {
   await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden')");
   await evaluate("window.__clefToggleSidebar()");
   await waitForHubDraw("document.getElementById('app').classList.contains('sidebar-collapsed')");
-  assert(await evaluate("getComputedStyle(document.querySelector('.vr-round-heading .workspace-reveal-btn')).display!=='none'"));
-  await evaluate("document.querySelector('.vr-round-heading .workspace-reveal-btn').click()");
+  assert(await evaluate("getComputedStyle(document.querySelector('.vr-round-heading [data-action=toggle-sidebar]')).display!=='none'"));
+  await evaluate("document.querySelector('.vr-round-heading [data-action=toggle-sidebar]').click()");
   await waitForHubDraw("!document.getElementById('app').classList.contains('sidebar-collapsed')");
   // Classic scrollbars must not introduce horizontal overflow at 100% or below.
   for (const [width, height] of [[1320, 900], [1440, 900]]) {
@@ -225,7 +227,7 @@ try {
     const fixedBoxes = await evaluate("(() => Object.fromEntries(['.vr-round-heading','.vr-canvas','.vr-inspector'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,[r.x,r.y,r.width,r.height]];})))()");
     assert.equal(fixedBoxes['.vr-round-heading'][3],48); assert.equal(fixedBoxes['.vr-inspector'][3],110);
     assert(await evaluate("!document.getElementById('workspace-toolbar') && document.documentElement.scrollHeight<=innerHeight && document.body.scrollHeight<=innerHeight"));
-    assert(await evaluate("(() => {const history=document.querySelector('.vr-history').getBoundingClientRect(),tabs=document.querySelector('.vr-round-heading .workspace-views').getBoundingClientRect();return tabs.left>=history.right&&Math.abs(tabs.y-history.y)<5;})()"));
+    assert(await evaluate("(() => {const history=document.querySelector('.vr-history').getBoundingClientRect(),zoom=document.querySelector('.canvas-ratio').getBoundingClientRect();return zoom.left>=history.right&&Math.abs(zoom.y-history.y)<5;})()"));
     for (const percent of [50, 100, 120, 150]) {
       await evaluate(`(() => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key:'0', metaKey:true, bubbles:true }));
@@ -285,21 +287,23 @@ try {
   const boardScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(fixtureRoot, "screenshots/ui-hub-smoke.png"), Buffer.from(boardScreenshot.data, "base64"));
   await evaluate(`window.__agentBridgeSelect('${secondMasterId}')`);
-  assert(await evaluate(`(async () => {const descriptor=(await(await fetch('/api/providers')).json()).providers.find(p=>p.id==='codex'), label=document.querySelector('.master-row[data-master-id="${secondMasterId}"] .chain-provider');return label.textContent===descriptor.label && label.style.getPropertyValue('--provider-color').includes(descriptor.color);})()`));
+  await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
+  assert(await evaluate(`(async () => {const descriptor=(await(await fetch('/api/providers')).json()).providers.find(p=>p.id==='codex'), label=document.querySelector('.master-row[data-master-id="${secondMasterId}"] .chain-provider');return label.textContent.trim()===descriptor.label && label.style.getPropertyValue('--provider-color').includes(descriptor.color);})()`));
   assert.equal(await evaluate("document.querySelectorAll('#live-grid .live-pane').length"), 0, "changing workspaces clears previous panes");
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
   await waitFor("!document.getElementById('live-empty').classList.contains('hidden')");
   assert(await evaluate("document.querySelector('.live-view-label').textContent==='实时会话' && document.getElementById('live-empty').textContent.includes('当前没有进行中的会话')"));
   await evaluate(`window.__agentBridgeSelect('${masterId}')`);
+  await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
   await waitFor("Boolean(document.querySelector('.vr-main[data-hub-action=view-session]'))");
   await evaluate("document.querySelector('.vr-main').click()");
   await waitFor("!document.getElementById('detail-content').classList.contains('hidden')");
-  assert(await evaluate("!document.getElementById('workspace-toolbar') && !document.getElementById('btn-back-hub').classList.contains('hidden')"));
+  assert(await evaluate("!document.getElementById('workspace-toolbar') && Boolean(document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]'))"));
   await waitFor("document.querySelector('#detail-stream .bridge-question-summary')?.textContent.includes('确认主会话方案？')");
   assert(await evaluate(`!document.getElementById('detail-stream').textContent.includes('agent_bridge_question')`));
   await evaluate("document.getElementById('btn-bridge-info').click()");
   await waitFor("document.querySelectorAll('.integration-row').length===3");
-  assert(await evaluate("Boolean(document.querySelector('[data-mode=deep]')) && !document.querySelector('[data-mode=plan]') && document.querySelectorAll('#settings-providers-body [data-guardrails-text]').length===6"));
+  assert(await evaluate("document.querySelectorAll('#settings-providers-body .named-profile[data-profile-id=default]').length===6 && !document.querySelector('[data-zone-field=binPath]') && !document.querySelector('[data-zone-field=defaultCwd]')"));
   assert(await evaluate("!document.querySelector('#settings-nav select') && !document.getElementById('custom-provider-picker')"));
   await evaluate("document.getElementById('btn-add-custom-provider').click()");
   assert(await evaluate("!document.getElementById('custom-provider-picker') && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=name]').value==='' && document.querySelector('.custom-provider-card.is-active-panel [data-custom-field=runMode]').value==='cli'"));
@@ -312,6 +316,8 @@ try {
   await cdp("Page.reload");
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
   await waitFor("window.__nativeCalls?.some(c=>c.action==='updateBadge') && document.querySelectorAll('.master-row').length===2");
+  await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
+  await waitForHubDraw();
   await evaluate("document.querySelector('.vr-main[data-hub-action=view-session]').click()");
   await waitFor("Boolean(document.querySelector('[data-action=desktop-terminal]'))");
   await evaluate("document.querySelector('[data-action=desktop-terminal]').click()");
@@ -327,7 +333,7 @@ try {
   await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/start'){window.__startBody=JSON.parse(opts.body); return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='read-only'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
   await waitFor("Boolean(window.__startBody)");
   const startBody = await evaluate("window.__startBody");
-  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "customProviderId", "cwd", "effort", "model", "permissionMode", "prompt", "provider", "title"]);
+  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "modelProfile", "permissionMode", "prompt", "provider", "title"]);
   assert.equal(startBody.permissionMode, "read-only");
   assert.equal(startBody.asMaster, true);
   assert.equal(startBody.cwd, "/private/tmp");
@@ -337,8 +343,8 @@ try {
   for (const scheme of ["light", "dark"]) {
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await evaluate("document.querySelector('[data-settings-tab=providers]').click()");
-    assert(await evaluate("[...document.querySelectorAll('#settings-cli-table .cli-row')].every(row=>row.children.length===5 && row.querySelector('[data-cli-action=detail]').tagName==='BUTTON' && row.querySelector('.cli-mark').getBoundingClientRect().width===36 && row.getBoundingClientRect().right<=innerWidth)"));
-    assert(await evaluate("!document.querySelector('.cli-columns') && document.querySelector('#settings-custom-list .cli-custom-card').children.length===3 && [...document.querySelectorAll('.cli-main-action')].every(n=>n.getBoundingClientRect().height===28 && !/v[0-9]/.test(n.textContent))"));
+    assert(await evaluate("[...document.querySelectorAll('#settings-cli-table .cli-row')].every(row=>row.children.length===5 && row.querySelector('[data-cli-action=detail]').tagName==='BUTTON' && row.querySelector('.cli-row-mark').getBoundingClientRect().width===28 && row.getBoundingClientRect().right<=innerWidth)"));
+    assert(await evaluate("!document.querySelector('.cli-columns') && document.querySelector('#settings-custom-list .cli-custom-card').children.length===5 && [...document.querySelectorAll('.cli-main-action')].every(n=>n.getBoundingClientRect().height===28 && !/v[0-9]/.test(n.textContent))"));
     await evaluate("document.querySelector('.cli-more summary').focus()");
     await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -361,9 +367,9 @@ try {
   })()`);
   try {
     for (const enabled of [false, true]) {
-      await evaluate("document.querySelector('.cli-provider[data-provider=codex] .cli-switch').click()");
-      await waitFor(`document.querySelector('.cli-provider[data-provider=codex] .cli-switch')?.getAttribute('aria-checked')==='${enabled}'`);
-      assert(await evaluate("!document.querySelector('.cli-provider[data-provider=codex]').classList.contains('focused') && !document.querySelector('.cli-provider[data-provider=codex] .cli-state').textContent.includes('检测中')"), `${enabled ? 'enable' : 'disable'} leaves no stale focused/checking state`);
+      await evaluate("document.querySelector('.cli-provider[data-provider-key=cli-codex] .cli-switch').click()");
+      await waitFor(`document.querySelector('.cli-provider[data-provider-key=cli-codex] .cli-switch')?.getAttribute('aria-checked')==='${enabled}'`);
+      assert(await evaluate("!document.querySelector('.cli-provider[data-provider-key=cli-codex]').classList.contains('focused') && !document.querySelector('.cli-provider[data-provider-key=cli-codex] .cli-state').textContent.includes('检测中')"), `${enabled ? 'enable' : 'disable'} leaves no stale focused/checking state`);
     }
   } finally { await evaluate("window.fetch=window.__toggleFetch"); }
   // Finish only the local fixture sessions; production port 43917 is never used.
@@ -420,7 +426,7 @@ try {
   await evaluate(`localStorage.setItem('clef.newSession.lastUsed',JSON.stringify({cwd:${JSON.stringify(join(projectDir,'.clef/worktrees/deleted'))}}))`);
   await cdp("Page.navigate", {url:`http://127.0.0.1:${port}/?sessionId=${desktopId}`});
   await waitFor("document.getElementById('switcher-title')?.textContent.includes('Hi,你能为我做什么') && document.querySelector('.turn-interrupted')");
-  assert(await evaluate("document.querySelector('#detail-meta .meta-route-chip').textContent==='Codex' && !document.getElementById('detail-meta').textContent.includes('→') && !document.getElementById('composer-hint').textContent.includes('直连子会话') && document.getElementById('composer-input').placeholder==='给 Codex 发消息…' && document.getElementById('btn-composer-send').textContent==='发送'"));
+  assert(await evaluate("document.querySelector('#detail-provider-mark .provider-mark-codex')!==null && !document.getElementById('detail-meta').textContent.includes('→') && !document.getElementById('composer-hint').textContent.includes('直连子会话') && document.getElementById('composer-input').placeholder==='给 Codex 发消息…' && document.getElementById('btn-composer-send').title==='发送'"));
   assert(await evaluate("document.getElementById('detail-stream').textContent.includes('用时 3分07秒') && document.getElementById('detail-stream').textContent.includes('已中断') && !document.querySelector('#detail-stream .live-elapsed')"));
   await evaluate("document.getElementById('btn-switcher').click()");
   assert(await evaluate("!document.querySelector('.switcher-opt[data-id=v8-desktop-master] .switcher-opt-sub').textContent.includes('→')"));
@@ -428,7 +434,7 @@ try {
   await cdp("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r"});
   await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
   await waitFor("window.__replyCalls.length===1 && !document.getElementById('btn-composer-send').disabled");
-  assert.equal(await evaluate("document.getElementById('btn-composer-send').textContent"),"发送");
+  assert.equal(await evaluate("document.getElementById('btn-composer-send').title"),"发送");
   await evaluate("window.fetch=window.__replyFetch");
   const desktopCapture=await cdp("Page.captureScreenshot",{format:"png"});
   writeFileSync(join(fixtureRoot,"screenshots/ui-v8-desktop-done.png"),Buffer.from(desktopCapture.data,"base64"));

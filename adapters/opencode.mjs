@@ -21,12 +21,12 @@ export function permissionConfig(mode = "auto", version = "1.2.9") {
     : Object.entries(value).map(([resource, effect]) => ({ action: action === "bash" ? "shell" : action, resource, effect })));
 }
 
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", customProvider, cliVersion = "1.2.9" }) {
+export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, cliVersion = "1.2.9" }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly }), v2 = Number(cliVersion.split(".")[0]) >= 2;
   const rules = permissionConfig(permission, cliVersion), agent = permission === "read-only" ? "plan" : "build";
   const clef = { type: "local", command: [process.execPath, join(APP_ROOT, "mcp/server.mjs")],
     environment: { AGENT_BRIDGE_CALLER: "opencode", AGENT_BRIDGE_ROLE: role },
-    ...(v2 ? { disabled: permission === "read-only", protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: permission !== "read-only", timeout: 43_200_000 }) };
+    ...(v2 ? { disabled: permission === "read-only" || !allowMasterOrchestration, protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: permission !== "read-only" && allowMasterOrchestration, timeout: 43_200_000 }) };
   const config = v2 ? { permissions: rules, agents: { [agent]: { permissions: rules } }, mcp: { servers: { clef } } }
     : { permission: rules, agent: { [agent]: { permission: rules } }, mcp: { clef } };
   let selectedModel = model;
@@ -78,7 +78,7 @@ export function parseStreamLine(raw, ctx) {
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} opencode ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
 export async function prepareEnv({ run, childEnv, job, custom }) {
   const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
-  const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
+  const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("OpenCode 自定义服务商需要指定模型");
   return { commandOptions: { cliVersion: String(result.stdout).match(/\d+\.\d+\.\d+/)?.[0] || "1.2.9", model } };
 }

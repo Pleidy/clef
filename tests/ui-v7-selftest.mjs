@@ -83,7 +83,7 @@ for (const zoom of [.5, 1, 1.5]) {
   const stage = canvas.querySelector(".vr-stage"), sizer = canvas.querySelector(".vr-sizer");
   assert.equal(stage.style.width, `${layout.contentWidth}px`); assert.equal(stage.style.height, `${layout.height}px`); assert.equal(stage.style.transform, `scale(${zoom})`);
   assert.equal(sizer.style.width, `${Math.max(700, layout.contentWidth * zoom)}px`); assert.equal(sizer.style.height, `${Math.max(320, layout.height * zoom)}px`);
-  assert.equal(canvas.querySelector(".canvas-ratio").querySelector("output").textContent, `${zoom * 100}%`);
+  assert.equal($("hub-board").querySelector(".canvas-ratio").querySelector("output").textContent, `${zoom * 100}%`);
 }
 const fit = ui.fitHubZoom(steps(7), 700, 320); assert(fit >= .01 && fit <= 1);
 const fitLayout = ui.hubFlowLayout(steps(7), ui.hubLogicalWidth(700, fit));
@@ -142,7 +142,7 @@ class Observer {
   observe(target) { this.targets.push(target); }
   unobserve(target) { this.targets = this.targets.filter(item => item !== target); this.unobserved.push(target); }
 }
-boot("", 1300, { resizeObserver: Observer, raf: fn => queue.push(fn), persist: true }); await settle(); ui = fixture.ui;
+boot("", 1300, { resizeObserver: Observer, raf: fn => queue.push(fn), persist: true }); await settle(); ui = fixture.ui; await ui.handleHubAction({ dataset: { workspaceView: "hub" } });
 assert.equal(observers.length, 1); assert.deepEqual(observers[0].targets.slice(0, 2), [$("hub-board"), $("live-workspace")]);
 assert(observers[0].targets.includes($("hub-board").querySelector(".vr-viewport")));
 while (queue.length) queue.shift()();
@@ -279,7 +279,7 @@ await ui.poll(); assert.equal(ui.state.livePanes.length, 0); assert(!$("live-emp
 const other = { ...master, sessionId: "other-master", masterSessionId: "other-master" }; liveRows.push(other, { ...child("other-live", "running"), masterSessionId: other.sessionId });
 await ui.pollList(true); ui.selectSessionGroup(other.sessionId); assert.equal(ui.state.livePanes.length, 0); assert.equal($("live-grid").children.length, 0);
 await ui.handleHubAction({ dataset: { workspaceView: "live" } }); assert.deepEqual(Array.from(ui.state.livePanes, p => p.sessionId), ["other-live"]);
-ui.selectSession("other-live"); await settle(); assert(!html.includes('id="workspace-toolbar"') && !$("btn-back-hub").classList.contains("hidden"));
+ui.selectSession("other-live"); await settle(); assert(!html.includes('id="workspace-toolbar"') && $("detail-workspace-tabs").querySelector('[data-workspace-view="hub"]'));
 assert(!html.includes('data-workspace-view="single"') && !html.includes('data-workspace-view="split"'));
 console.log("PASS v7 live: automatic list polling/add/remove, waiting-first ordering across rounds, master/queue exclusions, responsive columns, question actions, unchanged-etag folds and workspace cleanup");
 
@@ -331,7 +331,7 @@ const assertCleared = reason => {
   assert.equal($("live-grid").children.length, 0, reason);
 };
 await $("btn-back").emit("click"); await settle(); assertCleared("back to list clears all panes");
-await showLive(); ui.selectSession("cleanup-done"); await settle(); ui.state.userBackedOut = true;
+await showLive(); ui.selectSession("cleanup-done", { direct: true }); await settle(); ui.state.userBackedOut = true;
 const deleteButton = new Element(); deleteButton.tagName = "BUTTON";
 Object.assign(deleteButton.dataset, { action: "delete-session", id: "cleanup-done", compact: "1" }); deleteButton.classList.add("confirming");
 listeners.click({ target: deleteButton, stopPropagation() {} }); await settle(); assertCleared("deleting the selected session clears its siblings' panes");
@@ -350,7 +350,7 @@ assert(autoRows.some(row => row.sessionId === ui.state.selectedId));
 console.log("PASS v7 review live: stable head/input/selection, confirmation/reply/resolve actions, reorder scroll retention, settings/new background polling and all five pane cleanup paths");
 
 await ui.loadSettingsData(); ui.state.canvas = "settings"; ui.renderSettingsProviders();
-const table = $("settings-cli-table"), rowFor = id => table.querySelector(`.cli-provider[data-provider="${id}"]`);
+const table = $("settings-cli-table"), rowFor = id => table.querySelector(`.cli-provider[data-provider-key="cli-${id}"]`);
 const probe = (auth, { checking = false, task = null, latest = {} } = {}) => {
   ui.state.cliAuth.codex = auth; ui.state.cliLatest.codex = latest; ui.state.cliTasks = task ? [{ provider: "codex", ...task }] : [];
   checking ? ui.state.cliChecking.add("codex") : ui.state.cliChecking.delete("codex"); ui.renderCliOverview(); return rowFor("codex");
@@ -369,7 +369,7 @@ for (const [auth, options, label, action] of [
 ]) {
   const row = probe(auth, options), button = row.querySelector(".cli-main-action");
   assert.equal(row.querySelector(".cli-state").textContent, label); assert.equal(button?.dataset.cliAction || "", action);
-  assert.equal(Boolean(row.querySelector(".cli-switch").disabled), Boolean(options.checking || options.task));
+  assert.equal(Boolean(row.querySelector(".cli-switch").disabled), Boolean(options.task));
   if (button) assert(!/v\d/.test(button.textContent));
   if (options.checking || options.task) assert(row.querySelector(".cli-version").textContent.includes("v1.0"));
 }
@@ -385,14 +385,14 @@ ui.state.cliPanel=null; ui.state.settingsDetail="";
 const closing=$("detail-settings").listeners.click({target:rowFor("codex").querySelector(".cli-switch")});
 assert(!ui.state.cliChecking.has("codex")); assert(!rowFor("codex").textContent.includes("检测中")); await closing; await settle();
 assert.equal(ui.state.settings.providers.codex.enabled,false); assert(!ui.state.cliDialogOpen); assert(!rowFor("codex").classList.contains("focused"));
-probe({ status: "missing" }); assert(rowFor("codex").querySelector(".cli-switch").classList.contains("weak"));
+probe({ status: "missing" }); assert(!rowFor("codex").querySelector(".cli-switch").disabled);
 const beforeEnable = requests.length; await click(rowFor("codex").querySelector(".cli-switch"));
 assert(requests.slice(beforeEnable).some(req => req.path === "/api/providers/enable" && JSON.parse(req.body).enabled));
 assert.equal(ui.state.cliPanel.mode, "install"); assert.equal(ui.state.cliPanel.enableAfter, true); assert(ui.state.cliDialogOpen);
 ui.state.cliDialogOpen = false; await click(rowFor("codex").querySelector(".cli-caption")); assert.equal(ui.state.settingsDetail, "codex");
 ui.state.settingsDetail = ""; await click(rowFor("codex").querySelector("summary")); assert.equal(ui.state.settingsDetail, "");
-assert.equal(rowFor("codex").querySelector('[data-cli-action="detail"]').tagName, "BUTTON");
-assert.equal($("settings-custom-list").querySelector(".cli-custom-card").children.length, 3);
+assert.equal(rowFor("codex").querySelector('button[data-cli-action="detail"]').tagName, "BUTTON");
+assert.equal($("settings-custom-list").querySelector(".cli-custom-card").children.length, 5);
 assert.match(css, /@media\(max-width:899px\)[\s\S]*?\.cli-row > \.cli-status \{ grid-column:2; grid-row:2/);
 ui.state.settingsDetail=""; ui.state.cliDialogOpen=false; fixture.setEnableProbeStatus("ok");
 await click(rowFor("codex").querySelector(".cli-switch"));
@@ -400,7 +400,7 @@ assert(ui.state.settings.providers.codex.enabled && !rowFor("codex").classList.c
 fixture.setEnableFailure("fixture network disconnected"); await click(rowFor("codex").querySelector(".cli-switch"));
 assert($("desktop-feedback").textContent.includes("fixture network disconnected")); assert(!$("desktop-feedback").classList.contains("hidden"));
 fixture.setEnableFailure("");
-await click($("settings-custom-list").querySelector(".custom-name"));
+await click($("settings-custom-list").querySelector(".cli-name"));
 assert.equal(ui.state.settingsDetail,$("settings-custom-providers-body").querySelector(".custom-provider-card").dataset.zone);
 assert(!/^button,a\):focus-visible/m.test(css)); assert(!/@media[^{}]+\{\s*\}/.test(css)); assert(!css.includes(".cli-row.off"));
 assert.match(css,/\.custom-name\s*\{[^}]*text-overflow:ellipsis/);

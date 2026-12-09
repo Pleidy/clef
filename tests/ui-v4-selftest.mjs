@@ -78,12 +78,13 @@ const effort = savedForm.querySelector('[data-effort-select]'); effort.value = "
 const before = requests.filter((item) => item.path === "/api/provider/models").length;
 await savedForm.querySelector('[data-custom-field="baseUrl"]').emit("input");
 assert.equal(ui.state.modelCatalog[savedForm.dataset.zone], undefined);
-assert.equal(effort.value, "", "editing the endpoint invalidates the previous endpoint's model capabilities");
+assert.equal(effort.value, "high", "editing the endpoint preserves the manually configured model capabilities");
 assert.equal(requests.filter((item) => item.path === "/api/provider/models").length, before);
-await savedForm.querySelector('[data-run-mode="direct"]').emit("click");
+savedForm.querySelector('[data-custom-field="runMode"]').value = "direct";
+await savedForm.querySelector('[data-custom-field="runMode"]').emit("change");
 savedForm.querySelector('[data-model-select]').value = "";
 await savedForm.querySelector('[data-action="refresh-zone-models"]').emit("click");
 const pull = JSON.parse(requests.filter((item) => item.path === "/api/provider/models").at(-1).body);
-assert.equal(pull.provider.standard.model, "", "a model list can be fetched before the default model is known");
-assert(ui.state.modelCatalog[savedForm.dataset.zone].models.some((item) => item.id === "pulled-model"));
+assert.equal(pull.provider.modelProfiles[0].model, "", "a model list can be fetched before the default model is known");
+assert(savedForm.querySelectorAll('[data-model-field="id"]').some((item) => item.value === "pulled-model"));
 console.log("PASS UI v4 form: direct capabilities, default-model collection, field errors and no rendered saved API key");

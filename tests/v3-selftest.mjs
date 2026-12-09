@@ -60,9 +60,10 @@ console.log("PASS structured questions: report keywords ignored; dangerous optio
 // Legacy migration, independent Plan/Build values, optional advanced inheritance, and explicit empty strings.
 json(SETTINGS_FILE, { providers: { codex: { model: "legacy", effort: "high", readOnly: true }, claude: { model: "sonnet", effort: "low" } } });
 let settings = readSettings();
-assert.deepEqual(settings.providers.codex.deep, { model: "legacy", effort: "high" });
-assert.deepEqual(settings.providers.codex.deep, settings.providers.codex.standard);
-assert.equal(settings.providers.codex.permissionMode, "read-only");
+assert.equal(settings.providers.codex.modelProfiles.length, 1);
+assert.equal(settings.providers.codex.modelProfiles[0].model, "legacy");
+assert.equal(settings.providers.codex.modelProfiles[0].effort, "high");
+assert.equal(settings.providers.codex.modelProfiles[0].permissionMode, "read-only");
 assert.equal(settings.providers.claude.authMode, "native_env");
 settings = writeSettings({ providers: { codex: { permissionMode: "auto", plan: { model: "plan-model", effort: "high" }, build: { model: "build-model", effort: "low" } } } });
 assert.equal(statSync(SETTINGS_FILE).mode & 0o777, 0o600);
@@ -88,12 +89,12 @@ const [custom, anthropic] = settings.customProviders;
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).provider, "codex");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).effort, "");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id, taskMode: "plan" }).model, "custom-plan");
-assert.equal(resolveSessionOptions({ customProviderId: custom.id }, { existing: resumed }).permissionMode, "read-only");
+assert.equal(resolveSessionOptions({ customProviderId: custom.id }, { existing: resumed }).permissionMode, "auto", "switching to an independent proxy selects its configuration");
 assert.throws(() => resolveSessionOptions({ customProviderId: anthropic.id }, { existing: resumed }), /协议不匹配/);
 assert.throws(() => resolveSessionOptions({ customProviderId: custom.id, model: "" }), /明确指定模型/);
 assert.throws(() => resolveSessionOptions({ provider: "claude", customProviderId: custom.id }));
 writeSettings({ providers: { codex: { permissionMode: "accept-edits", allowMasterOrchestration: false } } });
-assert.equal(resolveSessionOptions({ customProviderId: custom.id }).permissionMode, "accept-edits");
+assert.equal(resolveSessionOptions({ customProviderId: custom.id }).permissionMode, "auto", "proxy permissions are independent after migration");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id, role: "master" }).role, "master");
 writeSettings({ providers: { codex: { permissionMode: "auto", allowMasterOrchestration: true } } });
 assert(!JSON.stringify(sanitizeSettingsForPublic(readSettings())).includes(secret));

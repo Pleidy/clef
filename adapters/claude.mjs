@@ -72,15 +72,15 @@ export function buildCommand({
   customProvider,
   proxyEnv = {},
   model = "",
-  effort = "",
+  effort = "", fast = false, allowMasterOrchestration = true,
   role = "worker",
   isolation = null,
 }) {
   ensureDirs();
   const bin = resolveClaudeBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly });
-  const isMaster = role === "master" && permission !== "read-only";
-  const isWorkerMcp = role === "worker" && permission !== "read-only";
+  const isMaster = allowMasterOrchestration && role === "master" && permission !== "read-only";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker" && permission !== "read-only";
   const mcpConfigPath = isMaster ? ensureMasterMcpFile() : mergedWorkerMcpFile(cwd || process.cwd(), isWorkerMcp, isolation?.repoCwd);
   const args = [
     "-p",
@@ -120,6 +120,12 @@ export function buildCommand({
     args.push("--settings", JSON.stringify({ ...oauthBase, env: { ...oauthBase.env, ...proxyEnv } }));
   }
   else if (Object.keys(proxyEnv).length) args.push("--settings", JSON.stringify({ env: proxyEnv }));
+
+  const settingsIndex = args.indexOf("--settings");
+  const settings = settingsIndex < 0 ? {} : JSON.parse(args[settingsIndex + 1]);
+  settings.fastMode = fast;
+  if (settingsIndex < 0) args.push("--settings", JSON.stringify(settings));
+  else args[settingsIndex + 1] = JSON.stringify(settings);
 
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
@@ -641,7 +647,7 @@ export const descriptor = {
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
     extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
   customProtocols: ["anthropic"],
-  capabilities: { fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
+  capabilities: { fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
     permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
   normalizeProfile: (src, defaults) => {
     const guard = src.proxyGuard || {};

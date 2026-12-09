@@ -1,0 +1,530 @@
+{
+  "codex/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "d21f06e17fe8377a26b9fad10b26d8c721c5cfc0c1773e536677154428e33cff"
+  },
+  "codex/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "d21f06e17fe8377a26b9fad10b26d8c721c5cfc0c1773e536677154428e33cff"
+  },
+  "codex/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "b32773d59b771102e03f3ba7aa5a35eaabdca68ab3977eff0a2bd55a51bc2f75"
+  },
+  "codex/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "ae13bf9cc24dbbc726ea58c291f157475a7b431f570786ab2e43aa42781d0855"
+  },
+  "codex/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "ae13bf9cc24dbbc726ea58c291f157475a7b431f570786ab2e43aa42781d0855"
+  },
+  "codex/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "ee064b4306db8049c911dc98d6156042c61c5a667ae701531cef1f55b9845a39"
+  },
+  "codex/proxy/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "5af6d3946bc3c26fd57ba5f7588a4dd06a7901166a50c47c6db76d22cf5788f0"
+  },
+  "codex/proxy/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "5af6d3946bc3c26fd57ba5f7588a4dd06a7901166a50c47c6db76d22cf5788f0"
+  },
+  "codex/proxy/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "535722bef0b25a608e9523c186577209d5825b946d92f641f4ce14c6aea08c44"
+  },
+  "codex/proxy/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "ba0b5ee908f2c28b35dcad65da6864d241a9f24fd694b3974668563ef578fd82"
+  },
+  "codex/proxy/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "ba0b5ee908f2c28b35dcad65da6864d241a9f24fd694b3974668563ef578fd82"
+  },
+  "codex/proxy/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "4f8c0fef5e59b182f0e7a11567b0cd2060652f619a29c0dadd51a97b7b1db3b8"
+  },
+  "claude/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "6cb4de593b61ce8da4fa39b75e183db49b2f97a620463d2afd2f4e5abd505736"
+  },
+  "claude/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "6cb4de593b61ce8da4fa39b75e183db49b2f97a620463d2afd2f4e5abd505736"
+  },
+  "claude/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "62afd9f0b7b113ae4a06edf13ae0c32779f632d4c3eeed88b085a85982412cb8"
+  },
+  "claude/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "22770033655e9811a40d51b4fc76eb518eeae89991a64c31f9b51953ffb0909c"
+  },
+  "claude/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "22770033655e9811a40d51b4fc76eb518eeae89991a64c31f9b51953ffb0909c"
+  },
+  "claude/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "3ec751096acde226c8358d34f5b2fc3e106a7a9c2fb765f9617c098cb4b2a2d4"
+  },
+  "claude/proxy/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "ba12542ae02f5da627b88e8e80209b1d80c01e16900f7825bcb9714e1adec34f"
+  },
+  "claude/proxy/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "ba12542ae02f5da627b88e8e80209b1d80c01e16900f7825bcb9714e1adec34f"
+  },
+  "claude/proxy/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "e2c64ab396a6c7dba8d20ee76e84791299dda818080e78ace20a26a195d72fc7"
+  },
+  "claude/proxy/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "2aa7f430e75031caf5d6111e0be205009d88b8d9d73350fde3435799ab19c974"
+  },
+  "claude/proxy/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": true,
+    "argvEnvSha256": "2aa7f430e75031caf5d6111e0be205009d88b8d9d73350fde3435799ab19c974"
+  },
+  "claude/proxy/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "81153d49ace8e12513df355d7387d0fda6311c7968851acadee1a275308c004b"
+  },
+  "antigravity/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "5891a516ec540b17ca0d1416f5a841ae0cbff0a4efe5e361a0f3b3581b9cb1ef"
+  },
+  "antigravity/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "5891a516ec540b17ca0d1416f5a841ae0cbff0a4efe5e361a0f3b3581b9cb1ef"
+  },
+  "antigravity/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "e073e5490f5dc34c2cbc8873e05463406636ed4ca982457fae077ddeb4fb5afe"
+  },
+  "antigravity/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "7f4638be96567b1f937e7445f65d0a2a2cc8bb12461742af51edc12283a6a487"
+  },
+  "antigravity/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "7f4638be96567b1f937e7445f65d0a2a2cc8bb12461742af51edc12283a6a487"
+  },
+  "antigravity/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "d2d97fecfa52a31771ff2a580ec978917f3a03c4718e77c4124380c30ede4715"
+  },
+  "opencode/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "e4e51947c86502a89e086c0f2c98e8314f7bdda84cff798fbfde8d618222a037"
+  },
+  "opencode/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "e4e51947c86502a89e086c0f2c98e8314f7bdda84cff798fbfde8d618222a037"
+  },
+  "opencode/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "4ceb025b1dc09ddbbf0ac01e3b0a1fd54e74233cbd6197653c7edd41c9c6a188"
+  },
+  "opencode/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "4a6429c46b9d19921f0f5256f157e1bf51c07e919acabbafe0478c600f9485dc"
+  },
+  "opencode/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "4a6429c46b9d19921f0f5256f157e1bf51c07e919acabbafe0478c600f9485dc"
+  },
+  "opencode/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "ceb023a5e8a33d0763b20c7e9e773d5372769d04098216a99a351c517d00d0b6"
+  },
+  "opencode/proxy/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "808269822d50e23d4370adf4059f3f7404c8921a1caa68662bd0efc670c023f3"
+  },
+  "opencode/proxy/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "808269822d50e23d4370adf4059f3f7404c8921a1caa68662bd0efc670c023f3"
+  },
+  "opencode/proxy/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "c33b12ef345d97971446e6efd336e271bc75b786a650436eaf807934811f25f6"
+  },
+  "opencode/proxy/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "2fc470985a84feb6365ede7752d84f626b2d0e72202bcd15c9010905628b4958"
+  },
+  "opencode/proxy/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "2fc470985a84feb6365ede7752d84f626b2d0e72202bcd15c9010905628b4958"
+  },
+  "opencode/proxy/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "229b9cafb494dbdf84c0848829877dfefaeb19ab844efa3d2d55359c0eec48ee"
+  },
+  "pi/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "07d665b14e2d6010c97705cd07f521e7549774e0d60a2432e90d68de9953c38d"
+  },
+  "pi/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "07d665b14e2d6010c97705cd07f521e7549774e0d60a2432e90d68de9953c38d"
+  },
+  "pi/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "1c0badfe347d58e78d496686b0c093c7940e325dfdb3ebe1406e168c3fd4f046"
+  },
+  "pi/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "f60098476569971c7ab4b23d0218a315a280125509451a58da51c5de8337749f"
+  },
+  "pi/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "f60098476569971c7ab4b23d0218a315a280125509451a58da51c5de8337749f"
+  },
+  "pi/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "562673b78089bae9abebc66210a1543b74596c6fb13cb27c149ee65b6a252611"
+  },
+  "pi/proxy/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "ccb0aa66589f09f7655d6a89ca0c86864b1f7f39001fb30a0b08da2b505779dd"
+  },
+  "pi/proxy/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "ccb0aa66589f09f7655d6a89ca0c86864b1f7f39001fb30a0b08da2b505779dd"
+  },
+  "pi/proxy/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "a7d9f0bcafcd6970faf94613e25dea7a0ef76686a5a499971c19bb41118a7f17"
+  },
+  "pi/proxy/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "edf350598424fa7da943e5a5c0478ea7b495aa8bccdc326aee59c3470bd31285"
+  },
+  "pi/proxy/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "edf350598424fa7da943e5a5c0478ea7b495aa8bccdc326aee59c3470bd31285"
+  },
+  "pi/proxy/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "2fc6c98b4f06472268a30b006f3b9d32014d7a47b125cdd3a49efc821fd193c2"
+  },
+  "dsh/native/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "429be5ef163918c53e292193e574838a28f55231fc64bb9e35777599e73ff5be"
+  },
+  "dsh/native/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "429be5ef163918c53e292193e574838a28f55231fc64bb9e35777599e73ff5be"
+  },
+  "dsh/native/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "21f9ddbb4584a6b017aeae70896d241522e790b6928e05da3d78fb1594f8fa62"
+  },
+  "dsh/native/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "fdc2fae46c44b2fbb8ee65b16d830fbebb25fa5337afd0a3969e257208d93a7c"
+  },
+  "dsh/native/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "fdc2fae46c44b2fbb8ee65b16d830fbebb25fa5337afd0a3969e257208d93a7c"
+  },
+  "dsh/native/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "9d35b2f2f26bb22c61c1d72bb58eec8593d386a2e073f98a8bf7bf18baf113f5"
+  },
+  "dsh/proxy/default": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "a48f0753d126a214ab28ed4ddaccbe1ac8953da5efcf7c8ff1315a594c253dc6"
+  },
+  "dsh/proxy/standard": {
+    "profile": "default",
+    "model": "fixture-default",
+    "effort": "low",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "a48f0753d126a214ab28ed4ddaccbe1ac8953da5efcf7c8ff1315a594c253dc6"
+  },
+  "dsh/proxy/deep": {
+    "profile": "deep",
+    "model": "fixture-deep",
+    "effort": "high",
+    "permissionMode": "auto",
+    "fast": false,
+    "argvEnvSha256": "ab1e295a9d86f3e6e2af3526dfdf8879c694ea9f5ede4036d279fa48325b313c"
+  },
+  "dsh/proxy/alias": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "d6dd7cd6aaaadf02866233f828e7b0c477fc7ac6ad418b3495153e1363f0d23d"
+  },
+  "dsh/proxy/profileWins": {
+    "profile": "orchestrator",
+    "model": "fixture-orchestrator",
+    "effort": "high",
+    "permissionMode": "accept-edits",
+    "fast": false,
+    "argvEnvSha256": "d6dd7cd6aaaadf02866233f828e7b0c477fc7ac6ad418b3495153e1363f0d23d"
+  },
+  "dsh/proxy/override": {
+    "profile": "orchestrator",
+    "model": "explicit-model",
+    "effort": "low",
+    "permissionMode": "turbo",
+    "fast": false,
+    "argvEnvSha256": "0546fc06b2c34414e837e0c253162925fee6dc8047dfb2bafbf4f526fc1afea0"
+  }
+}

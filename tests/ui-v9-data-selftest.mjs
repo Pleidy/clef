@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+/** v9 migration/options/queue integration. Every CLI and state path is a temporary fixture. */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import { createServer } from "node:net";
+import { createHash } from "node:crypto";
+import { installFakeClis } from "./fixtures/environment.mjs";
+
+const root = mkdtempSync(join(os.tmpdir(), "clef-v9-data-"));
+os.homedir = () => root; syncBuiltinESMExports();
+Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), CODEX_HOME: join(root, ".codex"),
+  CLEF_CODEX_HOME: join(root, "codex-home"), BRIDGE_CODEX_HOME: join(root, "codex-home"),
+  CLAUDE_CONFIG_DIR: join(root, ".claude"), CLEF_UPDATER_DISABLED: "1" });
+installFakeClis(root);
+const reservation = createServer(); await new Promise((r) => reservation.listen(0, "127.0.0.1", r));
+process.env.AGENT_BRIDGE_PORT = String(reservation.address().port); await new Promise((r) => reservation.close(r));
+const store = await import("../core/store.mjs"), runner = await import("../core/runner.mjs");
+const { validateSettingsUpdate, buildSingleDetail, server } = await import("../monitor/server.mjs");
+const { PROVIDER_IDS, getAdapter, driversForProtocol } = await import("../adapters/index.mjs");
+const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
+const { normalizeModelProfiles } = await import("../core/model-profiles.mjs");
+const profile = (id, alias, model, effort, fast = false, permissionMode = "auto") => ({ id, alias, model, effort, fast, permissionMode, guardrails: { enabled: true, text: `配置约束 ${alias}` } });
+const presets = [profile("default", "默认", "fixture-default", "low"), profile("deep", "深度", "fixture-deep", "high"), profile("orchestrator", "编排模型", "fixture-orchestrator", "high", true, "accept-edits")];
+const legacy = { providers: {
+  codex: { enabled: true, standard: { model: "fixture-default", effort: "low" }, deep: { model: "fixture-default", effort: "low" }, permissionMode: "turbo", binPath: "/ignored", defaultCwd: "/ignored", guardrails: { enabled: true, text: "保留规则" } },
+  claude: { enabled: true, build: { model: "sonnet", effort: "medium" }, plan: { model: "opus", effort: "high" }, permissionMode: "read-only", guardrails: { enabled: false, text: "旧规则" }, authMode: "oauth", proxyGuard: { enabled: false } },
+  antigravity: { enabled: true, model: "gemini-fixture", effort: "medium", deep: { effort: "high" }, permissionMode: "turbo" },
+}, customProviders: [{ id: "proxy", name: "opencodego", defaultDriver: "codex", protocol: "openai", baseUrl: "https://fixture.invalid", apiKey: "fixture-only-key", standard: { model: "proxy-model", effort: "" }, deep: { model: "", effort: "" }, guardrails: { enabled: true, text: "" }, models: ["proxy-model"] }] };
+const migrated = store.normalizeSettings(legacy);
+assert.equal(migrated.providers.codex.modelProfiles.length, 1);
+for (const id of ["claude", "antigravity"]) assert.deepEqual(migrated.providers[id].modelProfiles.map((p) => [p.id, p.alias]), [["default", "默认"], ["deep", "深度"]]);
+assert(migrated.providers.claude.modelProfiles.every((p) => p.permissionMode === "read-only" && p.guardrails.text === "旧规则" && !p.guardrails.enabled));
+for (const p of Object.values(migrated.providers)) { assert(!Object.hasOwn(p, "binPath")); assert(!Object.hasOwn(p, "defaultCwd")); }
+assert.deepEqual(migrated.customProviders[0].modelProfiles.map((p) => [p.model, p.effort, p.permissionMode, p.guardrails.text]), [["proxy-model", "", "turbo", ""], ["", "", "turbo", ""]]);
+assert.deepEqual(migrated.customProviders[0].models, [{ id: "proxy-model", label: "proxy-model", contextWindow: null, efforts: [] }]);
+assert.equal(migrated.customProviders[0].enabled, true);
+assert.deepEqual(store.normalizeSettings(migrated), migrated);
+assert(!JSON.stringify(store.sanitizeSettingsForPublic(migrated)).includes("fixture-only-key"));
+const path = join(root, "migration.json"); writeFileSync(path, JSON.stringify(legacy));
+const before = readFileSync(path, "utf8"); store.readSettings(path); assert.equal(readFileSync(path, "utf8"), before, "migration read does not write already-enabled legacy settings");
+console.log("PASS v9 migration: legacy tiers/top-level, shared constraints, independent proxy values/empty strings, model records, stable ids and idempotency");
+
+let settings = store.writeSettings({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true, modelProfiles: presets }])) });
+const resolve = (input = {}, existing = null) => runner.resolveSessionOptions({ provider: "codex", ...input }, { settings, existing });
+assert.equal(resolve({ modelProfile: " 编 排 模 型 " }).model, "fixture-orchestrator");
+assert.equal(resolve({ modelProfile: "orchestrator", modelTier: "deep" }).modelProfileId, "orchestrator");
+assert.equal(resolve({ modelTier: "deep" }).modelProfileId, "deep");
+assert.equal(resolve({ modelTier: "standard" }).modelProfileId, "default");
+assert.equal(resolve({}, { provider: "codex", taskMode: "plan", model: "legacy-model" }).modelTier, "deep");
+assert.equal(resolve({ modelProfile: "编排模型", model: "", effort: "", fast: false }).fast, false);
+assert.equal(resolve({ modelProfile: "编排模型", model: "", effort: "", fast: false }).model, "");
+const prior = { provider: "codex", sessionRole: "master", ...resolve({ modelProfile: "编排模型" }), requestedModel: "override-model", requestedEffort: "max", permissionMode: "turbo" };
+const edited = structuredClone(settings); edited.providers.codex.modelProfiles = [profile("default", "默认", "changed-default", "low")];
+const retained = runner.resolveSessionOptions({}, { settings: edited, existing: prior });
+assert.equal(retained.model, "override-model"); assert.equal(retained.effort, "max"); assert.equal(retained.fast, true); assert.equal(retained.permissionMode, "turbo"); assert.equal(retained.modelProfileId, "orchestrator");
+assert.deepEqual(retained.guardrails, prior.guardrails);
+assert.equal(runner.resolveSessionOptions({ modelTier: "deep" }, { settings: edited, existing: prior }).model, "changed-default");
+assert.throws(() => resolve({ modelProfile: "不存在" }), /可用别名.*编排模型/);
+assert.throws(() => validateSettingsUpdate({ providers: { codex: { modelProfiles: [presets[0], profile("a", "编排 模型", "", ""), profile("b", "编 排模型", "", "")] } } }), /别名/);
+assert.throws(() => store.writeSettings({ providers: { codex: { modelProfiles: presets.slice(1) } } }), /默认/);
+const custom = { ...migrated.customProviders[0], modelProfiles: [profile("default", "默认", "proxy-model", "", false, "accept-edits")] };
+settings = store.writeSettings({ customProviders: [custom] });
+settings.providers.codex.modelProfiles[0].permissionMode = "read-only";
+assert.equal(resolve({ customProviderId: "proxy" }).permissionMode, "accept-edits");
+settings.customProviders[0].enabled = false;
+assert.throws(() => resolve({ customProviderId: "proxy" }), /尚未启用/);
+assert.equal(resolve({}, { ...prior, customProviderId: "proxy" }).permissionMode, "turbo");
+settings.customProviders[0].enabled = true;
+assert.equal(resolve({ provider: "opencode", customProviderId: "proxy" }).provider, "opencode");
+const independentNew = store.writeSettings({ providers: { codex: { enabled: true, permissionMode: "turbo" } },
+  customProviders: [{ id: "new-proxy", name: "新建代理端", protocol: "openai-responses", defaultDriver: "codex", baseUrl: "https://fixture.invalid", apiKey: "fixture-new-proxy" }] }, join(root, "new-proxy.json"));
+assert.equal(independentNew.customProviders[0].modelProfiles[0].permissionMode, "auto", "new proxy defaults do not inherit the driver permission");
+console.log("PASS v9 resolver: alias/tier precedence, explicit empty/false, profile reset, immutable resume, enabled state and alternate compatible drivers");
+
+for (const provider of PROVIDER_IDS) {
+  for (const fast of [false, true]) {
+    for (const mode of provider === "codex" ? ["new", "resume", "fork"] : ["new", "resume"]) {
+      const result = await prepareWorkerCommand(getAdapter(provider), { provider, fast, mode, role: "worker", permissionMode: "auto", model: "fixture-model", effort: "high", cwd: root, nativeSessionId: "fixture-native", prompt: "fixture" }, {
+        settingsReader: () => settings, parentEnv: { PATH: process.env.PATH }, checkSettingsMode() {},
+        run: async () => ({ stdout: provider === "opencode" ? "1.2.9" : provider === "dsh" ? "0.2.2-rc.5" : '{"loggedIn":true,"authMethod":"claude.ai"}' }), proxyCheck: async () => ({ env: {} }),
+      });
+      if (provider === "codex") assert(result.cmdSpec.args.includes(`service_tier="${fast ? "fast" : "default"}"`));
+      if (provider === "claude") {
+        const config = JSON.parse(result.cmdSpec.args[result.cmdSpec.args.indexOf("--settings") + 1]);
+        assert.equal(config.fastMode, fast);
+      }
+      if (provider === "dsh") {
+        const patch = JSON.parse(readFileSync(result.cmdSpec.args[result.cmdSpec.args.indexOf("--patch") + 1], "utf8"));
+        assert.equal(patch.find((p) => p.id === "session-log-deepseek").config.enabled, false);
+        assert.equal(patch.find((p) => p.id === "session-telemetry-otel").config.mode, "DISABLED");
+      }
+    }
+  }
+}
+for (const authMode of ["oauth", "native_env"]) {
+  const config = { providers: { claude: { ...settings.providers.claude, authMode, proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } }, customProviders: [custom] };
+  for (const customProviderId of ["", "proxy"]) {
+    const proxy = { ...custom, protocol: "anthropic", defaultDriver: "claude" }; config.customProviders = [proxy];
+    const result = await prepareWorkerCommand(getAdapter("claude"), { provider: "claude", mode: "new", fast: true, cwd: root, model: "fixture-model", prompt: "fixture", customProviderId }, { settingsReader: () => config, parentEnv: {}, checkSettingsMode() {}, run: async () => ({ stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' }), proxyCheck: async () => ({ env: { HTTPS_PROXY: "http://127.0.0.1:7897" } }) });
+    const json = JSON.parse(result.cmdSpec.args[result.cmdSpec.args.indexOf("--settings") + 1]); assert.equal(json.fastMode, true); assert.equal(json.env.HTTPS_PROXY, "http://127.0.0.1:7897");
+    if (customProviderId || authMode === "oauth") assert.equal(typeof json.apiKeyHelper, "string");
+    assert(!JSON.stringify(result.cmdSpec.args).includes("fixture-only-key"));
+  }
+}
+console.log("PASS v9 argv/config: six fake drivers, Codex new/resume/fork fast/default, merged Claude fastMode/auth/proxy, no secret argv");
+
+// Keep the resolved configuration and argv/env fingerprint together for every driver/route.
+const snapshots = {}, { APP_ROOT } = await import("../core/store-base.mjs");
+const cases = { default: {}, standard: { modelTier: "standard" }, deep: { modelTier: "deep" },
+  alias: { modelProfile: "编 排 模 型" }, profileWins: { modelProfile: "编排模型", modelTier: "standard" },
+  override: { modelProfile: "编排模型", model: "explicit-model", effort: "low", permissionMode: "turbo", fast: false } };
+for (const provider of PROVIDER_IDS) {
+  const protocol = provider === "claude" ? "anthropic" : "openai-responses";
+  for (const route of ["native", ...(driversForProtocol(protocol).includes(provider) ? ["proxy"] : [])]) {
+    const cfg = store.normalizeSettings({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true, modelProfiles: presets }])),
+      customProviders: [{ ...custom, protocol, defaultDriver: provider, modelProfiles: presets }] });
+    for (const [name, input] of Object.entries(cases)) {
+      const resolved = runner.resolveSessionOptions({ provider, ...(route === "proxy" ? { customProviderId: "proxy" } : {}), ...input }, { settings: cfg });
+      const prepared = await prepareWorkerCommand(getAdapter(provider), { ...resolved, mode: "new", sessionId: "fixture-snapshot", cwd: root, prompt: "fixture snapshot" }, {
+        settingsReader: () => cfg, parentEnv: { PATH: "/fixture/bin" }, checkSettingsMode() {}, proxyCheck: async () => ({ env: {} }),
+        run: async () => ({ stdout: provider === "opencode" ? "1.2.9" : provider === "dsh" ? "0.2.2-rc.5" : '{"loggedIn":true,"authMethod":"claude.ai"}' }),
+      });
+      const payload = JSON.stringify({ cmdSpec: { ...prepared.cmdSpec, bin: "$BIN" }, childEnv: prepared.childEnv })
+        .replaceAll(root, "$ROOT").replaceAll(process.execPath, "$NODE").replaceAll(APP_ROOT, "$APP_ROOT").replace(/worker-claude-[a-f0-9]{12}-mcp/g, "worker-claude-$CWD-mcp");
+      snapshots[`${provider}/${route}/${name}`] = { profile: resolved.modelProfileId, model: resolved.model, effort: resolved.effort,
+        permissionMode: resolved.permissionMode, fast: resolved.fast, argvEnvSha256: createHash("sha256").update(payload).digest("hex") };
+    }
+  }
+}
+const snapshotFile = new URL("./fixtures/provider-v9-options.json", import.meta.url);
+if (process.argv.includes("--record-fixtures")) { writeFileSync(snapshotFile, JSON.stringify(snapshots, null, 2) + "\n"); process.exit(0); }
+assert.deepEqual(snapshots, JSON.parse(readFileSync(snapshotFile, "utf8")));
+console.log(`PASS v9 argv/env snapshots: ${Object.keys(snapshots).length} native/proxy cases across six drivers`);
+
+await new Promise((r) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", r));
+const lines = () => existsSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl")) ? readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) : [];
+const until = async (fn, label) => { const end = Date.now() + 45000; while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 40)); } throw new Error(label); };
+const completed = (id) => until(() => store.readLiveState(id)?.status === "completed", `finish ${id}`);
+try {
+  store.writeSettings({ providers: { codex: { modelProfiles: presets } } });
+  const started = await runner.startWorkerSession({ provider: "codex", role: "master", cwd: root, prompt: "FIXTURE_GATE v9 参数队列", modelProfile: "编排模型" }); assert(started.ok, started.error);
+  await until(() => store.readLiveState(started.sessionId)?.status === "running", "initial running");
+  await runner.queueSessionMessage({ sessionId: started.sessionId, prompt: "参数相同第一条", modelProfile: "默认", fast: false });
+  await runner.queueSessionMessage({ sessionId: started.sessionId, prompt: "参数相同第二条", modelProfile: "默认", fast: false });
+  await runner.queueSessionMessage({ sessionId: started.sessionId, prompt: "参数不同第三条", modelProfile: "编排模型", model: "queued-override", effort: "high", permissionMode: "turbo", fast: true });
+  const queue = store.readQueuedMessages(started.sessionId); assert(queue.every((q) => q.options && typeof q.options.fast === "boolean"));
+  store.writeSettings({ providers: { codex: { modelProfiles: [presets[0]] } } });
+  writeFileSync(join(process.env.CLEF_FIXTURE_DIR, `${started.sessionId}.release`), "go");
+  await until(() => lines().filter((x) => x.session === started.sessionId).length === 3 && store.readLiveState(started.sessionId)?.status === "completed", "ordered snapshots");
+  const calls = lines().filter((x) => x.session === started.sessionId);
+  assert(calls[1].prompt.includes("参数相同第一条\n\n参数相同第二条")); assert(!calls[1].prompt.includes("第三条"));
+  assert(calls[1].args.includes('service_tier="default"')); assert(calls[2].args.includes('service_tier="fast"')); assert(calls[2].args.includes("queued-override"));
+  const meta = store.getSessionMeta(started.sessionId); assert.equal(meta.modelProfileId, "orchestrator"); assert.equal(meta.requestedModel, "queued-override"); assert.equal(meta.fast, true);
+  const detail = (await buildSingleDetail(started.sessionId)).session;
+  assert.equal(detail.modelProfileId, "orchestrator"); assert.equal(detail.fast, true);
+  assert.equal(detail.turns.at(-1).fast, true); assert.equal(detail.turns.at(-1).modelProfileId, "orchestrator");
+  const events = readFileSync(store.eventsPath(started.sessionId), "utf8").split("\n").filter(Boolean).map(JSON.parse).filter((e) => e.type === "turn_start");
+  assert.equal(events.at(-1).modelProfileId, "orchestrator"); assert.equal(events.at(-1).permissionMode, "turbo"); assert.equal(events.at(-1).fast, true);
+  const immediate = await runner.startWorkerSession({ provider: "codex", role: "master", cwd: root, prompt: "FIXTURE_GATE v9 立即重发" }); assert(immediate.ok, immediate.error);
+  await until(() => store.readLiveState(immediate.sessionId)?.status === "running", "immediate running");
+  await runner.queueSessionMessage({ sessionId: immediate.sessionId, prompt: "立即重发新参数", immediate: true, model: "immediate-model", effort: "high", permissionMode: "turbo", fast: true });
+  await until(() => lines().filter((x) => x.session === immediate.sessionId).length === 2 && store.readLiveState(immediate.sessionId)?.status === "completed", "immediate snapshot");
+  assert(lines().filter((x) => x.session === immediate.sessionId).at(-1).args.includes("immediate-model"));
+  const old = await runner.startWorkerSession({ provider: "codex", role: "master", cwd: root, prompt: "FIXTURE_GATE v9 旧队列", model: "legacy-model", fast: false }); assert(old.ok, old.error);
+  await until(() => store.readLiveState(old.sessionId)?.status === "running", "legacy running");
+  store.enqueueMessage(old.sessionId, { prompt: "没有参数的旧队列" });
+  writeFileSync(join(process.env.CLEF_FIXTURE_DIR, `${old.sessionId}.release`), "go");
+  await until(() => lines().filter((x) => x.session === old.sessionId).length === 2 && store.readLiveState(old.sessionId)?.status === "completed", "legacy continuation");
+  assert(lines().filter((x) => x.session === old.sessionId).at(-1).args.includes("legacy-model"));
+  store.writeSettings({ providers: { codex: { modelProfiles: presets } } });
+  const batch = await runner.startBatch({ provider: "codex", cwd: root, taskIntent: "analysis", modelTier: "standard", modelProfile: "编排模型", fast: true, maxParallel: 2, tasks: [{ prompt: "批次默认参数" }, { prompt: "任务级参数覆盖", modelTier: "standard", model: "task-model", fast: false }, { prompt: "旧任务档位覆盖批次档位", taskMode: "plan" }] });
+  assert(batch.ok, batch.error);
+  await until(() => store.readJsonSafe(store.batchPath(batch.batch.id)).tasks.every((t) => ["done", "completed"].includes(t.state)), "batch snapshots");
+  const tasks = store.readJsonSafe(store.batchPath(batch.batch.id)).tasks;
+  assert.equal(tasks[0].modelProfileId, "orchestrator"); assert.equal(tasks[0].fast, true); assert.equal(tasks[1].modelProfileId, "default"); assert.equal(tasks[1].fast, false);
+  assert.equal(tasks[2].modelProfileId, "deep");
+  assert(lines().find((x) => x.session === tasks[1].sessionId).args.includes("task-model"));
+  console.log("PASS v9 fake process/API: queue snapshot/coalescing/order, deleted profiles, old text queue, immediate resend, batch overrides and turn metadata");
+} finally { await new Promise((r) => server.close(r)); }

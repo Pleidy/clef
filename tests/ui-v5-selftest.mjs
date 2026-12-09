@@ -46,9 +46,9 @@ for (const row of cliRows) {
   assert(menu.querySelector('[data-cli-action="detect"]') && menu.querySelector('a'));
   assert.equal(row.querySelector('.cli-switch').disabled, undefined);
 }
-assert.equal(table.querySelector('.cli-provider[data-provider="codex"]').querySelector('.cli-main-action').textContent, '更新');
-assert(table.querySelector('.cli-provider[data-provider="codex"]').querySelector('.cli-version').textContent.includes('→ v0.174.0'));
-assert.equal($("settings-custom-list").querySelector('.cli-custom-card').children.length, 3);
+assert.equal(table.querySelector('.cli-provider[data-provider-key="cli-codex"]').querySelector('.cli-main-action').textContent, '更新');
+assert(table.querySelector('.cli-provider[data-provider-key="cli-codex"]').querySelector('.cli-version').textContent.includes('→ v0.174.0'));
+assert.equal($("settings-custom-list").querySelector('.cli-custom-card').children.length, 5);
 console.log("PASS UI v5 settings: both tables have five cells; install/update only, empty primary slot, visible details, detect/docs in native details, switches labelled without duplicate text, Escape returns focus, outside click closes, detect reuses the existing API");
 
 const master = { ...base, sessionId: 'v5-master', masterSessionId: 'v5-master', sessionRole: 'master', status: 'running', workflowStage: 'execute', runId: 'v5-round', turnStartedAtMs: now - 90000 };

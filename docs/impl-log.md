@@ -939,3 +939,33 @@ tests/workspace-selftest.mjs
 - 真实 headless 验证：1440×900 与 1320×900 下抬头 48px、详情条 110px、整页不滚动；50/100/120/150% 画布和详情条外框位置一致，超出仅在画布内部滚动；适应不超过 100%；两处视图切换、侧栏展开、历史下拉、右侧问题、目录入口与原页面骨架正常。原生 Enter 一次发送、主会话路由无箭头、运行中只有轮次头部计时、中断后固定用时、最近目录过滤通过，0 JS 异常。
 - 逐张检查最终浅/深中控、历史下拉、桌面聊天完成/运行及目录菜单截图；未见错位、文字溢出或页面滚动。截图位于 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-ui-smoke-data-ORMi94/screenshots/`。目录菜单中非 Git 路径的项目名「无」已改用文件夹名显示，并通过前端定向断言确认。
 - 修改脚本语法与 `git diff --check` 通过。无 commit/push，未重启生产 43917；真实 Codex/Antigravity 聊天及 Antigravity 真机 MCP 环境继承验收按「不跑真实 CLI」约束留给主会话重启后进行，无实施业务取舍待确认。
+
+## 2026-12-09 · 已确认方案与 UI v9 全量实施
+
+- 依据最新版 `docs/clef-v9-plan.md` 与 `docs/design/ui-v9/` 的 10 张批准设计图，实施第 1–9 项及 8.1–8.15。详细配置保持「保存配置」手动保存；原有启用开关即时保存保留，统一保存反馈、未保存提示和代理端草稿隔离。按数据/派发、聊天/中控、设置/外观顺序完成。
+- 数据文件：新增 `core/model-profiles.mjs`；修改 `core/{store,runner,worker-exec,direct-api,models,provider-test,shell}.mjs`。配置变为稳定 id、中文别名与独立字段；旧 standard/build → 默认，差异 deep/plan → 深度；旧路径/目录值丢弃，权限/约束复制。代理端保留自身显式空值与原有密钥，模型字符串升级为记录，新增 enabled；新代理端默认权限独立于驱动，旧代理端仅迁移时固化原来生效的权限。
+- 派发文件：`adapters/{codex,claude,opencode,pi,dsh}.mjs`、`mcp/server.mjs`、`cli.mjs`、`monitor/server.mjs`。贯通配置别名/id、model_tier 兼容和显式 model/effort/permission/fast 覆盖；普通续接保持上一轮快照，配置后来修改/删除不影响已有轮次；batch 任务级覆盖批次级（含旧 taskMode），review 无显式选择时用 deep/默认。job/live/meta/turn_start/会话 API 带参数，区分请求模型与 CLI 报告模型。
+- 三条发送路径保存同一组参数。队列项在入队时解析并保存配置快照，只合并参数相同的连续项，不同项顺序续接；旧文本队列兼容。Codex new/resume/fork 显式传 `service_tier="fast"/"default"`；Claude 将 fastMode 合并进现有 settings JSON；其余四端不声明支持、不显示开关。已有嵌套额度与终止逻辑保持，dsh 上传策略默认关闭。
+- 页面文件：`monitor/{app.js,index.html,styles.css}`。桌面主会话统一进入聊天页并保留三段切换；外部主会话两段切换；中控历史轮次移到第二行，抬头 48px；输入卡、选择器、原生 Enter/IME、URL、逐会话草稿/滚动和旧请求隔离完成。列表、中控、执行端行和更新弹窗复用节点，保留焦点、展开及选中文字；新聊天先显示再补异步数据。
+- 设置页保持全宽与 208px 自身导航；官方标志、相同列宽、首检/最新版动画和两阶段完成计数；执行端命名配置及级别设置；代理端稳定 UUID、模型表编辑/拖拽/合并、独立启停、保存后留在详情、重置/移除草稿关闭详情。已保存 Key 不回传明文，空输入使用替换占位，只有本次新输入才显示显隐；启用与红色移除按钮分开。侧栏顶端新聊天/收起，底端设置/版本入口。
+- 标志固定为 `@lobehub/icons-static-svg@1.107.0` 六个 SVG，内联在 providerMark，版权/MIT 原文在新增 `monitor/ICONS-LICENSE`；没有运行依赖、静态图标路由或图标网络请求。为各显示位置分配稳定的 SVG 引用 id，解决隐藏副本抢占渐变/蒙版导致 Codex 空白、Antigravity 方块的问题；去除 aria-hidden 标志的冗余 title 文本。
+
+本机设置仅只读演算（未把迁移结果写回 `~/.clef/state/settings.json`）：
+
+| 执行端 | 生成配置 | 模型 / 强度 | 保留权限 |
+| --- | --- | --- | --- |
+| Codex | 默认 | gpt-6.1-sol / max | auto |
+| Claude | 默认；深度 | claude-sonnet-5-5 / max；claude-opus-5-5 / high | auto，两份约束一致 |
+| Antigravity | 默认；深度 | gemini-4-neon / medium；同模型 / high | turbo，两份约束一致 |
+| OpenCode、pi、dsh | 各一份默认 | 空值，跟随 CLI | auto，原停用状态保留 |
+| 现有 Codex 代理端 | 默认；深度 | deepseek-v4.1-flash / 空；显式空模型 / 空 | auto，独立空约束保留；36 个模型升级 |
+
+- 演算重复归一化幂等，读取前后原文件字节不变；报告只含配置元信息，不含密钥或约束正文：`docs/design/ui-v9/implementation/migration-audit.json`。所有迁移写入测试使用临时目录。
+- 新增 `tests/ui-v9-data-selftest.mjs`、`tests/ui-v9-selftest.mjs`、`tests/fixtures/{chrome,ui-v9-demo}.mjs` 与 `provider-v9-options.json`。66 组 v9 原生/代理 argv/env 指纹覆盖六端、别名、档位、覆盖及 fast；Codex 三种模式、Claude 认证/代理合并另有断言；真实假 CLI 进程验证队列合并/顺序、删除配置后的快照、旧队列、立即重发、batch 和事件/API 字段。
+- 同步旧测试：`clean-mac`、`desktop`、`desktop-ui`、`phase-two`、`provider-enable`、`provider-equivalence`、`provider-migration`、`registry`、`ui-v3/v4/v5/v6/v6-hub/v7/v8`、`v3`、`workspace`；更新 `provider-equivalence-nested.json`。`provider-stage4-snapshots.json` 已重新生成核对，内容不变。工具 schema 新字段令长度预算由 11000 调为 12000，未增加工具门禁。
+- 全量回归只执行一次：`CLEF_TEST_CHROME_ALLOW=1 CLEF_TEST_CHROME_BIN=/private/tmp/clef-installation-chrome-umvs1jyz/chrome-headless-shell-mac-arm64/chrome-headless-shell node tests/run-regressions.mjs all`。首轮 22/37 通过；失败项定向修复后逐脚本补跑，累计 **37/37 个脚本、212 组 PASS、0 阻塞**。全量原始报告 `/var/folders/c0/mlyyr0l56lzgdqh9v7t4gp900000gn/T/clef-all-mxEnPx/results.json`；各脚本最终报告索引在 `docs/design/ui-v9/implementation/regressions.json`，保留首次失败记录。
+- 修复回归暴露的真实问题：工具条移动后的缩放查找位置；启动时未加载聊天配置；重排节点后的选区/焦点保留；执行端整行点击误拦截原生 ⋯/文档链接；重检保留已知版本且不误称未检测版本为最新；新建页保留模型记忆并从默认配置读取权限/强度；SVG 引用冲突。旧用例按配置结构、默认聊天入口、第二行历史与统一五列更新，精简模拟 DOM 的节点复用由真实 Chrome 自测补证。
+- 实现截图为 `docs/design/ui-v9/implementation/01-master-chat.png`、`02-composer-pickers.png`、`03-master-hub.png`、`04-external-hub.png`、`05-settings-executors.png`、`06-executor-detail.png`、`07-proxy-detail.png`、`08-new-chat.png`、`08b-new-chat-profiles.png`、`09-master-chat-dark.png`；对应条目/要点见该目录 README。原批准 PNG 未改动。全部 1440×900 CSS px、@2x，逐张检查；抽屉/弹层/头部按钮无视口外溢，08/08b 不挡大标题，浅/深标志清晰，0 JS 异常。浏览器验证了更新弹窗打开/更新/关闭三个阶段背景滚动不变。
+- 与静态示例的差异：保留原有模型搜索、自定义输入、直接 API 方式；长菜单可滚动；代理端列出全部启用的兼容驱动；未知服务商不虚构获取 Key 链接；上下文窗口编辑框显示完整整数。检测状态、用量和焦点来自测试数据，未把静态示例写成产品默认值；无功能方案偏离。
+- 未 commit/push，分支仍为 `clef/v1.1-ui-v3`、HEAD `212c86b`；未重启 43917、未运行真实安装/CLI 会话、未改动真实设置。语法检查与 `git diff --check` 通过。
+- 留主会话真机验收：桌面 WKWebView 的输入法、焦点/弹窗滚动与三视图；Codex 中途切模型/fast 后真实发送并核对账户/代理端接受情况；按 Claude「编排模型」别名派发及 fastMode；Antigravity 主会话派发和继承环境；恢复应用后只在用户实际保存时确认真实设置迁移写入。

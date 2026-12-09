@@ -8,7 +8,7 @@ import { addUsage } from "../core/usage-math.mjs";
 
 export const resolvePiBin = (context) => resolveCliBin("pi", "CLEF_PI_BIN", context);
 const managedDir = (custom, model) => join(STATE_DIR, "provider-config/pi", createHash("sha256").update(`${custom.id}/${custom.protocol}/${model}`).digest("hex").slice(0, 20));
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", customProvider, agentDir }) {
+export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, allowMasterOrchestration = true, role = "worker", customProvider, agentDir }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   const args = ["--mode", "json", "--print"];
   if (customProvider) args.push("--agent-dir", agentDir || managedDir(customProvider, model), "--session-dir", join(STATE_DIR, "pi-sessions"));
@@ -18,14 +18,14 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
   if (selectedModel) args.push("--model", selectedModel);
   if (effort) args.push("--thinking", effort);
   if (permission !== "turbo") args.push("-e", join(APP_ROOT, "adapters/pi/clef-guard.ts"));
-  if (permission === "read-only") args.push("--no-mcp");
+  if (permission === "read-only" || !allowMasterOrchestration) args.push("--no-mcp");
   else args.push("-e", "builtin:mcp", "-e", join(APP_ROOT, "adapters/pi/clef-mcp.ts"));
   return { bin: resolvePiBin(), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
     env: { CLEF_PERMISSION_MODE: permission } };
 }
 export async function prepareEnv({ job, custom }) {
   if (!custom) return {};
-  const model = job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model;
+  const model = job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model;
   if (!model) throw new Error("pi 自定义服务商需要指定模型");
   const agentDir = managedDir(custom, model), api = { anthropic: "anthropic-messages", "openai-chat": "openai-completions", "openai-responses": "openai-responses" }[custom.protocol];
   const baseUrl = custom.protocol !== "anthropic" && !/\/v1\/?$/.test(custom.baseUrl) ? `${custom.baseUrl.replace(/\/$/, "")}/v1` : custom.baseUrl;

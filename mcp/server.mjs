@@ -70,7 +70,7 @@ const PROVIDER_ENUM = PROVIDER_IDS;
 const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
-  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_tier 新建默认 standard、续接继承；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，只有可写模式注入 clef。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
+  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，只有可写模式注入 clef。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
 
 const masterProps = {
   master_session_id: { type: "string" },
@@ -81,6 +81,8 @@ const masterProps = {
 };
 
 const execProps = {
+  model_profile: { type: "string", description: "模型配置的内部 id 或别名（支持中文）；优先于 model_tier，显式模型/强度/权限/fast 再覆盖配置。" },
+  fast: { type: "boolean", description: "快速模式，Codex 与 Claude 支持；false 可覆盖配置中的 true。" },
   model_tier: { type: "string", enum: ["deep", "standard"] },
   isolation: { type: "string", enum: ["auto", "worktree", "shared"] },
   conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"] },
@@ -373,7 +375,7 @@ function formatBgResult(r) {
 }
 
 function executionOptions(a) {
-  return { modelTier: a.model_tier ?? a.task_mode, isolation: a.isolation, conflictPolicy: a.conflict_policy,
+  return { modelProfile: a.model_profile, fast: a.fast, modelTier: a.model_tier ?? a.task_mode, isolation: a.isolation, conflictPolicy: a.conflict_policy,
     taskIntent: a.task_intent, roleLabel: a.label, runId: a.run_id, runTitle: a.run_title, workflowStage: a.workflow_stage,
     dispatchFrom: ACTOR, masterReply: true };
 }
@@ -511,7 +513,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         title: a.title || "",
         project: a.project || "",
         ...executionOptions(a),
-        modelTier: "deep", taskIntent: "analysis", workflowStage: "review",
+        modelTier: a.model_tier ?? a.task_mode ?? (a.model_profile === undefined ? "deep" : undefined), taskIntent: "analysis", workflowStage: "review",
         sandbox: a.sandbox || "",
         allowMcp: a.allow_mcp || [],
         readOnly: typeof a.read_only === "boolean" ? a.read_only : undefined,
@@ -652,7 +654,10 @@ async function callTool(id, name, a = {}, meta = {}) {
         status: a.status || "",
         limit: a.limit || 25,
       });
-      return textResult(id, JSON.stringify({ count: list.length, sessions: list }, null, 2));
+      const settings = readSettings();
+      const modelProfiles = Object.fromEntries([...Object.entries(settings.providers), ...settings.customProviders.filter((p) => p.enabled !== false).map((p) => [p.id, p])]
+        .map(([key, config]) => [key, config.modelProfiles.map(({ id, alias, model }) => ({ id, alias, model }))]));
+      return textResult(id, JSON.stringify({ count: list.length, sessions: list, modelProfiles }, null, 2));
     }
 
     case "agent_name_session": {

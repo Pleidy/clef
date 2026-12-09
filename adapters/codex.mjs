@@ -87,7 +87,7 @@ export function buildCommand({
   sandbox = "",
   customProvider,
   model = "",
-  effort = "",
+  effort = "", fast = false, allowMasterOrchestration = true,
   allowMcp = [],
   role = "worker",
   selfContainedMcp = false,
@@ -101,10 +101,10 @@ export function buildCommand({
   const codexHome = ensureBridgeCodexHome();
 
   void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
-  const isMaster = role === "master" && permission !== "read-only";
-  const isWorkerMcp = role === "worker" && permission !== "read-only";
+  const isMaster = allowMasterOrchestration && role === "master" && permission !== "read-only";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker" && permission !== "read-only";
   const disableFlags = ["-c", 'mcp_servers.agent-bridge.command="node"', "-c", "mcp_servers.agent-bridge.enabled=false"];
-  if (permission === "read-only") disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
+  if (permission === "read-only" || !allowMasterOrchestration) disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
   if (isMaster) {
     // Detached execution opts in; keep the legacy command-builder argv contract.
     if (selfContainedMcp) disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
@@ -125,6 +125,7 @@ export function buildCommand({
   const commonOpts = [
     "--json",
     "--skip-git-repo-check",
+    "-c", `service_tier=${tomlString(fast ? "fast" : "default")}`,
     ...disableFlags,
     ...(permission === "turbo" ? ["--dangerously-bypass-approvals-and-sandbox"] : [
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',
@@ -812,7 +813,7 @@ export const descriptor = {
     efforts: ["", "low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: DEFAULT_CODEX_MODEL, defaultEffort: DEFAULT_CODEX_EFFORT },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
   customProtocols: ["openai-responses"],
-  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
+  capabilities: { fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
     permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
   liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
   preflight, prepareEnv,

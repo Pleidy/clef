@@ -58,14 +58,14 @@ try {
   try { process.kill = () => { const error = new Error("sandbox"); error.code = "EPERM"; throw error; }; assert.equal(store.isPidAlive(12345), true); }
   finally { process.kill = kill; }
   store.atomicWriteJson(store.SETTINGS_FILE, { providers: { codex: { plan: { model: "legacy-deep", effort: "high" }, build: { model: "legacy-standard", effort: "low" } } }, customProviders: [{ id: "custom", name: "Custom", protocol: "openai", baseUrl: "https://fixture.invalid", apiKey: "fixture-secret", model: "custom-model" }] });
-  let settings = store.readSettings(); assert.equal(settings.workspaceConflictPolicy, "queue"); assert.equal(settings.providers.codex.deep.model, "legacy-deep");
-  assert.equal(settings.customProviders[0].guardrails.text, "");
+  let settings = store.readSettings(); assert.equal(settings.workspaceConflictPolicy, "queue"); assert.equal(settings.providers.codex.modelProfiles.find((p) => p.id === "deep").model, "legacy-deep");
+  assert.equal(settings.customProviders[0].modelProfiles[0].guardrails.text, "");
   settings = store.writeSettings({ providers: { codex: { deep: { model: "", effort: "" }, standard: { model: "", effort: "" }, guardrails: { text: "" } } } });
-  assert.equal(settings.providers.codex.guardrails.text, ""); assert(!Object.hasOwn(JSON.parse(readFileSync(store.SETTINGS_FILE)).providers.codex, "plan"));
+  assert.equal(settings.providers.codex.modelProfiles[0].guardrails.text, ""); assert(!Object.hasOwn(JSON.parse(readFileSync(store.SETTINGS_FILE)).providers.codex, "plan"));
   assert(runner.buildEffectivePrompt("hello", { isNew: true, readOnly: false, taskIntent: "analysis", guardrailsText: " rule " }).includes("[行为约束]\nrule"));
   assert(runner.buildEffectivePrompt("hello", { isNew: false, readOnly: false, taskIntent: "analysis", guardrailsText: "rule" }).includes("[分析约束]"));
   assert(!runner.buildEffectivePrompt("hello", { isNew: false, readOnly: true, guardrailsText: "rule" }).includes("[行为约束]"));
-  assert.equal(runner.resolveSessionOptions({ taskMode: "plan" }).modelTier, "deep");
+  assert.equal(runner.resolveSessionOptions({ taskMode: "plan" }).modelTier, "standard", "missing deep configuration falls back to default");
   assert.equal(runner.resolveSessionOptions({}, { existing: { provider: "codex", modelTier: "deep", requestedModel: "", requestedEffort: "" } }).modelTier, "deep");
   console.log("PASS workspace settings/prompt: EPERM; legacy tiers; saved empty guardrails; custom defaults; first-turn/analysis injection");
 

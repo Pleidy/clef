@@ -13,7 +13,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, openSync, closeSync, writeFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolvePermissionMode } from "./permissions.mjs";
+import { resolveProfileOptions, normalizeModelTier, supportsFastMode } from "./model-profiles.mjs";
+export { normalizeModelTier } from "./model-profiles.mjs";
 import { readSettings } from "./store.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
@@ -140,36 +141,20 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
     if (!drivers.length) throw new Error("该服务商协议暂无兼容执行端");
     if (!drivers.includes(provider)) throw new Error("无效的执行端或自定义服务商协议不匹配");
   }
-  const modelTier = normalizeModelTier(input.modelTier ?? input.taskMode ?? existing?.modelTier ?? existing?.taskMode ?? "standard");
-  if (!["deep", "standard"].includes(modelTier)) throw new Error("modelTier 必须是 deep 或 standard");
-  const profile = custom ? { ...settings.providers[provider], ...custom } : settings.providers[provider];
+  if (!allowDisabled && custom?.enabled === false) throw new Error("服务商代理端尚未启用");
+  const config = custom || settings.providers[provider];
   const sameProfile = existing && provider === existing.provider && customProviderId === (existing.customProviderId || "");
-  const samePreset = sameProfile && modelTier === normalizeModelTier(existing.modelTier || existing.taskMode || "standard");
-  const previousPermission = existing?.permissionMode || live?.permissionMode ||
-    (existing?.readOnly || ["read-only", "plan"].includes(existing?.sandbox || live?.sandbox) ? "read-only" : "");
-  const permissionMode = resolvePermissionMode(input, previousPermission || profile.permissionMode);
-  const pick = (field) => {
-    const configured = field === "model" ? "requestedModel" : "requestedEffort";
-    if (input[field] !== undefined) return input[field];
-    if (samePreset && existing[configured] !== undefined) return existing[configured];
-    if (samePreset && existing[field] !== undefined) return existing[field] ?? "";
-    if (samePreset && live?.[field] !== undefined) return live[field] ?? "";
-    return profile[modelTier]?.[field] ?? "";
-  };
-  const model = pick("model"), effort = pick("effort");
-  if (typeof model !== "string" || (model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(model))) throw new Error("模型名称格式无效");
-  if (typeof effort !== "string" || (effort && !/^[a-z]{1,16}$/.test(effort))) throw new Error("思考强度格式无效");
-  if (custom?.protocol === "openai-responses" && !model) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
-  const readOnly = permissionMode === "read-only";
-  const previousRole = existing?.sessionRole || live?.sessionRole || "worker";
-  const requestedRole = input.role ?? (existing ? previousRole : "worker");
-  return { provider, customProviderId, modelTier, permissionMode, readOnly, model, effort,
-    role: requestedRole === "master" ? "master" : "worker",
-    guardrailsText: profile.guardrails?.enabled !== false ? profile.guardrails?.text || "" : "",
-    defaultCwd: profile.defaultCwd || "" };
+  const options = resolveProfileOptions(input, config, { existing: sameProfile ? existing : null, live });
+  if (typeof options.model !== "string" || (options.model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(options.model))) throw new Error("模型名称格式无效");
+  if (typeof options.effort !== "string" || (options.effort && !/^[a-z]{1,16}$/.test(options.effort))) throw new Error("思考强度格式无效");
+  if (input.fast !== undefined && typeof input.fast !== "boolean") throw new Error("fast 必须是布尔值");
+  if (custom?.protocol === "openai-responses" && !options.model) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
+  const requestedRole = input.role ?? existing?.sessionRole ?? live?.sessionRole ?? "worker";
+  return { provider, customProviderId, customProviderName: custom?.name || "", ...options, fast: supportsFastMode(provider) && options.fast === true,
+    readOnly: options.permissionMode === "read-only", role: requestedRole === "master" ? "master" : "worker",
+    guardrailsText: options.guardrails?.enabled !== false ? options.guardrails?.text || "" : "",
+    allowMasterOrchestration: settings.providers[provider].allowMasterOrchestration !== false };
 }
-
-export const normalizeModelTier = (value) => value === "plan" ? "deep" : value === "build" ? "standard" : value;
 
 export function resolveWorktreeRoot(cwd) {
   try {
@@ -454,7 +439,7 @@ export function deriveRunId(runId, existing, caller, masterSessionId, runTitle) 
 
 export async function startWorkerSession({
   provider: rawProvider = "", sessionId: inputSessionId = "", prompt, cwd = "", title = "", project = "",
-  readOnly, sandbox = "", permissionMode, modelTier, taskMode, customProviderId, model, effort, allowMcp = [], role,
+  readOnly, sandbox = "", permissionMode, modelTier, modelProfile, taskMode, customProviderId, model, effort, fast, allowMcp = [], role, sessionOptions,
   fork = false, waitLockSec = 0, masterCaller = process.env.AGENT_BRIDGE_CALLER || "cli",
   masterSessionId = "", masterTitle = "", masterCwd = "", batchId = "", taskIndex = -1, reservedNumber = 0,
   isolation = "auto", conflictPolicy = "auto", taskIntent = "write", roleLabel = "", runId = "", runTitle = "", workflowStage = "",
@@ -475,7 +460,7 @@ export async function startWorkerSession({
   }
   const settings = readSettings();
   let resolved;
-  try { resolved = resolveSessionOptions({ provider: rawProvider, customProviderId, modelTier, taskMode, permissionMode, readOnly, sandbox, model, effort, role }, { settings, existing, allowDisabled: isResume, live: existing ? readLiveState(existing.sessionId) : null }); }
+  try { resolved = sessionOptions || resolveSessionOptions({ provider: rawProvider, customProviderId, modelTier, modelProfile, taskMode, permissionMode, readOnly, sandbox, model, effort, fast, role }, { settings, existing, allowDisabled: isResume, live: existing ? readLiveState(existing.sessionId) : null }); }
   catch (error) { return { ok: false, error: error.message }; }
   const { provider, role: effectiveRole, permissionMode: effectivePermission, customProviderId: effectiveCustomProviderId,
     modelTier: effectiveModelTier, readOnly: effectiveReadOnly, model: effectiveModel, effort: effectiveEffort } = resolved;
@@ -502,7 +487,7 @@ export async function startWorkerSession({
     : preparedSession?.depth > 1 ? getSessionMeta(preparedSession.rootSessionId) : null;
   let isolationInfo = worktreeInfo || rootWorker?.isolation || existing?.isolation || null;
   // Descendants share the root Worker's worktree below; otherwise an explicit cwd still wins.
-  let workDir = cwd || existing?.cwd || callerMeta?.cwd || rootWorker?.cwd || masterCwd || resolved.defaultCwd || process.cwd();
+  let workDir = cwd || existing?.cwd || callerMeta?.cwd || rootWorker?.cwd || masterCwd || process.cwd();
   let workspaceNotice = isolationInfo?.workspaceNotice || "";
   try {
     if (isolationInfo?.worktree) {
@@ -544,6 +529,7 @@ export async function startWorkerSession({
   const job = { sessionId, turnId, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,
     prompt, title: finalTitle, taskTitle: roleLabel || title || (!newRequirement && finalTitle) || "", readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
     customProviderId: effectiveCustomProviderId, sandbox: effectiveSandbox, model: effectiveModel, effort: effectiveEffort,
+    customProviderName: resolved.customProviderName, modelProfileId: resolved.modelProfileId, modelProfileAlias: resolved.modelProfileAlias, fast: resolved.fast, guardrails: resolved.guardrails, allowMasterOrchestration: resolved.allowMasterOrchestration,
     allowMcp: allowMcp.length ? allowMcp : existing?.allowMcp || [], masterCaller: effectiveMasterCaller, masterSessionId: effectiveMasterSessionId,
     masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || (!newRequirement && existing?.roleLabel) || "", runId: deriveRunId(runId, existing, callerMeta, effectiveMasterSessionId, runTitle),
     runTitle: runTitle || (!newRequirement && (existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle))) || "", workflowStage: workflowStage || (!newRequirement && existing?.workflowStage) || "" };
@@ -704,7 +690,7 @@ export async function startBatch({
   allowMcp = [],
   readOnly: defaultReadOnly,
   permissionMode,
-  modelTier,
+  modelTier, modelProfile, fast,
   taskMode,
   isolation: defaultIsolation = "auto",
   conflictPolicy = "auto",
@@ -755,7 +741,7 @@ export async function startBatch({
       const taskCustomProviderId = t.customProviderId ?? customProviderId;
       const options = resolveSessionOptions({ provider: t.provider || (resumeSessionId || taskCustomProviderId ? undefined : defaultProvider),
         readOnly: t.readOnly ?? defaultReadOnly, permissionMode: t.permissionMode ?? permissionMode,
-        sandbox: t.sandbox || defaultSandbox, modelTier: t.modelTier ?? modelTier, taskMode: t.taskMode ?? taskMode,
+        sandbox: t.sandbox || defaultSandbox, modelTier: t.modelTier ?? t.taskMode ?? modelTier ?? taskMode, modelProfile: t.modelProfile ?? (t.modelTier !== undefined || t.taskMode !== undefined ? undefined : modelProfile), fast: t.fast ?? fast,
         customProviderId: taskCustomProviderId, model: t.model ?? model, effort: t.effort ?? effort },
       { settings, existing, live: existing ? readLiveState(existing.sessionId) : null });
       if (!String(t.prompt).trim() || !["auto", "worktree", "shared"].includes(t.isolation || defaultIsolation) ||
@@ -778,7 +764,7 @@ export async function startBatch({
         .replace(/[^a-z0-9-]+/g, "-")
         .replace(/^-+|-+$/g, "")
         .slice(0, 30) || `task${i + 1}`;
-    const taskCwd = t.cwd || existing?.cwd || (nested && (getSessionMeta(callerMeta.rootSessionId) || callerMeta).cwd) || defaultCwd || masterCwd || options.defaultCwd || process.cwd();
+    const taskCwd = t.cwd || existing?.cwd || (nested && (getSessionMeta(callerMeta.rootSessionId) || callerMeta).cwd) || defaultCwd || masterCwd || process.cwd();
     const taskReadOnly = options.readOnly;
     const taskSandbox = t.sandbox || defaultSandbox || (taskReadOnly ? "read-only" : "");
     const iso = t.isolation || defaultIsolation;
@@ -795,7 +781,7 @@ export async function startBatch({
       model: options.model,
       effort: options.effort,
       permissionMode: options.permissionMode,
-      modelTier: options.modelTier,
+      modelTier: options.modelTier, modelProfileId: options.modelProfileId, modelProfileAlias: options.modelProfileAlias, fast: options.fast, sessionOptions: options,
       taskIntent: t.taskIntent || taskIntent, conflictPolicy: t.conflictPolicy || conflictPolicy,
       roleLabel: t.label || label, runId: deriveRunId(t.runId || runId, existing, callerMeta, existing?.masterSessionId || masterSessionId, t.runTitle || runTitle), runTitle: t.runTitle || runTitle, workflowStage: t.workflowStage || workflowStage,
       resumeSessionId,
@@ -843,7 +829,7 @@ export async function startBatch({
       if (entry.sessionId) {
         const title = formatSessionTitle({ caller: masterCaller, cwd: masterCwd || taskCwd, masterTitle: masterTitle || label, prompt: t.prompt, n: entry.reservedNumber, project });
         upsertSessionMeta(entry.sessionId, { rootSessionId: entry.rootSessionId, parentSessionId: entry.parentSessionId, depth: entry.depth, promptHash: entry.promptHash, dispatchAllowed: false, provider: prov, title, cwd: entry.cwd, mode: "new", sessionRole: "worker", masterCaller, masterSessionId, masterTitle,
-          modelTier: options.modelTier, taskIntent: entry.taskIntent, permissionMode: options.permissionMode, readOnly: taskReadOnly,
+          modelTier: options.modelTier, modelProfileId: options.modelProfileId, modelProfileAlias: options.modelProfileAlias, model: options.model, requestedModel: options.model, effort: options.effort, requestedEffort: options.effort, fast: options.fast, taskIntent: entry.taskIntent, permissionMode: options.permissionMode, readOnly: taskReadOnly,
           roleLabel: entry.roleLabel, runId: entry.runId, runTitle: entry.runTitle, workflowStage: entry.workflowStage, batchId,
           isolation: batchTaskIsolation(entry), workspaceWarning: entry.workspaceWarning || "", workspaceNotice: entry.workspaceNotice || "",
           status: "queued", activeTurnId: entry.turnId, queueInfo: { reason: "batch", enqueuedAtMs: Date.now(), blockedBy: [] } });
@@ -942,7 +928,7 @@ export async function launchNextBatchTasks(batchId) {
         sandbox: t.sandbox,
         allowMcp: t.allowMcp || [],
         permissionMode: t.permissionMode,
-        modelTier: t.modelTier,
+        sessionOptions: t.sessionOptions, modelTier: t.modelTier, modelProfile: t.modelProfileId, fast: t.fast,
         customProviderId: t.customProviderId,
         model: t.model,
         effort: t.effort,
@@ -1127,20 +1113,26 @@ export function interruptSession(sessionId, options = {}) {
   return { ...rootResult, ok: results.some((r) => r.ok), error: results.some((r) => r.ok) ? undefined : rootResult.error, sessionId: meta.sessionId, cascadedCount: children.length, sessionIds: [meta.sessionId, ...children] };
 }
 
-/** All queued messages are plain text; persist claims until launch succeeds. */
+/** Claim only a contiguous group with the same resolved options. */
 export async function drainSessionQueue(sessionId, completedTurnId = "") {
   const meta = getSessionMeta(sessionId), live = readLiveState(sessionId);
   if (!canQueueSession(meta) || (completedTurnId && live?.turnId !== completedTurnId)) return { ok: false };
   if (!["completed", "waiting_input"].includes(live?.status) && !(live?.status === "interrupted" && live.interruptReason === "queue")) return { ok: false };
   const dispatchId = randomUUID();
+  const previous = resolveSessionOptions({}, { existing: meta, live });
   const items = updateQueue(sessionId, (queue) => {
     if (queue.some((item) => item.dispatchId && Date.now() - item.dispatchAtMs < 30_000)) return [];
-    for (const item of queue) Object.assign(item, { dispatchId, dispatchAtMs: Date.now() });
-    return queue.map((item) => ({ ...item }));
+    const group = [], key = JSON.stringify(queue[0]?.options || previous);
+    for (const item of queue) {
+      if (JSON.stringify(item.options || previous) !== key) break;
+      Object.assign(item, { dispatchId, dispatchAtMs: Date.now() });
+      group.push({ ...item });
+    }
+    return group;
   });
   if (!items.length) return { ok: true, empty: true };
   let result;
-  try { result = await startWorkerSession({ sessionId, prompt: items.map((item) => item.prompt).join("\n\n") }); }
+  try { result = await startWorkerSession({ sessionId, prompt: items.map((item) => item.prompt).join("\n\n"), sessionOptions: items[0].options || previous }); }
   catch (error) { result = { ok: false, error: error.message }; }
   updateQueue(sessionId, (queue) => {
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].dispatchId === dispatchId) {
@@ -1151,11 +1143,14 @@ export async function drainSessionQueue(sessionId, completedTurnId = "") {
   return result;
 }
 
-export async function queueSessionMessage({ sessionId, prompt, immediate = false } = {}) {
+export async function queueSessionMessage({ sessionId, prompt, immediate = false, ...input } = {}) {
   const meta = getSessionMeta(sessionId);
   if (!canQueueSession(meta)) return { ok: false, error: "该子会话由外部主会话控制，运行中请等待主会话续接" };
   const before = readLiveState(sessionId);
-  const item = enqueueMessage(sessionId, { prompt, immediate });
+  let options;
+  try { options = resolveSessionOptions(input, { existing: meta, live: before }); }
+  catch (error) { return { ok: false, error: error.message }; }
+  const item = enqueueMessage(sessionId, { prompt, immediate, options });
   const live = readLiveState(sessionId);
   if (immediate && ["starting", "running", "interrupting"].includes(live?.status)) {
     if (before?.turnId !== live.turnId) return { ok: true, item, queuedMessages: readQueuedMessages(sessionId) };

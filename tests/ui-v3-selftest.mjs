@@ -42,7 +42,7 @@ settings = store.writeSettings({ providers: { codex: { enabled: true, permission
 const request = validateStartRequest({ provider: "codex", cwd: root, prompt: "read only", permissionMode: "read-only", asMaster: true }, settings);
 assert(request.asMaster);
 const options = resolveSessionOptions({ ...request, role: "master" }, { settings });
-assert.equal(options.role, "master"); assert.equal(options.permissionMode, "read-only"); assert(options.readOnly);
+assert.equal(options.role, "master"); assert.equal(options.permissionMode, "read-only"); assert(options.readOnly); assert.equal(options.allowMasterOrchestration, false);
 assert(validateStartRequest({ provider: "codex", cwd: root, prompt: "new master" }, settings).asMaster);
 const preamble = buildEffectivePrompt("inspect", { ...options, isNew: true, sessionId: "readonly-master", cwd: root });
 assert(!preamble.includes("执行规范") && !preamble.includes("行为约束") && preamble.includes("只读约束"));
@@ -85,16 +85,16 @@ console.log("PASS UI v3 sidebar filters: defaults, URL priority including disabl
 
 boot(); await settle(); await window.__agentBridgeNewSession(); ui = fixture.ui;
 assert.equal($("new-permission").value, "auto");
-assert.equal($("new-provider").value, "codex"); assert.equal($("new-model").value, "gpt-6.1-sol"); assert.equal($("new-effort").value, "low");
+assert.equal($("new-provider").value, "codex"); assert.equal($("new-model").value, "gpt-6.1-sol"); assert.equal($("new-effort").value, "high");
 $("new-cwd").value = "/chosen-project";
-$("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change"); assert.equal($("new-effort").value, "medium");
+$("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change"); assert.equal($("new-effort").value, "high");
 $("new-effort").value = "xhigh"; await $("new-effort").emit("change");
 $("new-provider").value = "custom:fixture-custom:claude"; await $("new-provider").emit("change");
-assert.equal($("new-model").value, "custom-plan"); assert.equal($("new-effort").value, ""); assert($("new-effort-button").disabled);
+assert.equal($("new-model").value, "custom-build"); assert.equal($("new-effort").value, ""); assert($("new-effort-button").disabled);
 assert.equal($("new-cwd").value, "/chosen-project");
 assert($("new-provider").options.some((option) => option.value === "custom:fixture-custom:fake"));
 $("new-provider").value = "codex"; await $("new-provider").emit("change");
-assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "medium");
+assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "high");
 assert(!storage.has("clef.newSession.lastUsed"), "changing a choice does not persist an unsuccessful session");
 ui.state.settings.providers.codex.allowMasterOrchestration = false;
 $("new-permission").value = "read-only"; await $("new-permission").emit("change");
@@ -105,7 +105,7 @@ const last = JSON.parse(storage.get("clef.newSession.lastUsed"));
 assert.equal(last.provider, "codex"); assert.equal(last.modelsByChoice.codex, "gpt-6.2-sol"); assert.equal(last.cwd, "/chosen-project");
 for (const field of ["effort", "prompt", "permissionMode", "apiKey"]) assert(!Object.hasOwn(last, field));
 boot("", 1300, { persist: true }); await settle(); await window.__agentBridgeNewSession(); ui = fixture.ui;
-assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "medium"); assert.equal($("new-permission").value, "auto");
+assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "high"); assert.equal($("new-permission").value, "auto");
 assert.equal($("new-cwd").value, "/private/tmp", "selected workspace takes precedence over saved directory");
 console.log("PASS UI v3 creation: cascades, raw first effort and no invented effort, per-choice model, stable directory, automatic permission, successful-only local memory and read-only master payload");
 
@@ -118,7 +118,7 @@ ui.populateProviderChoices(); assert.equal($("new-provider").value, "codex");
 ui.state.newModelsByChoice.codex = "removed-model";
 ui.populateNewChatControlsForProvider("codex"); assert.equal($("new-model").value, "gpt-6.1-sol");
 ui.state.modelCatalog.codex.models[0].efforts = ["", "high"];
-ui.populateNewChatControlsForProvider("codex"); assert.equal($("new-effort").value, ""); assert($("new-effort-button").innerHTML.includes("跟随模型"));
+ui.populateNewChatControlsForProvider("codex"); assert.equal($("new-effort").value, "high"); assert($("new-effort-button").innerHTML.includes("High"));
 ui.state.settings.providers.codex.enabled = false; ui.populateProviderChoices(); assert.equal($("new-provider").value, "claude");
 for (const profile of Object.values(ui.state.settings.providers)) profile.enabled = false;
 $("new-prompt").value = "keep draft"; ui.populateProviderChoices();
@@ -138,9 +138,10 @@ boot(); await settle(); ui = fixture.ui; await ui.loadSettingsData(); ui.renderS
 const html = readFileSync(new URL("../monitor/index.html", import.meta.url), "utf8"), css = readFileSync(new URL("../monitor/styles.css", import.meta.url), "utf8");
 assert(!html.includes('id="settings-default-provider"'));
 for (const row of $("settings-cli-table").querySelectorAll(".cli-row")) {
-  assert(row.children[0].classList.contains("cli-mark"));
+  assert(row.children[0].classList.contains("cli-row-mark"));
   assert(row.children[1].classList.contains("cli-identity"));
-  assert.equal(row.children[0].querySelector("svg")["stroke-width"], "1.65");
+  assert(row.children[0].querySelector(".provider-mark"));
+  if (row.dataset.provider !== "fake") assert(row.children[0].querySelector("svg").classList.contains("official-cli-icon"));
   assert.equal(row.querySelector('[data-cli-action="detail"]').tagName, "BUTTON");
 }
 assert.match(css, /\.cli-row\s*\{[^}]*grid-template-columns:36px minmax\(140px,1.1fr\) minmax\(160px,1fr\) auto 36px/);

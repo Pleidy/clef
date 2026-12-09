@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { CUSTOM_PROVIDER_TEMPLATES } from "../core/store-base.mjs";
 import { PROVIDER_IDS, getDescriptor } from "../adapters/index.mjs";
@@ -36,7 +37,7 @@ class Element {
       this.value = (this.options.find((m) => m.selected) || this.options[0])?.value || "";
     } else if (this.id === "provider-filters") {
       parseFormHTML(this, value); groups.provider = this.children;
-    } else if (this.tagName === "DIALOG" || this.id.startsWith("new-") || this.id === "hub-board" || this.id === "settings-cli-table" || this.id === "settings-custom-list" || (this.classList.contains("live-pane-head") || this.classList.contains("live-pane-question") || this.classList.contains("custom-connection-result")) || this.classList.contains("sp-hero-actions") || value.includes("provider-zone-card")) parseFormHTML(this, value);
+    } else parseFormHTML(this, value);
   }
   get innerHTML() { return this._html || ""; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
@@ -47,6 +48,8 @@ class Element {
   querySelectorAll(selector) { const result = []; const visit = (node) => { for (const child of node.children) { if (child.matches(selector)) result.push(child); visit(child); } }; visit(this); return result; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   appendChild(child) { this.children.push(child); child.parent = this; return child; }
+  get childNodes() { return this.children; }
+  requestSubmit() { return this.listeners.submit?.({ preventDefault() {}, target: this }); }
   get parentNode() { return this.parent || null; }
   get parentElement() { return this.parent || null; }
   normalize() {}
@@ -239,7 +242,7 @@ const fetch = async (path, options = {}) => {
   ], templates: [], protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
   if (url.pathname === "/api/settings") {
     const settings = {
-      customProviders: [{ id: "fixture-custom", name: "Fixture Messages", protocol: "anthropic", defaultDriver: "claude", baseUrl: "https://fixture.invalid", hasApiKey: true, apiKeyMasked: "••••••••", deep: { model: "custom-plan", effort: "" }, standard: { model: "custom-build", effort: "" } }],
+      customProviders: [{ id: "fixture-custom", name: "Fixture Messages", protocol: "anthropic", defaultDriver: "claude", baseUrl: "https://fixture.invalid", hasApiKey: true, apiKeyMasked: "••••••••", models: [{ id: "custom-plan", label: "custom-plan", efforts: [] }, { id: "custom-build", label: "custom-build", efforts: [] }], deep: { model: "custom-plan", effort: "" }, standard: { model: "custom-build", effort: "" } }],
       providers: {
         ...Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: false }])),
         fake: { enabled: true },
@@ -253,6 +256,12 @@ const fetch = async (path, options = {}) => {
       claude: { label: "Claude Code", models: ["", "opus", "sonnet"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
       antigravity: { label: "Antigravity", models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
     };
+    if (options.method === "POST") {
+      const patch = JSON.parse(options.body), merged = JSON.parse(JSON.stringify(window.__testUi.state.settings));
+      for (const [id, profile] of Object.entries(patch.providers || {})) merged.providers[id] = { ...merged.providers[id], ...profile };
+      if (patch.customProviders) merged.customProviders = patch.customProviders.map(({ apiKey, ...p }) => ({ ...p, hasApiKey: Boolean(apiKey) || merged.customProviders.some((old) => old.id === p.id && old.hasApiKey), apiKeyMasked: "••••••••" }));
+      return response({ ok: true, settings: merged, catalog });
+    }
     return response({ ok: true, settings, catalog });
   }
   if (url.pathname === "/api/models" || url.pathname === "/api/models/refresh") {
@@ -284,8 +293,12 @@ function boot(search = "", width = 1300, { persist = false, resizeObserver = nul
   for (const type of Object.keys(windowListeners)) delete windowListeners[type];
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
-  const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, composerSendLabel, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
+  const fixtureLocation = { search, pathname: "/", hash: "" };
+  window.history = { replaceState(_state, _title, value) { const url = new URL(value, "http://127.0.0.1:43917"); fixtureLocation.search = url.search; fixtureLocation.pathname = url.pathname; fixtureLocation.hash = url.hash; } };
+  const context = vm.createContext({ crypto: { randomUUID }, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: fixtureLocation, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
+  // Native child/text-node reconciliation is exercised by ui-v9-selftest in Chrome.
+  // This small DOM keeps its original HTML parsing boundary for legacy behavior tests.
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "syncMarkup = (container, html) => { container.innerHTML = html; }; window.__testUi = { modelProfiles, state, composerSendLabel, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -353,7 +366,7 @@ $("new-prompt").value = "Fixture only";
 await $("new-session-form").emit("submit");
 await settle();
 const start = requests.find((r) => r.path === "/api/start");
-assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["asMaster", "customProviderId", "cwd", "effort", "model", "permissionMode", "prompt", "provider", "title"]);
+assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "modelProfile", "permissionMode", "prompt", "provider", "title"]);
 assert.equal(JSON.parse(start.body).permissionMode, "read-only");
 assert.equal(JSON.parse(start.body).asMaster, true);
 assert.equal(start.headers["X-Bridge-Token"], "fixture-token");
@@ -501,12 +514,12 @@ for (const id of ["codex", "claude", "antigravity"]) {
 }
 $("new-provider").value = "codex"; await $("new-provider").emit("change");
 assert.equal($("new-model").value, "gpt-6.1-sol");
-assert.deepEqual($("new-effort").options.map((option) => option.value), ["low", "high"]);
-assert.equal($("new-effort").value, "low");
+assert.deepEqual($("new-effort").options.map((option) => option.value), ["", "high", "low"]);
+assert.equal($("new-effort").value, "high");
 $("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change");
-assert.equal($("new-effort").value, "medium");
+assert.equal($("new-effort").value, "high");
 $("new-model").value = "gpt-6.1-sol"; await $("new-model").emit("change");
-assert.equal($("new-effort").value, "low");
+assert.equal($("new-effort").value, "high");
 assert(!$("new-effort").options.some((option) => option.value === "max"));
 await $("btn-new-model-refresh").emit("click");
 assert($("new-model").options.some((option) => option.value === "newly-refreshed"));
@@ -515,7 +528,7 @@ $("new-permission").value = "turbo"; await $("new-permission").emit("change");
 assert($("new-permission-button").classList.contains("turbo"));
 assert($("new-permission-menu").innerHTML.includes("绕过审批与沙箱"));
 $("new-provider").value = "custom:fixture-custom:claude"; await $("new-provider").emit("change");
-assert.equal($("new-model").value, "custom-plan");
+assert.equal($("new-model").value, "custom-build");
 assert($("new-effort-button").disabled);
 assert($("new-provider").options.some((option) => option.value === "custom:fixture-custom:fake"));
 const fakeInfo = window.__testUi.state.providers.find((provider) => provider.id === "fake");
@@ -534,7 +547,7 @@ $("new-cwd").value = "/private/tmp"; $("new-prompt").value = "custom fixture";
 await $("new-session-form").emit("submit"); await settle();
 const customStart = JSON.parse(requests.filter((request) => request.path === "/api/start").at(-1).body);
 assert.equal(customStart.provider, "claude"); assert.equal(customStart.customProviderId, "fixture-custom");
-assert(!Object.hasOwn(customStart, "modelTier")); assert.equal(customStart.permissionMode, "turbo"); assert(customStart.asMaster);
+assert(!Object.hasOwn(customStart, "modelTier")); assert.equal(customStart.permissionMode, "auto"); assert(customStart.asMaster);
 assert(!Object.hasOwn(customStart, "apiKey"));
 
 await $("btn-bridge-info").emit("click");
@@ -545,91 +558,50 @@ assert(cards.some((card) => card.dataset.zone === "fake"));
 assert($("settings-cli-table").innerHTML.includes("Fixture Driver"));
 assert(!ids.has("settings-default-provider"));
 for (const card of cards) {
-  assert.equal(card.querySelectorAll(".model-preset").length, 2);
-  for (const preset of card.querySelectorAll(".model-preset")) {
-    assert(preset.querySelector("[data-model-select]"));
-    assert(preset.querySelector('[data-action="refresh-zone-models"]'));
-    assert(preset.querySelector("[data-model-custom]"));
+  assert(card.querySelector('.named-profile[data-profile-id="default"]'));
+  for (const preset of card.querySelectorAll(".named-profile")) {
+    assert(preset.querySelector("[data-model-select]")); assert(preset.querySelector("[data-model-custom]"));
+    assert(preset.querySelector('[data-profile-field="alias"]'));
   }
+  assert(!card.querySelector('[data-zone-field="binPath"]') && !card.querySelector('[data-zone-field="defaultCwd"]'));
 }
-const codexCard = cards.find((card) => card.dataset.zone === "codex");
-const codexPlan = codexCard.querySelector('[data-mode="deep"]');
-codexPlan.querySelector("[data-model-select]").value = "gpt-6.1-sol";
-await codexPlan.querySelector("[data-model-select]").emit("change");
-assert.deepEqual(codexPlan.querySelector("[data-effort-select]").options.map((o) => o.value), ["", "low", "high"]);
+const codexCard = cards.find((card) => card.dataset.zone === "codex"), codexPlan = codexCard.querySelector('[data-profile-id="deep"]');
 codexPlan.querySelector("[data-model-select]").value = "__custom__";
 await codexPlan.querySelector("[data-model-select]").emit("change");
-assert(!codexPlan.querySelector("[data-model-custom]").classList.contains("hidden"));
 codexPlan.querySelector("[data-model-custom]").value = "manual-codex";
-await codexPlan.querySelector('[data-action="refresh-zone-models"]').emit("click");
-assert.equal(codexPlan.querySelector("[data-model-custom]").value, "manual-codex");
-codexCard.querySelector('[data-zone-field="permissionMode"]').value = "turbo";
-codexCard.querySelector('[data-zone-field="binPath"]').value = "/fixture/My CLI/codex";
-await codexCard.querySelector('[data-zone-field="permissionMode"]').emit("change");
-assert(codexCard.querySelector("[data-permission-notice]").classList.contains("permission-danger"));
-const claudeCard = cards.find((card) => card.dataset.zone === "claude");
-claudeCard.querySelector('[data-proxy-field="enabled"]').checked = true;
-claudeCard.querySelector('[data-proxy-field="allowedRegions"]').value = "us, jp";
-await claudeCard.querySelector('[data-action="proxy-test"]').emit("click");
-const proxyRequest = requests.filter((r) => r.path === "/api/proxy-test").at(-1);
-assert.deepEqual(JSON.parse(proxyRequest.body).proxyGuard.allowedRegions, ["US", "JP"]);
-assert.equal(proxyRequest.headers["X-Bridge-Token"], "fixture-token");
-assert(claudeCard.querySelector("[data-proxy-result]").textContent.includes("US"));
+codexPlan.querySelector('[data-zone-field="permissionMode"]').value = "turbo";
+await codexPlan.querySelector('[data-zone-field="permissionMode"]').emit("change");
+window.__testUi.applySettingsTab("codex"); await $("btn-save-settings").emit("click");
+let saved = JSON.parse(requests.filter((r) => r.path === "/api/settings" && r.method === "POST").at(-1).body);
+assert.equal(saved.providers.codex.modelProfiles.find((p) => p.id === "deep").model, "manual-codex");
+assert.equal(saved.providers.codex.modelProfiles.find((p) => p.id === "deep").permissionMode, "turbo");
+assert(!Object.hasOwn(saved.providers.codex, "binPath") && !Object.hasOwn(saved, "customProviders"));
 const customCard = $("settings-custom-providers-body").querySelector(".custom-provider-card");
 assert.equal(customCard.querySelector('[data-custom-field="apiKey"]').value, "");
-assert(customCard.querySelector('[data-custom-field="apiKey"]').placeholder.includes("留空保留"));
-assert(customCard.querySelector(".zone-advanced") && !customCard.querySelector(".zone-advanced").open);
-assert(customCard.querySelector('[data-custom-field="protocol"]').children.length === 3);
+assert(customCard.querySelector('[data-custom-field="apiKey"]').placeholder.includes("输入新 Key"));
+assert(customCard.querySelector('[data-action="toggle-provider-key"]').classList.contains("hidden"));
 await $("btn-add-custom-provider").emit("click");
-assert(!html.includes('id="custom-provider-picker"'));
-assert.equal($("settings-custom-providers-body").querySelectorAll(".custom-provider-card").length, 2, "add opens a blank form directly");
-const added = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
-assert.notEqual(added, customCard);
+const added = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1), stableId = added.dataset.customId;
+assert.match(stableId, /^[a-f0-9-]{36}$/);
 added.querySelector('[data-custom-field="name"]').value = "New responses";
-added.querySelector('[data-custom-field="protocol"]').value = "openai-responses";
-await added.querySelector('[data-custom-field="protocol"]').emit("change");
-assert.equal(added.querySelector('[data-custom-field="defaultDriver"]').value, "codex");
 added.querySelector('[data-custom-field="baseUrl"]').value = "https://new.invalid/v1";
-added.querySelector('[data-custom-field="apiKey"]').value = "sk-only-in-settings-payload";
-added.querySelector('[data-mode="standard"]').querySelector("[data-model-select]").value = "__custom__";
-added.querySelector('[data-mode="standard"]').querySelector("[data-model-custom]").value = "new-custom";
-customCard.querySelector('[data-custom-field="defaultDriver"]').value = "fake";
-await customCard.querySelector('[data-custom-field="defaultDriver"]').emit("change");
+added.querySelector('[data-custom-field="apiKey"]').value = "fixture-settings-key";
+added.querySelector('[data-profile-id="default"]').querySelector('[data-model-select]').value = "__custom__";
+added.querySelector('[data-model-custom]').value = "new-custom";
 await $("btn-save-settings").emit("click");
-const savedRequest = requests.filter((r) => r.path === "/api/settings" && r.method === "POST").at(-1);
-const saved = JSON.parse(savedRequest.body);
-assert(requests.some((request) => request.path.startsWith("/api/cli-auth?") && request.path.includes("force=1") && request.path.includes("all=1")), "saving executable paths rechecks disabled drivers too");
-assert.equal(saved.providers.codex.deep.model, "manual-codex");
-assert.equal(saved.providers.codex.binPath, "/fixture/My CLI/codex");
-assert.equal(saved.providers.codex.permissionMode, "turbo");
-assert.equal(saved.providers.claude.authMode, "native_env");
-assert.deepEqual(saved.providers.claude.proxyGuard.allowedRegions, ["US", "JP"]);
-assert.equal(saved.customProviders[0].apiKey, ""); assert.equal(saved.customProviders[0].id, "fixture-custom");
-assert.equal(saved.customProviders[1].standard.model, "new-custom");
-assert.equal(saved.customProviders[0].defaultDriver, "fake");
-assert.equal(saved.customProviders[1].defaultDriver, "codex");
-const requestCountBeforeDirect = requests.filter((item) => item.path === "/api/provider/test").length;
+saved = JSON.parse(requests.filter((r) => r.path === "/api/settings" && r.method === "POST").at(-1).body);
+assert.equal(saved.customProviders.find((p) => p.id === stableId).modelProfiles[0].model, "new-custom");
+assert.equal(window.__testUi.state.settingsDetail, stableId);
+assert(!$("cli-detail-drawer").classList.contains("hidden"));
 await $("btn-add-custom-provider").emit("click");
-const directCard = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
-assert.equal(directCard.querySelector('[data-custom-field="name"]').value, "");
-assert.equal(requests.filter((item) => item.path === "/api/provider/test").length, requestCountBeforeDirect);
-directCard.querySelector('[data-custom-field="name"]').value = "Direct fixture";
-directCard.querySelector('[data-custom-field="protocol"]').value = "openai-chat";
-await directCard.querySelector('[data-custom-field="protocol"]').emit("change");
-await directCard.querySelector('[data-run-mode="direct"]').emit("click");
-directCard.querySelector('[data-custom-field="baseUrl"]').value = "https://direct.invalid/v1";
-directCard.querySelector('[data-custom-field="apiKey"]').value = "fixture-direct-key";
-directCard.querySelector('[data-mode="standard"]').querySelector('[data-model-select]').value = "__custom__";
-directCard.querySelector('[data-mode="standard"]').querySelector('[data-model-custom]').value = "direct-model";
-assert(directCard.querySelector('[data-cli-driver]').classList.contains("hidden"));
-await directCard.querySelector('[data-action="test-custom-provider"]').emit("click");
-assert(directCard.querySelector('[data-custom-test-result]').innerHTML.includes("上次连接测试"));
-await directCard.querySelector('[data-custom-field="baseUrl"]').emit("input");
-assert(directCard.querySelector('[data-test-stale]').textContent.includes("已更改"));
-await $("btn-save-settings").emit("click");
-const directSaved = JSON.parse(requests.filter((item) => item.path === "/api/settings" && item.method === "POST").at(-1).body).customProviders.find((item) => item.name === "Direct fixture");
-assert.equal(directSaved.runMode, "direct"); assert.equal(directSaved.standard.model, "direct-model");
-console.log("PASS UI v4 providers: direct blank form, CLI compatibility, direct mode, explicit connection test, previous-test stale state and saved mode/model");
+const invalid = $("settings-custom-providers-body").querySelectorAll(".custom-provider-card").at(-1);
+assert.equal(invalid.querySelector('[data-custom-field="name"]').value, "");
+window.__testUi.applySettingsTab("claude"); await $("btn-save-settings").emit("click");
+saved = JSON.parse(requests.filter((r) => r.path === "/api/settings" && r.method === "POST").at(-1).body);
+assert(saved.providers.claude && !saved.customProviders);
+window.__testUi.applySettingsTab(invalid.dataset.zone); await $("btn-reset-settings").emit("click");
+assert.equal(window.__testUi.state.settingsDetail, "");
+console.log("PASS UI v9 settings: named profiles, no paths/directories, per-detail manual save, saved-key placeholder, stable UUID and invalid draft isolation");
 await window.__agentBridgeNewSession();
 window.__testUi.state.settings.customProviders.push({ id: "chat", name: "Chat", protocol: "openai-chat", defaultDriver: "", deep: { model: "chat-model", effort: "" }, standard: { model: "chat-model", effort: "" } });
 window.__testUi.populateProviderChoices();
@@ -709,7 +681,7 @@ await settle();
 assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-1"), true);
 // Permission badges: read-only (zero raw 'plan'), turbo (zero raw 'bypassPermissions'), agy auto -> 允许编辑
 assert($("detail-meta").innerHTML.includes("只读权限") && !$("detail-meta").innerHTML.includes(">plan<"));
-assert($("composer-hint").innerHTML.includes("只读权限") && !$("composer-hint").innerHTML.includes("plan"));
+assert($("composer-hint").innerHTML.includes("只读") && !$("composer-hint").innerHTML.includes("plan"));
 // Spawn newer active session in same chain -> auto-follows from completed follow-1 to follow-2
 fixtureRows.push(session("follow-2", {
   masterSessionId: "master-follow",
@@ -760,7 +732,7 @@ $("composer-input").value = "";
 window.__agentBridgeSelect("turbo-1");
 await settle();
 assert($("detail-meta").innerHTML.includes("完全放行") && !$("detail-meta").innerHTML.includes("bypassPermissions"));
-assert($("composer-hint").innerHTML.includes("完全放行") && !$("composer-hint").innerHTML.includes("bypassPermissions"));
+assert($("composer-hint").innerHTML.includes("Turbo") && !$("composer-hint").innerHTML.includes("bypassPermissions"));
 window.__agentBridgeSelect("agy-auto");
 await settle();
 assert($("detail-meta").innerHTML.includes("允许编辑") && !$("detail-meta").innerHTML.includes("accept-edits+sandbox"));
@@ -781,6 +753,7 @@ assert(replyReq, "clicking quick-reply must immediately POST /api/reply");
 assert.deepEqual(JSON.parse(replyReq.body), {
   id: "denied-wait",
   prompt: "已批准，切换为自动权限并继续执行",
+  model: "", effort: "",
   permissionMode: "auto",
 });
 assert.equal($("composer-input").value, "");
@@ -840,7 +813,7 @@ console.log("PASS acceptance UI: compact provider labels/full titles; card count
 fixtureRows = [{ ...bridge(), sessionId: "queue-ui", masterSessionId: "", status: "running", queuedMessages: [{ id: "queued-one", prompt: "queued text" }] }];
 boot("?sessionId=queue-ui"); await settle();
 assert(!$("detail-composer").classList.contains("hidden")); assert.equal($("composer-input").disabled, false);
-assert.equal($("btn-composer-send").textContent, "排队发送"); assert($("queue-list").innerHTML.includes("queued text"));
+assert.equal($("btn-composer-send").title, "排队发送"); assert($("queue-list").innerHTML.includes("queued text"));
 $("composer-input").value = "send later"; await $("composer-form").emit("submit"); await settle();
 assert(requests.some((r) => r.path === "/api/queue" && JSON.parse(r.body).prompt === "send later" && JSON.parse(r.body).immediate === false));
 $("composer-input").value = "interrupt now";
@@ -851,7 +824,7 @@ await listeners.click({ target: remove }); await settle();
 assert(requests.some((r) => r.path === "/api/queue/remove" && JSON.parse(r.body).id === "queued-one"));
 fixtureRows = [{ ...bridge(), sessionId: "external-ui", status: "running", masterSessionId: "external-master", sessionRole: "worker" }];
 boot("?sessionId=external-ui"); await settle();
-assert($("composer-input").disabled && $("btn-composer-send").disabled); assert($("composer-hint").innerHTML.includes("外部主会话"));
+assert($("composer-input").disabled && $("btn-composer-send").disabled); assert($("composer-key-hint").textContent.includes("外部主会话"));
 const sentCount = requests.filter((r) => r.path === "/api/queue").length;
 $("composer-input").value = "must not queue";
 $("composer-input").listeners.keydown({ key: "Enter", metaKey: true, preventDefault() {} }); await $("composer-form").emit("submit"); await settle();
@@ -929,7 +902,8 @@ fixtureRows = [session("hub-master", { sessionRole: "master", masterSessionId: "
     turns: [{ turnId: `turn-${n}`, status: "completed", finalMessage: `output-${n}`, steps: [] }] }))];
 boot("?sessionId=hub-master"); await settle();
 window.__testUi.selectSessionGroup("hub-master"); await settle();
-assert.equal(window.__testUi.state.viewMode, "hub");
+assert.equal(window.__testUi.state.viewMode, "single");
+await window.__testUi.handleHubAction({ dataset: { workspaceView: "hub" } }); await settle();
 assert($("list-items").innerHTML.includes("waiting_high"));
 assert.equal(($("list-items").innerHTML.match(/class="session-row compact-session-row chain-card/g) || []).length, 1);
 assert($("hub-board").innerHTML.includes("当前构建") && $("hub-board").innerHTML.includes("Claude Code"));
@@ -1024,7 +998,7 @@ assert.equal(closing.etag.startsWith("next-"), false, "removed panes ignore thei
 ui.renderLiveWorkspace();
 const orphan = new Element(); orphan.className = "live-pane"; $("live-grid").appendChild(orphan);
 ui.renderLiveWorkspace(); assert(!$("live-grid").children.includes(orphan));
-ui.selectSession("pane-3"); await settle();
+ui.selectSession("pane-3", { direct: true }); await settle();
 assert($("detail-alert").innerHTML.includes('data-hub-action="resolve-waiting"'));
 const resolveAt = requests.length;
 await ui.handleHubAction({ dataset: { hubAction: "resolve-waiting", id: "pane-3" } }); await settle();
@@ -1070,7 +1044,7 @@ await window.__testUi.loadProviderRegistry(true);
 window.__testUi.renderSettingsProviders(); window.__testUi.populateProviderChoices();
 assert($("settings-cli-table").innerHTML.includes('aria-checked="true"'));
 assert($("provider-filters").innerHTML.includes("opencode") && $("provider-filters").innerHTML.includes("dsh"));
-assert($("settings-providers-body").innerHTML.includes("开发者预览"));
+assert($("settings-providers-body").querySelector('[data-zone="dsh"]'));
 assert($("settings-providers-body").innerHTML.includes("allowSessionLogUpload"));
 assert($("new-provider").options.some((option) => option.value === "opencode"));
 for (const id of ["opencode", "pi", "dsh"]) window.__testUi.state.settings.providers[id].enabled = false;
@@ -1090,6 +1064,7 @@ console.log("PASS registry UI: non-JSON failure is visible and a subsequent requ
 fixtureRows = [session("worktree-master", { sessionRole: "master", masterSessionId: "worktree-master", status: "completed" }),
   session("worktree-ui", { masterSessionId: "worktree-master", status: "completed", workspaceWarning: "主工作区有 1 项未提交改动，工作树基于最新提交创建，子会话看不到这些改动；如需包含请先提交", isolation: { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main" } })];
 boot("?sessionId=worktree-ui"); await settle();
+window.__testUi.selectSession("worktree-ui", { direct: true }); await settle();
 assert($("detail-worktree").innerHTML.includes("clef/upload-abcd1234 → main"));
 assert($("detail-worktree").innerHTML.includes("合并回 main") && $("detail-worktree").innerHTML.includes("放弃工作树"));
 assert($("detail-worktree").innerHTML.includes("子会话看不到这些改动"));
@@ -1102,7 +1077,7 @@ window.confirm = () => true;
 worktreeFailure = "合并冲突，已中止合并：\nupload.js";
 await listeners.click({ target: mergeUiButton }); await settle();
 assert($("detail-worktree").innerHTML.includes("合并冲突，已中止合并") && $("detail-worktree").innerHTML.includes("upload.js"));
-window.__testUi.selectSessionGroup("worktree-master"); await settle();
+window.__testUi.selectSessionGroup("worktree-master"); await settle(); await window.__testUi.handleHubAction({ dataset: { workspaceView: "hub" } }); await settle();
 assert($("hub-board").innerHTML.includes("clef/upload-abcd1234 → main"));
 assert($("hub-board").innerHTML.includes("合并回 main") && $("hub-board").innerHTML.includes("放弃工作树"));
 assert($("hub-board").innerHTML.includes("合并冲突，已中止合并"));
@@ -1119,7 +1094,7 @@ console.log("PASS worktree UI: detail/hub show branch and base; commit/diff conf
 
 fixtureRows[1].isolation = { worktree: "/fixture/.clef/worktrees/upload-abcd1234", branch: "clef/upload-abcd1234", baseBranch: "main", recreatedAtMs: Date.now() + 1 };
 fixtureRows[1].workspaceNotice = "已重新创建工作树";
-await window.__testUi.selectSession("worktree-ui"); await settle();
+await window.__testUi.selectSession("worktree-ui", { direct: true }); await settle();
 assert($("detail-worktree").innerHTML.includes("已重新创建工作树"));
 assert(!$("detail-worktree").innerHTML.includes("已放弃并删除工作树及分支"));
 
@@ -1165,7 +1140,7 @@ cliAuthFixture = { codex: { status: "ok", summary: "已授权", requirements: [{
 const redetect = new Element(); redetect.dataset = { action: "refresh-cli-auth", provider: "codex" };
 await listeners.click({ target: redetect }); await settle();
 assert(!$("btn-start-session").disabled); assert.equal(window.__testUi.state.cliAuth.codex.status, "ok");
-assert(requests.some((request) => request.path.includes("/api/cli-auth?force=1&provider=codex")));
+assert(requests.some((request) => { const url = new URL(request.path, "http://fixture.invalid"); return url.pathname === "/api/cli-auth" && url.searchParams.get("force") === "1" && url.searchParams.get("provider") === "codex"; }));
 await window.__agentBridgeNewSession(); await settle();
 window.__testUi.state.cliAuth.claude = { status: "unauthenticated", summary: "原生未登录" };
 $("new-provider").value = "custom:fixture-custom:claude"; window.__testUi.populateNewChatControlsForProvider($("new-provider").value);

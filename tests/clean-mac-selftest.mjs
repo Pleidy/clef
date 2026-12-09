@@ -46,12 +46,12 @@ const sqlite = await run(process.execPath, ["--experimental-loader", loader, "--
   console.log("sqlite fallback works");
 `], { env: process.env, timeout: 25_000 });
 assert.match(sqlite.stdout, /sqlite fallback works/);
-assert.deepEqual(store.DEFAULT_SETTINGS.providers.codex.deep, { model: "", effort: "" });
+assert.deepEqual((({ model, effort }) => ({ model, effort }))(store.DEFAULT_SETTINGS.providers.codex.modelProfiles[0]), { model: "", effort: "" });
 const codex = registry.getAdapter("codex");
 const command = codex.buildCommand({ prompt: "fixture", cwd: root, permissionMode: "read-only" });
 assert(!command.args.includes("-m") && !command.args.some((arg) => arg.startsWith("model_reasoning_effort=")));
 store.writeSettings({ providers: { codex: { standard: { model: "saved-model", effort: "high" } } } });
-assert.equal(store.readSettings().providers.codex.standard.model, "saved-model");
+assert.equal(store.readSettings().providers.codex.modelProfiles[0].model, "saved-model");
 assert.equal((source("desktop/Sources/main.swift").match(/export PATH=\\"\$PATH:\\"/g) || []).length, 2);
 put(join(root, ".zprofile"), 'export PATH="$HOME/.volta/bin:$PATH"\n');
 const terminalPath = (await run("/bin/zsh", ["-lc", `export PATH="$PATH:"${quoteShell("/fixture/extra path")}; printf %s "$PATH"`], { env: process.env })).stdout;
@@ -115,23 +115,23 @@ await loginShellEnv({ refresh: true }); assert.equal(process.env.PATH, firstPath
 const manual = join(root, "Manual CLI/codex"); put(manual, "#!/bin/sh\necho 1.2.3\n"); chmodSync(manual, 0o700);
 store.writeSettings({ providers: { codex: { binPath: manual } } });
 process.env.CLEF_CODEX_BIN = overrides.codex;
-assert.equal(resolveCliBin("codex", "CLEF_CODEX_BIN"), manual);
-assert.equal(codex.buildCommand({ prompt: "fixture", cwd: root }).bin, manual);
-assert.equal(createIntegrations({ home: root }).getState(true).targets.codex.cli.path, manual);
+assert.equal(resolveCliBin("codex", "CLEF_CODEX_BIN"), overrides.codex);
+assert.equal(codex.buildCommand({ prompt: "fixture", cwd: root }).bin, overrides.codex);
+assert.equal(createIntegrations({ home: root }).getState(true).targets.codex.cli.path, overrides.codex);
 const { createCliAuth } = await import("../core/cli-auth.mjs");
 const authCalls = [];
 await createCliAuth({ run: async (bin, args, options) => { authCalls.push(bin); assert.equal(options.timeout, 10_000); return { stdout: args[0] === "--version" ? "1.2.3" : "Logged in using ChatGPT" }; } }).inspect({ provider: "codex" });
-assert(authCalls.length === 2 && authCalls.every((bin) => bin === manual));
+assert(authCalls.length === 2 && authCalls.every((bin) => bin === overrides.codex));
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
 const prepared = await prepareWorkerCommand(codex, { provider: "codex", prompt: "fixture", cwd: root });
-assert.equal(prepared.cmdSpec.bin, manual); assert.equal(prepared.childEnv.NODE_USE_ENV_PROXY, "1");
+assert.equal(prepared.cmdSpec.bin, overrides.codex); assert.equal(prepared.childEnv.NODE_USE_ENV_PROXY, "1");
 const { probeInstallation } = await import("../core/cli-install.mjs");
 const slow = join(root, "slow-cli"); put(slow, "#!/bin/sh\nsleep 5\necho 1.2.3\n"); chmodSync(slow, 0o700);
 assert.equal((await probeInstallation({ ...registry.getDescriptor("codex"), resolveBin: () => slow }, { env: process.env, home: root, run })).version, "1.2.3");
 const timeout = await probeInstallation(registry.getDescriptor("codex"), { env: process.env, home: root,
   run: async (_bin, _args, options) => { assert.equal(options.timeout, 10_000); throw Object.assign(new Error("timeout"), { killed: true }); } });
 assert.equal(timeout.summary, "检测超时，可重试"); assert.equal(timeout.status, "warn");
-console.log("PASS clean Mac step 3: five-second noisy shell, NUL/multiline/mise/fnm filter, original-PATH refresh; six shared resolutions; manual path wins for detection and execution; five-second CLI; ten-second timeout label; proxy child env");
+console.log("PASS clean Mac step 3: five-second noisy shell, NUL/multiline/mise/fnm filter, original-PATH refresh; six shared resolutions; removed manual path is ignored for detection and execution; five-second CLI; ten-second timeout label; proxy child env");
 
 // 5: Git placeholder detection and missing identity only affect the current invocation.
 const { gitReady } = await import("../core/git.mjs");

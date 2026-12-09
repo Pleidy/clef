@@ -94,9 +94,7 @@ export function mcpPathsExist(command, args) {
   return bin.includes("/") && executableExists(bin) && existsSync(args[0]);
 }
 
-export function resolveCliBin(name, binEnv, { env = process.env, home = homedir(), settings = readJsonSafe(SETTINGS_FILE, {}) } = {}) {
-  const provider = name === "agy" ? "antigravity" : name;
-  if (settings.providers?.[provider]?.binPath) return settings.providers[provider].binPath;
+export function resolveCliBin(name, binEnv, { env = process.env, home = homedir() } = {}) {
   if (env[binEnv]) return env[binEnv];
   for (const directory of cliSearchDirs({ env, home })) {
     const file = join(directory, name);

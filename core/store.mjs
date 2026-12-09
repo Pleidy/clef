@@ -8,6 +8,7 @@ import { execGit } from "./git.mjs";
 import { addUsage } from "./usage-math.mjs";
 import { randomUUID } from "node:crypto";
 import { resolvePermissionMode } from "./permissions.mjs";
+import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
 import {
   appendFileSync, closeSync, existsSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
@@ -33,24 +34,17 @@ export const DEFAULT_SETTINGS = {
     const { catalog, defaults } = getDescriptor(key);
     return [key, {
       enabled: false,
-      deep: { model: catalog.defaultModel, effort: catalog.defaultEffort },
-      standard: { model: catalog.defaultModel, effort: catalog.defaultEffort },
-      guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode,
-      binPath: "", defaultCwd: "", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
+      modelProfiles: [{ id: "default", alias: "默认", model: catalog.defaultModel, effort: catalog.defaultEffort,
+        fast: false, guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode }],
+      allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
     }];
   })),
 };
 
 function normalizeProfile(src = {}, def = {}) {
-  const preset = (mode, legacy) => Object.fromEntries(["model", "effort"].map((field) =>
-    [field, src[mode]?.[field] ?? src[legacy]?.[field] ?? src[field] ?? def[mode]?.[field] ?? ""]));
   return {
-    deep: preset("deep", "plan"), standard: preset("standard", "build"),
-    guardrails: { enabled: src.guardrails?.enabled ?? def.guardrails?.enabled ?? true,
-      text: typeof src.guardrails?.text === "string" ? src.guardrails.text : def.guardrails?.text ?? "" },
-    permissionMode: resolvePermissionMode({ permissionMode: src.permissionMode, readOnly: src.readOnly }, def.permissionMode),
-    defaultCwd: typeof src.defaultCwd === "string" ? src.defaultCwd : def.defaultCwd ?? "",
-    allowMasterOrchestration: typeof src.allowMasterOrchestration === "boolean" ? src.allowMasterOrchestration : def.allowMasterOrchestration !== false,
+    modelProfiles: normalizeModelProfiles(src, def),
+    allowMasterOrchestration: src.allowMasterOrchestration ?? def.allowMasterOrchestration ?? true,
   };
 }
 
@@ -71,13 +65,19 @@ export const CALLER_PREFIX = {
 
 export function readSettings(settingsPath = SETTINGS_FILE) {
   const raw = readJsonSafe(settingsPath, null);
+  const settings = normalizeSettings(raw);
+  if (raw && !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled"))) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
+  return settings;
+}
+
+/** Pure migration, also used to audit existing user settings without writing them. */
+export function normalizeSettings(raw) {
   const migrateEnabled = Boolean(raw && !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled")));
   const providers = {};
   for (const key of PROVIDER_IDS) {
     const def = DEFAULT_SETTINGS.providers[key];
     const src = raw?.providers?.[key] || {};
     providers[key] = normalizeProfile(src, def);
-    providers[key].binPath = typeof src.binPath === "string" ? src.binPath : "";
     providers[key].enabled = migrateEnabled
       ? !getDescriptor(key).experimental || raw.experimentalProviders === true
       : src.enabled === true;
@@ -89,17 +89,20 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
   }
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
     .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
-    .map((p) => ({
-      id: p.id, name: String(p.name || ""), runMode: p.runMode === "direct" ? "direct" : "cli", protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "", baseUrl: String(p.baseUrl || ""),
-      apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
-      deep: { model: p.deep?.model ?? p.plan?.model ?? p.model ?? "", effort: p.deep?.effort ?? p.plan?.effort ?? p.effort ?? "" },
-      standard: { model: p.standard?.model ?? p.build?.model ?? p.model ?? "", effort: p.standard?.effort ?? p.build?.effort ?? p.effort ?? "" },
-      guardrails: { enabled: p.guardrails?.enabled !== false, text: typeof p.guardrails?.text === "string" ? p.guardrails.text : "" },
-      ...(p.permissionMode || p.readOnly === true ? { permissionMode: resolvePermissionMode(p) } : {}),
-      ...(typeof p.defaultCwd === "string" && p.defaultCwd ? { defaultCwd: p.defaultCwd } : {}),
-      ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
-      models: Array.isArray(p.models) ? p.models.filter((m) => typeof m === "string") : [],
-    }));
+    .map((p) => {
+      const protocol = normalizeCustomProtocol(p.protocol);
+      const defaultDriver = p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "";
+      const driverPermission = providers[defaultDriver]?.modelProfiles.find((profile) => profile.id === "default")?.permissionMode;
+      const source = { ...p, permissionMode: resolvePermissionMode({ ...p, permissionMode: p.permissionMode || undefined }, driverPermission),
+        guardrails: { enabled: p.guardrails?.enabled !== false, text: p.guardrails?.text ?? "" } };
+      return {
+        id: p.id, name: String(p.name || ""), enabled: p.enabled !== false,
+        runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
+        apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+        modelProfiles: normalizeModelProfiles(source), models: normalizeProviderModels(p.models || []),
+        ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
+      };
+    });
   for (const custom of customProviders) {
     if (custom.runMode === "direct") continue;
     const drivers = driversForProtocol(custom.protocol).filter((id) => providers[id].enabled);
@@ -112,7 +115,6 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
     autoInstall: typeof rawUpdater.autoInstall === "boolean" ? rawUpdater.autoInstall : DEFAULT_SETTINGS.updater.autoInstall,
   };
   const settings = { workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
-  if (migrateEnabled) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
   return settings;
 }
 
@@ -127,17 +129,21 @@ export function sanitizeSettingsForPublic(settings) {
 
 function mergeProfile(previous, patch) {
   const next = { ...previous, ...patch };
-  for (const mode of ["deep", "standard"]) {
-    const preset = patch[mode] ?? patch[mode === "deep" ? "plan" : "build"];
-    next[mode] = { ...previous[mode], ...preset };
-    for (const field of ["model", "effort"]) {
-      if (typeof patch[field] === "string" && preset?.[field] === undefined) next[mode][field] = patch[field];
+  if (patch.modelProfiles !== undefined) {
+    validateModelProfiles(patch.modelProfiles);
+    next.modelProfiles = normalizeModelProfiles(patch, previous);
+  } else if (["deep", "standard", "plan", "build", "model", "effort", "permissionMode", "readOnly", "guardrails"].some((key) => Object.hasOwn(patch, key))) {
+    const standard = previous.modelProfiles.find((p) => p.id === "default");
+    const deep = previous.modelProfiles.find((p) => p.id === "deep") || standard;
+    const legacy = { ...patch, permissionMode: resolvePermissionMode(patch, standard.permissionMode), guardrails: { ...standard.guardrails, ...patch.guardrails },
+      standard: { model: standard.model, effort: standard.effort, ...patch.standard, ...patch.build },
+      deep: { model: deep.model, effort: deep.effort, ...patch.deep, ...patch.plan } };
+    for (const tier of ["standard", "deep"]) for (const field of ["model", "effort"]) {
+      if (Object.hasOwn(patch, field) && patch[tier]?.[field] === undefined && patch[tier === "deep" ? "plan" : "build"]?.[field] === undefined) legacy[tier][field] = patch[field];
     }
+    next.modelProfiles = [...normalizeModelProfiles(legacy), ...previous.modelProfiles.filter((p) => !["default", "deep"].includes(p.id))];
   }
-  next.permissionMode = resolvePermissionMode(patch, previous.permissionMode);
-  delete next.model; delete next.effort; delete next.readOnly;
-  delete next.plan; delete next.build;
-  next.guardrails = { enabled: true, text: "", ...previous.guardrails, ...patch.guardrails };
+  for (const field of ["deep", "standard", "plan", "build", "model", "effort", "guardrails", "permissionMode", "readOnly", "binPath", "defaultCwd"]) delete next[field];
   if (patch.proxyGuard) next.proxyGuard = { ...previous.proxyGuard, ...patch.proxyGuard };
   return next;
 }
@@ -158,10 +164,9 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       if (!CUSTOM_PROVIDER_ID_RE.test(id) || ids.has(id)) throw new Error("自定义服务商 ID 无效或重复");
       ids.add(id);
       const previous = old.get(id);
-      const base = previous || { deep: { model: "", effort: "" }, standard: { model: "", effort: "" }, guardrails: { enabled: true, text: "" } };
-      const item = mergeProfile(base, { ...patch, id, permissionMode: patch.permissionMode || previous?.permissionMode });
-      if (patch.permissionMode === "" || (!patch.permissionMode && !previous?.permissionMode && patch.readOnly !== true)) delete item.permissionMode;
-      if (!item.defaultCwd) delete item.defaultCwd;
+      const base = previous || { enabled: true, modelProfiles: normalizeModelProfiles({}) };
+      const item = mergeProfile(base, { ...patch, id });
+      item.models = normalizeProviderModels(item.models || []);
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
       item.runMode = item.runMode === "direct" ? "direct" : "cli";
@@ -436,11 +441,11 @@ export function updateQueue(sessionId, fn) {
   });
 }
 
-export function enqueueMessage(sessionId, { prompt, immediate = false } = {}) {
+export function enqueueMessage(sessionId, { prompt, immediate = false, options } = {}) {
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 200_000) throw new Error("排队消息不能为空或超过 200000 字");
   return updateQueue(sessionId, (queue) => {
     if (queue.length >= 20) throw new Error("最多可排队 20 条消息");
-    const item = { id: randomUUID(), prompt, immediate: immediate === true, createdAtMs: Date.now() };
+    const item = { id: randomUUID(), prompt, immediate: immediate === true, ...(options ? { options } : {}), createdAtMs: Date.now() };
     queue.push(item);
     return item;
   });
@@ -700,7 +705,7 @@ function applyBridgeEvent(entry, ev) {
     const t = ensureTurn(turnId);
     t.status = "running";
     t.startedAtMs = ts;
-    for (const key of ["provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId"]) {
+    for (const key of ["provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "modelProfileId", "modelProfileAlias", "modelTier", "model", "effort", "requestedModel", "requestedEffort", "permissionMode", "fast"]) {
       if (Object.hasOwn(ev, key)) t[key] = ev[key];
     }
     if (ev.prompt) t.userMessage = truncateText(ev.prompt, 6000);

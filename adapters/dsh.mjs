@@ -56,7 +56,7 @@ export async function prepareEnv({ job, custom, profile, run, childEnv }) {
   atomicWriteJson(safeFile, uploadPatch(allowSessionLogUpload), { mode: 0o600 });
   const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const cliVersion = String(result.stdout).match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0] || "unknown";
-  const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
+  const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("dsh 自定义服务商需要指定模型");
   let nativeSelection;
   if (!custom && !model && job.effort) {

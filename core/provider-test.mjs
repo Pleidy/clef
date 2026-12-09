@@ -8,18 +8,19 @@ import { ensureDirs, readSettings, STATE_DIR } from "./store.mjs";
 
 const run = promisify(execFile);
 export async function testProviderConnection(config) {
-  const startedAtMs = Date.now(), model = config.standard?.model || config.models?.[0];
+  const profile = config.modelProfiles?.find((p) => p.id === "default") || config.standard || {};
+  const startedAtMs = Date.now(), model = profile.model || (typeof config.models?.[0] === "string" ? config.models[0] : config.models?.[0]?.id);
   if (!model) throw new Error("请先填写默认模型");
   try {
     if (config.runMode === "direct") {
-      await requestDirect(config, [{ role: "user", content: "Reply OK." }], { model, effort: config.standard?.effort, maxTokens: 32, signal: AbortSignal.timeout(30_000) });
+      await requestDirect(config, [{ role: "user", content: "Reply OK." }], { model, effort: profile.effort, maxTokens: 32, signal: AbortSignal.timeout(30_000) });
     } else {
       ensureDirs();
       const settings = readSettings(), provider = config.defaultDriver, adapter = getAdapter(provider);
       if (!adapter || !settings.providers[provider]?.enabled) throw new Error("请选择已启用的兼容 CLI");
       const testConfig = { ...config, id: `test-${randomUUID()}` };
       const job = { provider, mode: "new", role: "worker", customProviderId: testConfig.id, cwd: STATE_DIR,
-        permissionMode: "read-only", readOnly: true, model, effort: config.standard?.effort || "", allowMcp: [],
+        permissionMode: "read-only", readOnly: true, model, effort: profile.effort || "", allowMcp: [],
         prompt: "只回复 OK，不读取文件，不执行命令。" };
       const { cmdSpec, childEnv } = await prepareWorkerCommand(adapter, job, {
         settingsReader: () => ({ ...settings, customProviders: [testConfig] }), checkSettingsMode: () => {},

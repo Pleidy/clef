@@ -39,6 +39,7 @@ import { testProviderConnection } from "../core/provider-test.mjs";
 import { modelCatalog, createModelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES } from "../core/permissions.mjs";
+import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "../core/model-profiles.mjs";
 import { resolveSessionOptions } from "../core/runner.mjs";
 import { CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
 import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
@@ -439,11 +440,12 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
         ? "accept-edits"
         : "auto";
 
+  const customProviderName = meta.customProviderName || (meta.customProviderId ? readSettings().customProviders.find((p) => p.id === meta.customProviderId)?.name || "" : "");
   const summary = {
     sessionId: sid,
     nativeSessionId,
     provider,
-    providerLabel: meta.runMode === "direct" ? `${meta.providerName || "API"} · 直接 API` : PROVIDER_LABEL[provider] || provider,
+    providerLabel: meta.runMode === "direct" ? `${meta.providerName || "API"} · 直接 API` : customProviderName ? `${customProviderName} · ${PROVIDER_LABEL[provider] || provider}` : PROVIDER_LABEL[provider] || provider,
     runMode: meta.runMode || "cli", protocol: meta.protocol || "",
     masterCaller,
     masterCallerLabel: CALLER_LABEL[masterCaller] || masterCaller,
@@ -453,7 +455,10 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     cwd,
     project: project.name, projectRoot: project.root, projectRootExists: project.exists,
     model: meta.model || live?.model || null,
-    effort: meta.effort || live?.effort || null,
+    effort: meta.effort ?? live?.effort ?? "",
+    modelProfileId: meta.modelProfileId || live?.modelProfileId || "default", modelProfileAlias: meta.modelProfileAlias || live?.modelProfileAlias || "默认",
+    requestedModel: meta.requestedModel ?? live?.requestedModel ?? meta.model ?? "", requestedEffort: meta.requestedEffort ?? live?.requestedEffort ?? meta.effort ?? "", fast: meta.fast ?? live?.fast ?? false,
+    customProviderName,
     sandbox: resolvedSandbox,
     readOnly: isReadOnly,
     permissionMode: meta.permissionMode || live?.permissionMode || inferredPermissionMode,
@@ -763,7 +768,7 @@ function validateEffort(effort, provider) {
   return effort;
 }
 function validateProfile(cfg, provider, extra = []) {
-  objectFields(cfg, ["deep", "standard", "plan", "build", "guardrails", "model", "effort", "readOnly", "permissionMode", "defaultCwd", "allowMasterOrchestration", ...extra], "服务商配置");
+  objectFields(cfg, ["deep", "standard", "plan", "build", "guardrails", "model", "effort", "readOnly", "permissionMode", "modelProfiles", "allowMasterOrchestration", ...extra], "服务商配置");
   const out = {};
   for (const mode of ["deep", "standard", "plan", "build"]) if (cfg[mode] !== undefined) {
     objectFields(cfg[mode], ["model", "effort"], mode);
@@ -787,7 +792,14 @@ function validateProfile(cfg, provider, extra = []) {
     if (!(extra.includes("id") && key === "allowMasterOrchestration" && cfg[key] === null) && typeof cfg[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
     out[key] = cfg[key];
   }
-  if (cfg.defaultCwd !== undefined) out.defaultCwd = validateDirectoryPath(cfg.defaultCwd, { allowEmpty: true });
+  if (cfg.modelProfiles !== undefined) {
+    validateModelProfiles(cfg.modelProfiles);
+    out.modelProfiles = cfg.modelProfiles.map((p) => {
+      const profile = validateProfile(p, provider, ["id", "alias", "fast"]);
+      if (p.fast !== undefined && typeof p.fast !== "boolean") throw new Error("fast 必须为布尔值");
+      return { ...profile, id: p.id, alias: p.alias.trim(), fast: p.fast ?? false };
+    });
+  }
   return out;
 }
 
@@ -872,10 +884,9 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
       const descriptor = getDescriptor(key);
-      const extra = ["enabled", "binPath", ...Object.keys(descriptor.defaults.extraProfileFields)];
+      const extra = ["enabled", ...Object.keys(descriptor.defaults.extraProfileFields)];
       const next = validateProfile(cfg, key, extra);
       if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
-      if (cfg.binPath !== undefined && typeof cfg.binPath !== "string") throw new Error("可执行文件路径必须是文本");
       for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
       Object.assign(next, descriptor.validateProfile?.(cfg));
       out.providers[key] = next;
@@ -885,7 +896,7 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode"];
+      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
       const runMode = cfg?.runMode ?? "cli";
       if (!["cli", "direct"].includes(runMode)) throw new Error("无效的运行方式");
@@ -897,6 +908,8 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
       if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new Error("无效的服务商协议");
       const drivers = driversForProtocol(protocol).filter(enabled);
       if (runMode === "cli" && (typeof driver !== "string" || (driver && !drivers.includes(driver)))) throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
+      if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须为布尔值");
+      next.enabled = cfg.enabled ?? true;
       next.name = cfg.name.trim(); next.runMode = runMode; next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
       if (cfg.apiKey !== undefined) {
         if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
@@ -904,7 +917,15 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
       }
       if (cfg.models !== undefined) {
         if (!Array.isArray(cfg.models) || cfg.models.length > 1000) throw new Error("models 必须为模型名称数组");
-        next.models = cfg.models.map(validateModel);
+        next.models = normalizeProviderModels(cfg.models.map((m) => {
+          if (typeof m === "string") return validateModel(m);
+          objectFields(m, ["id", "label", "contextWindow", "efforts"], "模型");
+          validateModel(m.id);
+          if (m.label !== undefined && typeof m.label !== "string") throw new Error("模型显示名必须为文本");
+          if (m.contextWindow != null && (!Number.isInteger(m.contextWindow) || m.contextWindow < 1)) throw new Error("上下文窗口必须为空或正整数");
+          if (m.efforts !== undefined && (!Array.isArray(m.efforts) || m.efforts.some((e) => typeof e !== "string" || !/^[a-z]{1,16}$/.test(e)))) throw new Error("思考等级必须为文本数组");
+          return m;
+        }));
       }
       return next;
     });
@@ -913,7 +934,7 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
 }
 
 export function validateStartRequest(body, settings = readSettings()) {
-  objectFields(body, ["provider", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
+  objectFields(body, ["provider", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
   if (body.provider && body.provider !== "direct" && !PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
   if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
@@ -1208,7 +1229,7 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const body = await readJsonBody(req);
-      objectFields(body, p === "/api/queue" ? ["sessionId", "prompt", "immediate"] : ["sessionId", "id"], "排队请求");
+      objectFields(body, p === "/api/queue" ? ["sessionId", "prompt", "immediate", "modelProfile", "modelTier", "model", "effort", "permissionMode", "fast"] : ["sessionId", "id"], "排队请求");
       const meta = getSessionMeta(body.sessionId);
       if (!canQueueSession(meta)) return sendJson(res, { ok: false, error: "该子会话由外部主会话控制，运行中请等待主会话续接" }, 409);
       if (p === "/api/queue/remove") {
@@ -1416,7 +1437,7 @@ export const server = createServer(async (req, res) => {
       const input = validateSettingsUpdate({ customProviders: [body.provider] }, settings).customProviders[0];
       const previous = settings.customProviders.find((entry) => entry.id === input.id);
       const config = { ...previous, ...input, id: input.id || "draft", runMode: input.runMode || "cli",
-        apiKey: input.apiKey || previous?.apiKey || "", standard: { model: "", effort: "", ...previous?.standard, ...input.standard } };
+        apiKey: input.apiKey || previous?.apiKey || "", modelProfiles: normalizeModelProfiles({ ...previous, ...input }) };
       if (p.endsWith("/test")) {
         const result = await testProviderConnection(config);
         return sendJson(res, result, result.ok ? 200 : 400);
@@ -1521,7 +1542,7 @@ export const server = createServer(async (req, res) => {
         cwd: body.cwd,
         readOnly: body.readOnly,
         permissionMode: body.permissionMode,
-        modelTier: body.modelTier, taskMode: body.taskMode,
+        modelTier: body.modelTier, modelProfile: body.modelProfile, fast: body.fast, taskMode: body.taskMode,
         isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
         runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage,
         customProviderId: body.customProviderId,
@@ -1541,7 +1562,7 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     readJsonBody(req)
       .then(async (body) => {
-        objectFields(body, ["id", "prompt", "choice", "questionTurnId", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
+        objectFields(body, ["id", "prompt", "choice", "questionTurnId", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
         if ((body.choice !== undefined && typeof body.choice !== "string") || (body.questionTurnId !== undefined && typeof body.questionTurnId !== "string")) throw new Error("问题选择参数无效");
         if (body.fork !== undefined && typeof body.fork !== "boolean") throw new Error("fork 必须是布尔值");
         const id = String(body.id || url.searchParams.get("id") || "").trim();
@@ -1554,7 +1575,7 @@ export const server = createServer(async (req, res) => {
         const rec = buildSessionRecord(meta, { includeDetail: false });
         if (meta.runMode === "direct") {
           if (body.fork) throw new Error("直接 API 对话不支持 CLI 分叉");
-          const result = startDirectSession({ sessionId: meta.sessionId, prompt, model: body.model, effort: body.effort });
+          const result = startDirectSession({ sessionId: meta.sessionId, prompt, model: body.model, effort: body.effort, modelProfile: body.modelProfile, modelTier: body.modelTier });
           return sendJson(res, result, result.ok ? 200 : 400);
         }
         if (body.questionTurnId && (rec.status !== "waiting_input" || rec.activeTurnId !== body.questionTurnId)) {
@@ -1568,7 +1589,7 @@ export const server = createServer(async (req, res) => {
           prompt,
           userChoice: rec.status === "waiting_input" && !body.fork ? { questionTurnId: body.questionTurnId || rec.activeTurnId, choice: body.choice || prompt } : null,
           customProviderId: body.customProviderId !== undefined ? body.customProviderId : meta.customProviderId,
-          modelTier: body.modelTier, taskMode: body.taskMode,
+          modelTier: body.modelTier, modelProfile: body.modelProfile, fast: body.fast, taskMode: body.taskMode,
           isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
           runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage, permissionMode: body.permissionMode,
           model: body.model, effort: body.effort, readOnly: body.readOnly, fork: body.fork,

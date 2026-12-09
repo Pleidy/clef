@@ -1,3 +1,4 @@
+import { resolveProfileOptions } from "./model-profiles.mjs";
 /** Text-only model transport and persisted conversations. No CLI or dispatch tools. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -134,7 +135,7 @@ export function recoverDirectSession(meta) {
   appendEvent(meta.sessionId, { type: "turn_complete", turnId: live.turnId, ...patch, finalMessage: live.stream?.text || "" });
 }
 
-export function startDirectSession({ sessionId = "", customProviderId, prompt, title = "", model, effort } = {}) {
+export function startDirectSession({ sessionId = "", customProviderId, prompt, title = "", model, effort, modelProfile, modelTier } = {}) {
   ensureDirs();
   const existing = sessionId ? getSessionMeta(sessionId) : null;
   const config = readSettings().customProviders.find((item) => item.id === (existing?.customProviderId || customProviderId));
@@ -142,7 +143,11 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
   if (existing && existing.runMode !== "direct") return { ok: false, error: "已有会话不能切换运行方式，请新建会话" };
   if (!existing && config.runMode !== "direct") return { ok: false, error: "请选择直接 API 服务商" };
   if (!String(prompt || "").trim()) return { ok: false, error: "请输入对话内容" };
-  const chosenModel = model ?? existing?.model ?? config.standard.model;
+  if (!existing && config.enabled === false) return { ok: false, error: "服务商代理端尚未启用" };
+  let options;
+  try { options = resolveProfileOptions({ model, effort, modelProfile, modelTier }, config, { existing }); }
+  catch (error) { return { ok: false, error: error.message }; }
+  const chosenModel = options.model;
   if (!chosenModel) return { ok: false, error: "请指定模型" };
   const id = existing?.sessionId || randomUUID(), turnId = randomUUID(), startedAtMs = Date.now();
   const profile = { ...config, ...(existing?.directConfig || {}) };
@@ -158,11 +163,11 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
       directConfig: { protocol: profile.protocol, baseUrl: profile.baseUrl }, protocol: profile.protocol,
       sessionRole: "master", masterSessionId: id, rootSessionId: id, depth: 0, masterCaller: "direct",
       title: existing?.title || title || safePrompt.replace(/\s+/g, " ").slice(0, 50), cwd: "", permissionMode: "chat", readOnly: true,
-      model: chosenModel, effort: effort ?? existing?.effort ?? config.standard.effort, status: "running", activeTurnId: turnId,
+      model: chosenModel, requestedModel: chosenModel, effort: options.effort, requestedEffort: options.effort, modelProfileId: options.modelProfileId, modelProfileAlias: options.modelProfileAlias, modelTier: options.modelTier, fast: false, status: "running", activeTurnId: turnId,
       turnStartedAtMs: startedAtMs, nativeSessionId: null, dispatchAllowed: false, questionInfo: null, error: null };
     upsertSessionMeta(id, meta);
     writeLiveState(id, { ...meta, sessionId: id, turnId, pid: null, currentStep: { kind: "thinking", label: "等待模型回复", startedAtMs } }, { locked: true, allowNewTurn: true });
-    appendEvent(id, { type: "turn_start", turnId, provider: "direct", prompt: safePrompt, model: chosenModel, effort: meta.effort });
+    appendEvent(id, { type: "turn_start", turnId, provider: "direct", prompt: safePrompt, model: chosenModel, effort: meta.effort, requestedModel: chosenModel, requestedEffort: meta.effort, modelTier: meta.modelTier, modelProfileId: meta.modelProfileId, modelProfileAlias: meta.modelProfileAlias, permissionMode: "chat", fast: false });
     active.set(id, { controller, turnId });
   });
   if (busy) return { ok: false, error: "该对话正在回复中，请先等待或停止" };

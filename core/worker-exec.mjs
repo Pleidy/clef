@@ -73,6 +73,7 @@ const {
   title,
   readOnly = false,
   permissionMode,
+  modelProfileId = "default", modelProfileAlias = "默认", fast = false,
   modelTier = job.taskMode === "plan" ? "deep" : "standard",
   taskIntent = "write", taskTitle = title, worktreeRoot = "", roleLabel = "", runId = "", runTitle = "", workflowStage = "", isolation = null,
   customProviderId = "",
@@ -219,9 +220,9 @@ function syncLive(status, extra = {}) {
   writeLiveState(sessionId, {
     sessionId,
     provider,
-    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && effectivePermission !== "read-only" && !interrupted,
+    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && effectivePermission !== "read-only" && job.allowMasterOrchestration !== false && !interrupted,
     permissionMode: effectivePermission,
-    modelTier,
+    modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
     customProviderId,
     nativeSessionId: ctx.nativeSessionId || null,
@@ -296,6 +297,7 @@ process.on("unhandledRejection", onCrash);
 // Resolve secrets exclusively in this process; jobs/session metadata contain only the stable ID.
 appendEvent(sessionId, {
   type: "turn_start", turnId, provider, prompt, masterCaller,
+  modelProfileId, modelProfileAlias, model, effort, requestedModel: model, requestedEffort: effort, permissionMode: effectivePermission, fast,
   runId, runTitle, workflowStage, label: roleLabel, roleLabel, taskTitle: roleLabel || taskTitle,
   taskIntent, masterSessionId, parentSessionId, rootSessionId,
 });
@@ -347,7 +349,7 @@ for (const warning of [job.workspaceWarning, job.workspaceNotice, ...(cmdSpec.wa
 syncLive("running", { sandbox: cmdSpec.sandbox });
 writeMeta({
   provider,
-  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: effectivePermission !== "read-only",
+  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: effectivePermission !== "read-only" && job.allowMasterOrchestration !== false,
   title,
   cwd,
   masterCaller,
@@ -609,7 +611,7 @@ function finishTurn(code, signal) {
     model: ctx.model || model || null,
     effort,
     permissionMode: effectivePermission,
-    modelTier,
+    modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
     customProviderId,
     sandbox: resolvedSandbox,
