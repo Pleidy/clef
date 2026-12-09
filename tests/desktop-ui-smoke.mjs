@@ -246,6 +246,19 @@ try {
     await waitForHubDraw("parseFloat(document.querySelector('.canvas-ratio output')?.textContent)<=100");
     assert(await evaluate("document.querySelector('.vr-viewport').scrollWidth<=document.querySelector('.vr-viewport').clientWidth"));
   }
+  // Narrow browser panes: the board follows its own width like the live view (no clipped header/toolbar/inspector).
+  for (const [width, height] of [[400, 700], [560, 760], [790, 900]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden')");
+    await evaluate("document.querySelector('[data-hub-action=zoom-fit]').click()");
+    await waitForHubDraw("parseFloat(document.querySelector('.canvas-ratio output')?.textContent)<=100");
+    const clipped = await evaluate("(() => {const board=document.getElementById('hub-board').getBoundingClientRect();return [...document.querySelectorAll('#hub-board .vr-round-heading *, #hub-board .vr-canvas-head *, #hub-board .vr-inspector *')].filter(el=>{const r=el.getBoundingClientRect();return el.tagName!=='BR'&&el.getClientRects().length&&r.width>0&&r.right>board.right+1;}).map(el=>el.className||el.tagName);})()");
+    assert.deepEqual(clipped, [], `${width}px: board chrome overflows ${JSON.stringify(clipped)}`);
+    const fit = await evaluate("(() => {const v=document.querySelector('.vr-viewport'),i=document.querySelector('.vr-inspector');return {content:document.querySelector('.vr-content').getBoundingClientRect().width,board:document.getElementById('hub-board').getBoundingClientRect().width,scroll:v.scrollWidth,client:v.clientWidth,ish:i.scrollHeight,ich:i.clientHeight};})()");
+    assert(fit.content <= fit.board + 1 && fit.scroll <= fit.client && fit.ish <= fit.ich + 1, `${width}px: board must fit its pane after 适应 ${JSON.stringify(fit)}`);
+  }
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
+  await waitForHubDraw();
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1320, height: 900, deviceScaleFactor: 1, mobile: false });
   await waitForHubDraw();
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true}))");

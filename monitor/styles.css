@@ -2697,3 +2697,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="0"
 .is-custom-provider .provider-model-table { min-width:660px; }
 .is-custom-provider .model-effort-checks { flex-wrap:nowrap; gap:7px; }
 .is-custom-provider .provider-model-table td { padding-right:8px; }
+/* Board adapts to its own width (narrow browser panes, split views): the grid column may not
+   grow to the header's natural width, and toolbar/inspector content yields before it overflows. */
+#hub-board { container-type:inline-size; }
+.vr-content { grid-template-columns:minmax(0,1fr); }
+.vr-canvas-head { min-width:0; }
+.vr-canvas-head > span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vr-canvas-head > .canvas-ratio, .vr-canvas-head > .vr-history { flex:none; }
+.vr-inspector-head { min-width:0; }
+@container (max-width:760px) {
+  .vr-workspace.has-question { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) fit-content(42%); }
+  .vr-workspace.has-question > .hub-attention { overflow:auto; border-width:1px 0 0; border-radius:0; }
+  .vr-canvas-head .vr-legend { display:none; }
+  .vr-inspector-metrics > div:nth-child(n+3) { display:none; }
+}
+@container (max-width:560px) {
+  .vr-round-heading { padding:0 12px; gap:8px; }
+  .vr-round-facts, .vr-canvas-head > span:first-child { display:none; }
+  .vr-canvas-head { padding:0 12px; gap:8px; justify-content:flex-end; }
+  .vr-inspector { padding:10px 12px; }
+  .vr-inspector-head { flex-wrap:wrap; height:auto; row-gap:2px; }
+  .vr-inspector-metrics { margin-right:auto; }
+  .vr-inspector-copy { margin-top:4px; -webkit-line-clamp:1; }
+}
+.vr-inspector .hub-more > div { max-width:calc(100cqw - 24px); }
+.vr-inspector .hub-more > div > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
