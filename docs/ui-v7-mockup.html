@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Clef UI v7 方案草图</title>
+<style>
+  :root { --bg:#fff; --surface:#fff; --sidebar:#f8f9fa; --border:#e9ecef; --border-strong:#d8dde3; --fg:#111827; --fg-2:#374151; --fg-muted:#6b7280; --fg-faint:#9ca3af; --primary:#2563eb; --running:#16a34a; --warn:#d97706; --error:#dc2626; --soft-blue:#eef4ff; --master:#c2410c;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; --mono:ui-monospace,"SF Mono",Menlo,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:var(--font); color:var(--fg); background:#eef1f5; font-size:13px; }
+  .page { max-width:1180px; margin:0 auto; padding:28px 24px 60px; }
+  h1.doc { font-size:20px; margin:0 0 4px; } .doc-sub { color:var(--fg-muted); margin:0 0 26px; }
+  .panel { background:var(--bg); border:1px solid var(--border); border-radius:14px; margin-bottom:30px; overflow:hidden; box-shadow:0 1px 3px #0f172a0d; }
+  .panel-label { padding:10px 18px; background:#111827; color:#fff; font-size:12px; display:flex; gap:10px; align-items:baseline; }
+  .panel-label b { font-size:13px; } .panel-label span { color:#9ca3af; }
+  .note { padding:10px 18px 14px; color:var(--fg-muted); font-size:12px; line-height:1.7; border-top:1px dashed var(--border); background:#fcfcfd; }
+  .note b { color:var(--fg-2); }
+
+  /* ---------- 1. settings ---------- */
+  .set { display:grid; grid-template-columns:200px 1fr; min-height:520px; }
+  .set-nav { background:var(--sidebar); border-right:1px solid var(--border); padding:18px 12px; }
+  .set-nav a { display:flex; justify-content:space-between; padding:8px 10px; border-radius:8px; color:var(--fg-2); text-decoration:none; font-size:13px; }
+  .set-nav a.on { background:#fff; color:var(--primary); font-weight:600; box-shadow:0 0 0 1px var(--border); }
+  .set-nav small { color:var(--fg-faint); font-family:var(--mono); }
+  .set-main { padding:26px 30px; }
+  .set-head { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:18px; }
+  .set-head h2 { margin:0; font-size:20px; } .set-head p { margin:4px 0 0; color:var(--fg-muted); font-size:12px; }
+  .ghost { border:1px solid var(--border-strong); background:#fff; border-radius:7px; height:28px; padding:0 11px; font:inherit; font-size:12px; color:var(--fg-2); white-space:nowrap; }
+  .btn { border:0; background:var(--primary); color:#fff; border-radius:7px; height:28px; padding:0 12px; font:inherit; font-size:12px; font-weight:600; white-space:nowrap; }
+  .btn.soft { background:var(--soft-blue); color:var(--primary); }
+  .cli-list { display:grid; gap:8px; }
+  .cli { display:grid; grid-template-columns:36px minmax(150px,1.1fr) minmax(170px,1fr) 140px 36px; align-items:center; gap:14px; padding:12px 14px; border:1px solid var(--border); border-radius:11px; background:#fff; }
+  .cli:hover { border-color:var(--border-strong); }
+  .cli.off { background:#fbfbfc; } .cli.off .cli-name { color:var(--fg-2); }
+  .mark { width:36px; height:36px; border-radius:9px; display:grid; place-items:center; font-weight:700; font-size:15px; }
+  .cli-name { font-weight:600; font-size:14px; display:flex; align-items:center; gap:6px; }
+  .pill { font-size:10px; font-weight:500; color:var(--fg-muted); border:1px solid var(--border); border-radius:5px; padding:0 5px; line-height:16px; }
+  .cap { font-size:11px; color:var(--fg-faint); margin-top:2px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:500; }
+  .dot { width:7px; height:7px; border-radius:50%; }
+  .ver { font-family:var(--mono); font-size:11px; color:var(--fg-muted); margin-top:3px; }
+  .ver .up { color:var(--warn); }
+  .act { display:flex; justify-content:flex-end; align-items:center; gap:4px; }
+  .more { width:28px; height:28px; border-radius:7px; border:0; background:transparent; color:var(--fg-muted); font-size:15px; }
+  .sw { width:34px; height:20px; border-radius:10px; background:#d1d5db; position:relative; justify-self:end; }
+  .sw::after { content:''; position:absolute; width:16px; height:16px; border-radius:50%; background:#fff; top:2px; left:2px; box-shadow:0 1px 2px #0003; }
+  .sw.on { background:var(--primary); } .sw.on::after { left:16px; }
+  .sw.dis { opacity:.45; }
+  .foot { display:flex; justify-content:space-between; color:var(--fg-faint); font-size:11px; margin-top:10px; }
+
+  /* ---------- hub chrome ---------- */
+  .hub { padding:18px 22px 22px; }
+  .bar { display:flex; align-items:center; justify-content:space-between; padding:10px 18px; border-bottom:1px solid var(--border); }
+  .bar strong { font-size:13px; }
+  .tabs { display:inline-flex; background:var(--sidebar); border:1px solid var(--border); border-radius:8px; padding:2px; }
+  .tabs span { padding:4px 12px; border-radius:6px; font-size:12px; color:var(--fg-muted); display:inline-flex; align-items:center; gap:6px; }
+  .tabs span.on { background:#fff; color:var(--fg); font-weight:600; box-shadow:0 0 0 1px var(--border); }
+  .tabs .cnt { font-size:10px; background:var(--running); color:#fff; border-radius:8px; padding:0 5px; line-height:15px; }
+  .live-dot { width:6px; height:6px; border-radius:50%; background:var(--running); box-shadow:0 0 0 3px #16a34a26; }
+  .round-k { color:var(--master); font-size:11px; } .round-t { font-size:20px; font-weight:700; margin:4px 0 6px; }
+  .reads { display:flex; gap:12px; color:var(--fg-muted); font-size:11.5px; align-items:center; margin-bottom:14px; }
+  .reads .badge { background:var(--master); color:#fff; border-radius:6px; padding:2px 8px; font-weight:600; }
+  .canvas { position:relative; border:1px solid var(--border); border-radius:14px; background:#fff; }
+  .c-head { display:flex; justify-content:space-between; align-items:center; padding:10px 14px 0; color:var(--fg-faint); font-size:11px; }
+  .zoom { display:inline-flex; align-items:center; border:1px solid var(--border); border-radius:7px; overflow:hidden; background:#fff; }
+  .zoom button { border:0; background:transparent; height:24px; min-width:26px; font:inherit; font-size:12px; color:var(--fg-2); }
+  .zoom .pct { font-family:var(--mono); font-size:11px; color:var(--fg-muted); min-width:44px; text-align:center; border-left:1px solid var(--border); border-right:1px solid var(--border); line-height:24px; }
+  .zoom .fit { padding:0 9px; border-left:1px solid var(--border); }
+  svg.flow { display:block; }
+  .main { position:absolute; width:176px; padding:10px 11px; border:1px solid #f3c7ad; border-radius:11px; background:#fffaf6; }
+  .main h4 { margin:0 0 4px; font-size:13px; } .main p { margin:0; font-size:11px; color:var(--fg-muted); }
+  .main .m-task { color:var(--fg-2); font-size:12px; margin-top:4px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .node { position:absolute; width:176px; height:72px; border:1px solid var(--border); border-radius:10px; background:#fff; padding:7px 10px 7px 11px; }
+  .node::before { content:''; position:absolute; left:-1px; top:9px; width:3px; height:14px; border-radius:0 3px 3px 0; background:var(--c,#2563eb); }
+  .n-top { display:flex; align-items:center; gap:4px; font-size:10.5px; color:var(--fg-muted); white-space:nowrap; }
+  .n-top .num { font-family:var(--mono); color:var(--fg-faint); }
+  .n-top .cli-n { color:var(--fg-2); font-weight:600; }
+  .n-top .time { margin-left:auto; font-family:var(--mono); font-size:10px; }
+  .n-top .ok { color:var(--running); }
+  .n-top .cli-n, .n-top .tag { overflow:hidden; text-overflow:ellipsis; min-width:0; } .n-top .time, .n-top .st { flex-shrink:0; }
+  .n-title { margin-top:4px; font-size:12px; line-height:15.5px; color:var(--fg-2); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .node.run { border-color:var(--primary); box-shadow:0 0 0 3px #2563eb26; background:#f5f8ff; }
+  .node.run .time, .node.run .st { color:var(--primary); }
+  .node.done .n-title { color:var(--fg-muted); }
+  .end { position:absolute; width:120px; height:50px; border:1.5px dashed var(--border-strong); border-radius:10px; padding:7px 10px; font-size:11px; color:var(--fg-muted); }
+  .end b { display:block; color:var(--fg-2); font-size:12px; }
+  .end.ok { border:0; background:var(--running); color:#dcfce7; } .end.ok b { color:#fff; }
+  .insp { margin-top:12px; border:1px solid var(--border); border-radius:12px; padding:12px 16px; display:flex; justify-content:space-between; gap:20px; }
+  .insp h5 { margin:2px 0 4px; font-size:15px; } .insp p { margin:0; color:var(--fg-muted); font-size:12px; }
+  .insp .k { color:var(--primary); font-size:11px; }
+
+  /* ---------- live view ---------- */
+  .live { display:grid; gap:12px; padding:16px; background:#f3f6fa; }
+  .live.n2 { grid-template-columns:1fr 1fr; } .live.n3 { grid-template-columns:1fr 1fr 1fr; }
+  .pane { background:#fff; border:1px solid var(--border); border-radius:11px; overflow:hidden; display:flex; flex-direction:column; height:250px; }
+  .pane-h { display:flex; align-items:center; gap:6px; padding:8px 11px; border-bottom:1px solid var(--border); font-size:12px; }
+  .pane-h .t { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  .pane-h .open { font-size:11px; color:var(--primary); }
+  .pane-b { padding:9px 11px; font-family:var(--mono); font-size:10.5px; color:var(--fg-muted); line-height:1.75; flex:1; overflow:hidden; }
+  .pane-b .cur { color:var(--primary); }
+  .empty { text-align:center; padding:60px 0; color:var(--fg-muted); background:#f3f6fa; }
+  .empty b { display:block; color:var(--fg-2); font-size:14px; margin-bottom:4px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; }
+  .two > div + div { border-left:1px solid var(--border); }
+  .sub-label { padding:8px 18px; font-size:11px; color:var(--fg-muted); border-bottom:1px solid var(--border); background:#fcfcfd; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1 class="doc">Clef UI v7 方案草图</h1>
+  <p class="doc-sub">静态示意，只表达结构与尺寸关系；颜色沿用现有主题变量（深色模式同样适用）。</p>
+
+  <!-- 1 -->
+  <section class="panel">
+    <div class="panel-label"><b>① 设置 · 执行端（重新设计）</b><span>去掉表头和 5 列栅格，改为一行一张卡片；按钮统一尺寸，不再挤压换行</span></div>
+    <div class="set">
+      <nav class="set-nav">
+        <a class="on" href="#">执行端 <small>3/6</small></a>
+        <a href="#">常规</a>
+        <a href="#">多端 MCP 接入 <small>3/3</small></a>
+        <a href="#">版本更新 <small>v1.1.0</small></a>
+      </nav>
+      <div class="set-main">
+        <div class="set-head">
+          <div><h2>执行端</h2><p>已启用 3 / 6 · 未登录不影响开启；未安装时打开开关会先检测，仍缺失则引导安装</p></div>
+          <div style="display:flex;gap:8px"><button class="ghost">↻ 检测全部</button></div>
+        </div>
+        <div class="cli-list">
+          <div class="cli">
+            <div class="mark" style="background:#eef4ff;color:#2563eb">&lt;/&gt;</div>
+            <div><div class="cli-name">Codex</div><div class="cap">OpenAI · codex</div></div>
+            <div><span class="chip"><i class="dot" style="background:var(--running)"></i>已授权</span><div class="ver">v0.173.0 <span class="up">→ v0.174.0</span></div></div>
+            <div class="act"><button class="btn soft">更新</button><button class="more">⋯</button></div>
+            <span class="sw on"></span>
+          </div>
+          <div class="cli">
+            <div class="mark" style="background:#fff3ec;color:#d9622b">✳</div>
+            <div><div class="cli-name">Claude Code</div><div class="cap">Anthropic · claude</div></div>
+            <div><span class="chip"><i class="dot" style="background:var(--running)"></i>已授权</span><div class="ver">v2.1.330 · 已是最新</div></div>
+            <div class="act"><button class="more">⋯</button></div>
+            <span class="sw on"></span>
+          </div>
+          <div class="cli">
+            <div class="mark" style="background:#ecf8f1;color:#15803d">△</div>
+            <div><div class="cli-name">Antigravity</div><div class="cap">Google · agy</div></div>
+            <div><span class="chip"><i class="dot" style="background:var(--running)"></i>已授权</span><div class="ver">v1.5.26 · 最新版未确认</div></div>
+            <div class="act"><button class="more">⋯</button></div>
+            <span class="sw on"></span>
+          </div>
+          <div class="cli off">
+            <div class="mark" style="background:#f4f0ff;color:#7c3aed">▣</div>
+            <div><div class="cli-name">OpenCode <span class="pill">实验性</span></div><div class="cap">opencode · V1 系列</div></div>
+            <div><span class="chip"><i class="dot" style="background:var(--running)"></i>已授权</span><div class="ver">v1.2.9 <span class="up">→ v1.18.32</span></div></div>
+            <div class="act"><button class="btn soft">更新</button><button class="more">⋯</button></div>
+            <span class="sw"></span>
+          </div>
+          <div class="cli off">
+            <div class="mark" style="background:#fdf0f5;color:#be185d">π</div>
+            <div><div class="cli-name">pi <span class="pill">实验性</span></div><div class="cap">pi coding agent</div></div>
+            <div><span class="chip" style="color:var(--fg-muted)"><i class="dot" style="background:#cbd5e1"></i>未安装</span><div class="ver">需要 Node ≥ 22.13</div></div>
+            <div class="act"><button class="btn">安装</button><button class="more">⋯</button></div>
+            <span class="sw dis"></span>
+          </div>
+          <div class="cli off">
+            <div class="mark" style="background:#ebf7f8;color:#0e7490">D</div>
+            <div><div class="cli-name">dsh <span class="pill">实验性</span></div><div class="cap">DeepSeek Harness</div></div>
+            <div><span class="chip" style="color:var(--fg-muted)"><i class="dot" style="background:#cbd5e1"></i>未安装</span><div class="ver">npm 最新 v0.2.2-rc.5</div></div>
+            <div class="act"><button class="btn">安装</button><button class="more">⋯</button></div>
+            <span class="sw dis"></span>
+          </div>
+        </div>
+        <div class="foot"><span>点击名称或整行打开详情（模型预设、权限模式、路径）</span><span>配置仅保存于本机 ~/.clef/state/settings.json</span></div>
+      </div>
+    </div>
+    <div class="note"><b>改动：</b>① 名称可点开详情（整行点击同效，点按钮/开关/⋯ 不触发），「⋯」保留 重新检测 / 查看文档；② 状态彩点 + 文案（9 种状态见方案 §1 表），版本单独一行等宽字体；③ 主按钮只在需要时出现（更新 / 安装 / 查看进度 / 查看要求），固定 28px 不折行；④ 不做「全部更新」；⑤ 开关只在检测/安装/更新中禁用，未安装时弱化显示，点击走重检→安装并启用；⑥ 窄于 900px 时状态换到第二行。自定义 API Key 服务商用同风格 3 列卡片。</div>
+  </section>
+
+  <!-- 2 + 6 + 7 -->
+  <section class="panel">
+    <div class="panel-label"><b>②⑥⑦ 中控版面 · 紧凑节点 + 「实时会话」页签 + 缩放</b><span>移除「分屏 · N」「单会话」「一键分屏」</span></div>
+    <div class="bar"><strong>项目问题分析 / 协作工作区</strong><div class="tabs"><span class="on">中控版面</span><span><i class="live-dot"></i>实时会话 <i class="cnt">2</i></span></div></div>
+    <div class="hub">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start">
+        <div><div class="round-k">● 当前轮次</div><div class="round-t">第 4 轮 · Clef 第二阶段：默认开放、工作树闭环、健壮性与减重</div>
+        <div class="reads"><span class="badge">进行到 03 / 04</span><span>2 步已完成</span><span>本轮 1小时 22分</span></div></div>
+        <button class="ghost">历史轮次⌄</button>
+      </div>
+      <div class="canvas" id="cv1" style="height:252px">
+        <div class="c-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="zoom"><button>−</button><span class="pct">100%</span><button>+</button><button class="fit">适应</button></span></div>
+      </div>
+      <div class="insp"><div><span class="k">步骤 03 · Antigravity · B·T1</span><h5>agy-review</h5><p>只读审查第二阶段实现，逐条对照方案…</p></div><div style="text-align:right;font-size:12px;color:var(--fg-muted)">耗时 10:44 · 用量 — tokens<br><button class="ghost" style="margin-top:8px">查看会话 ↗</button></div></div>
+    </div>
+    <div class="note"><b>节点卡片：</b>176×72（原 190×88/118），第一行「编号 · CLI 图标 · 短名 · 会话标签 · 状态符 · 时间」，名称可省略、时间不折行；下面两行放完整标题，超出 “…”；字体小一号；<b>卡片上不显示 tokens</b>（检查器、轮次表头等保留）。运行中/完结只换描边颜色，不加高、不加角标。<br><b>布局：</b>卡片全部在主线上方，固定间距 196px，第 1 行从主会话右侧开始，第 2 行起从最左侧开始，放不下才蛇形换行；行距 150px；步数少时不再铺满整个宽度，取消最小宽度，100% 时无横向滚动；截断上限提高到 40 步。<br><b>缩放：</b>「− 100% + 适应」，50%–150%，⌘+ / ⌘− / ⌘0、触控板捏合；缩小时能放下更多列，放大时出现横向滚动；「适应」最多到 100%。</div>
+    <b>布局：</b>按固定间距（节点宽 + 24px）从左往右排，不再按画布宽度平均拉开；一行放不下才蛇形换行。步数少时画布变窄变矮，终点紧跟最后一步；取消 810/900/1080px 最小宽度，正常尺寸下不出现横向滚动条。<br>
+    <b>缩放：</b>画布右上角「− 100% + 适应」，范围 50%–150%，⌘+ / ⌘− / ⌘0 和触控板捏合也可用；缩放比例按工作区记住。「适应」= 缩到恰好放下整条流程。</div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-label"><b>②（续）步数多时 · 蛇形换行</b><span>10 步：第 1 行 4 个，之后每行 4 个，蛇形换行</span></div>
+    <div class="hub"><div class="canvas" id="cv2" style="height:330px"><div class="c-head"><span>按开始时间编号 · 不表示串行依赖</span><span class="zoom"><button>−</button><span class="pct">100%</span><button>+</button><button class="fit">适应</button></span></div></div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-label"><b>⑥ 实时会话</b><span>只显示此刻正在运行 / 启动中 / 等待确认的会话；结束即自动移出</span></div>
+    <div class="bar"><strong>项目问题分析 / 协作工作区</strong><div class="tabs"><span>中控版面</span><span class="on"><i class="live-dot"></i>实时会话 <i class="cnt">2</i></span></div></div>
+    <div class="live n2">
+      <div class="pane"><div class="pane-h"><span style="color:#2563eb">&lt;/&gt;</span><span class="t">Codex · 第二阶段实现 · A·T3</span><span class="open">查看会话 ↗</span></div><div class="pane-b">$ node tests/run-regressions.mjs<br>PASS phase-two-selftest.mjs<br>PASS review-two-selftest.mjs<br>编辑 core/worktrees.mjs (+12 −4)<br><span class="cur">● 运行中 · 26:43</span></div></div>
+      <div class="pane"><div class="pane-h"><span style="color:#15803d">△</span><span class="t">Antigravity · agy-review · B·T1</span><span class="open">查看会话 ↗</span></div><div class="pane-b">读取 adapters/codex.mjs<br>读取 mcp/server.mjs<br>对照 orca-lessons-plan.md §P4<br><span class="cur">● 运行中 · 10:44</span></div></div>
+    </div>
+    <div class="sub-label">没有进行中的会话时：</div>
+    <div class="empty"><b>当前没有进行中的会话</b>会话开始运行后会自动出现在这里；已结束的会话在「中控版面」里点步骤查看。</div>
+    <div class="note"><b>规则：</b>1 个会话占满，2 个左右并排，3–4 个 2×2，5 个以上 3 列网格并纵向滚动（有多少展示多少）；每格是该会话的实时事件流，标题右侧「查看会话 ↗」进入单会话页。顺序：待你确认 → 运行中 → 启动中，同状态按开始时间。页签上的数字 = 当前实时会话数，为 0 时显示灰色不带数字。</div>
+  </section>
+</div>
+<script>
+// Plan layout: fixed pitch, every card above the trunk, serpentine rows; row 0 starts right of the master card, later rows at x=24.
+function draw(id, steps, width, opts) {
+  const cv = document.getElementById(id), W = width, NW = 176, NH = 72, PITCH = NW + 20, END = 130, ROW = 150, top = 44;
+  const lefts = (r) => r === 0 ? 214 : 24, fit = (r) => Math.max(1, Math.floor((W - lefts(r) - END) / PITCH));
+  const rows = []; for (let i = 0, r = 0; i < steps.length; r++) { const n = fit(r); rows.push({ list: steps.slice(i, i + n), n }); i += n; }
+  const spine = (r) => top + NH + 30 + r * ROW;
+  let svg = '', html = `<div class="main" style="left:18px;top:${spine(0) - 48}px;height:96px;overflow:hidden"><h4>主会话</h4><p style="color:var(--master)">✳ Claude Code 主控</p><div class="m-task">${opts.task}</div></div>`;
+  let lastX = 0, lastY = 0, prevEnd = 0;
+  rows.forEach(({ list, n }, r) => {
+    const dir = r % 2 ? -1 : 1, y = spine(r), start = dir === 1 ? lefts(r) : lefts(r) + n * PITCH;
+    if (r > 0) { const py = spine(r - 1), ox = (dir === -1 ? Math.max(prevEnd, start) + 22 : Math.min(prevEnd, start) - 14);
+      svg += `<path d="M${prevEnd} ${py} L${ox - (dir === -1 ? 12 : -12)} ${py} Q${ox} ${py} ${ox} ${py + 12} L${ox} ${y - 12} Q${ox} ${y} ${ox - (dir === -1 ? 12 : -12)} ${y} L${start} ${y}" stroke="#c2410c" stroke-width="3" fill="none" opacity=".55"/>`; }
+    list.forEach((s, i) => {
+      const ax = start + dir * i * PITCH, mx = ax + dir * PITCH / 2, nx = mx - NW / 2, ny = y - 18 - NH;
+      const cls = s.st === 'run' ? 'run' : s.st === 'done' ? 'done' : '';
+      const mark = s.cli === 'Codex' ? '&lt;/&gt;' : '△', color = s.cli === 'Codex' ? '#2563eb' : '#15803d';
+      html += `<div class="node ${cls}" style="left:${nx}px;top:${ny}px;--c:${color}"><div class="n-top"><span class="num">${String(s.n).padStart(2,'0')}</span><span style="color:${color}">${mark}</span><span class="cli-n">${s.cli}</span><span class="tag">${s.tag}</span><span class="st ${s.st==='done'?'ok':''}">${s.st==='done'?'✓':s.st==='run'?'●':'◷'}</span><span class="time">${s.t}</span></div><div class="n-title" title="${s.title}">${s.title}</div></div>`;
+      const edge = ny + NH;
+      svg += `<path d="M${ax} ${y} C${ax + dir*24} ${y} ${mx - dir*12} ${edge + 12} ${mx - dir*12} ${edge}" stroke="${color}" stroke-opacity=".45" fill="none"/>`;
+      svg += `<path d="M${mx + dir*12} ${edge} C${mx + dir*12} ${edge + 12} ${ax + dir*(PITCH-24)} ${y} ${ax + dir*PITCH} ${y}" stroke="${color}" stroke-opacity=".45" fill="none"/>`;
+      svg += `<circle cx="${ax}" cy="${y}" r="4" fill="#c2410c"/>`;
+      lastX = ax + dir * PITCH; lastY = y;
+    });
+    svg += `<path d="M${r === 0 ? 196 : start} ${y} L${lastX} ${y}" stroke="#c2410c" stroke-width="3" fill="none"/>`;
+    prevEnd = lastX;
+  });
+  const dir = (rows.length - 1) % 2 ? -1 : 1, room = dir === 1 ? W - lastX - 12 : lastX - 12;
+  let ex, ey = lastY - 27;
+  if (room >= 124 + 16) { ex = dir === 1 ? lastX + 16 : lastX - 16 - 124; svg += `<path d="M${lastX} ${lastY} L${dir === 1 ? ex : ex + 124} ${lastY}" stroke="#c2410c" stroke-width="3" stroke-dasharray="${opts.done ? '0' : '4 4'}" fill="none" opacity=".6"/>`; }
+  else { ex = Math.max(12, lastX - 62); ey = lastY + 22; svg += `<path d="M${lastX} ${lastY} L${lastX} ${ey}" stroke="#c2410c" stroke-width="3" fill="none" opacity=".6"/>`; }
+  html += `<div class="end ${opts.done ? 'ok' : ''}" style="left:${ex}px;top:${ey}px"><b>${opts.done ? '✓ 完结' : '完结 ·'}</b>${opts.done ? '全部结果已回收' : '验收与整合'}</div>`;
+  const h = Math.max(ey + 54, lastY) + 26;
+  cv.style.height = h + 'px';
+  cv.insertAdjacentHTML('beforeend', `<svg class="flow" width="100%" height="${h}" style="position:absolute;inset:0">${svg}</svg>` + html);
+}
+draw('cv1', [
+  { n: 1, cli: 'Codex', tag: 'A·T1', st: 'done', t: '28:57', title: '第二阶段实现' },
+  { n: 2, cli: 'Codex', tag: 'A·T2', st: 'done', t: '08:32', title: '第二阶段实现：修复 Codex 审查意见（P9 回滚、Workers 启动失败）' },
+  { n: 3, cli: 'Agy', tag: 'B·T1', st: 'run', t: '1:02:44', title: 'agy-review：只读审查第二阶段实现，逐条对照方案文档与 Orca 借鉴项' },
+  { n: 4, cli: 'Codex', tag: 'A·T3', st: 'queue', t: '—', title: '第二阶段实现（按 agy 意见修复）' },
+], 1132, { task: 'Clef 第二阶段：默认开放、工作树闭环、健壮性与减重', done: false });
+draw('cv2', Array.from({ length: 10 }, (_, i) => ({ n: i + 1, cli: i % 3 === 2 ? 'Agy' : 'Codex', tag: `A·T${i + 1}`, st: 'done', t: `${10 + i * 3}:0${i}`, title: ['方案实现', '修复审查意见', 'agy 审查第一阶段实现并逐项对照方案文档', '回归测试修复', '文档同步', '最终修复', '收尾验证', '补充截图', '合并前复核', '清理临时文件'][i] })), 1132, { task: 'Clef 全量借鉴优化构建（P0+P1+P2）', done: true });
+</script>
+</body>
+</html>
