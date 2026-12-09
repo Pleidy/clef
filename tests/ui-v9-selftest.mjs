@@ -144,6 +144,7 @@ try {
   await click('#settings-cli-table [data-cli-action="detail"][data-provider="claude"]');
   await waitFor("document.getElementById('cli-detail-title').textContent==='Claude Code'");
   assert.equal(await evaluate("document.querySelector('[data-zone=claude] [data-zone-field=binPath]')"), null);
+  assert(await evaluate("(()=>{const f=document.querySelector('#cli-detail-drawer .named-profile[open] .profile-fast-setting'),t=[...document.querySelectorAll('#cli-detail-drawer [data-guardrails-text]')].find((x)=>x.offsetParent),row=t.parentElement.querySelector('.toggle-switch-row'),hint=t.nextElementSibling;return (!f||getComputedStyle(f).borderTopStyle==='solid')&&t.getBoundingClientRect().height>=76&&getComputedStyle(row).borderTopStyle==='none'&&hint.getBoundingClientRect().top>=t.getBoundingClientRect().bottom})()"), "profile editor fields are laid out");
   await snapshot("06-executor-detail");
 
   // A bad proxy draft cannot block saving a CLI configuration.
@@ -197,7 +198,11 @@ try {
   assert(await evaluate("document.getElementById('new-provider-menu').getBoundingClientRect().top>document.querySelector('.new-chat-heading').getBoundingClientRect().bottom"));
   await snapshot("08-new-chat"); await click("#new-model-button");
   const menu = await evaluate("(()=>{const menu=document.getElementById('new-model-menu').getBoundingClientRect(),title=document.querySelector('.new-chat-heading').getBoundingClientRect();return {top:menu.top,bottom:menu.bottom,titleBottom:title.bottom}})()");
-  assert(menu.top > menu.titleBottom && menu.bottom <= 900); await snapshot("08b-new-chat-profiles");
+  assert(menu.top > menu.titleBottom && menu.bottom <= 900);
+  assert(await evaluate("(()=>{const m=document.getElementById('new-model-menu');const l=document.getElementById('new-model-options'),c=document.getElementById('btn-new-custom-model').getBoundingClientRect();return getComputedStyle(l).overflowY==='auto'&&(m.scrollHeight<=m.clientHeight+1||l.clientHeight<=85)&&m.getBoundingClientRect().bottom<=900&&c.height>0})()"), "model menu scrolls only its list");
+  assert(await evaluate("Boolean(document.querySelector('.sidebar-footer #btn-new-session'))&&!document.querySelector('.list-bar #btn-new-session')"), "新聊天 sits in the sidebar footer");
+  assert(await evaluate("[...document.querySelectorAll('.compact-session-row .row-provider .provider-mark')].every((m)=>Math.round(m.getBoundingClientRect().width)===13)"), "sidebar CLI marks are 13px");
+  await snapshot("08b-new-chat-profiles");
   await click('[data-new-option="profile"][data-value="orchestrator"]');
   assert.equal(await evaluate("document.getElementById('new-effort').value"), "high"); assert.equal(await evaluate("document.getElementById('new-fast').getAttribute('aria-pressed')"), "true");
   const beforeNew = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').length");

@@ -2635,7 +2635,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="0"
 .vr-content { grid-template-rows:48px 36px minmax(0,1fr); }.vr-canvas { grid-template-rows:minmax(0,1fr); }.vr-content>.vr-canvas-head { position:relative; z-index:10; background:var(--bg); }
 .vr-canvas-head .vr-history { margin-left:0; flex:none; }.vr-canvas-head .vr-history>summary { border:0; background:transparent; font-size:10.5px; }.vr-history .v6-history-popover { right:0; left:auto; }
 .vr-round-heading .sidebar-reveal-group { margin-right:0; }.live-workspace-heading .sidebar-reveal-group { margin-right:0; flex:none; }.hub-empty { display:grid; place-items:center; height:100%; color:var(--fg-muted); }.vr-loading { border:0; border-radius:0; }
-#new-model-menu { top:calc(100% + 8px); bottom:auto; max-height:240px; width:310px; }
+#new-model-menu { top:calc(100% + 8px); bottom:auto; max-height:var(--new-menu-max,360px); width:310px; display:flex; flex-direction:column; overflow-y:auto; }
+#new-model-menu.opens-up { top:auto; bottom:calc(100% + 8px); }
+#new-model-menu > * { flex:none; }
+#new-model-menu > .new-model-options { flex:1 1 auto; min-height:84px; max-height:none; overflow-y:auto; }
 #new-model-menu .new-menu-item { padding-top:5px; padding-bottom:5px; min-height:28px; }#new-model-menu .new-menu-text>span { margin-top:0; }#new-model-menu .new-menu-label { padding-top:3px; padding-bottom:3px; }#new-model-menu .new-menu-divider { margin:4px 2px; }
 #new-profile-options .new-menu-text strong { font-size:12px; }#new-profile-options .new-menu-text>span { font:10.5px/16px var(--mono); }#new-profile-options .new-menu-item.selected { background:var(--soft-blue); }
 #new-fast { margin-left:1px; }
@@ -2679,3 +2682,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="0"
 #new-provider-menu .new-menu-text>span { line-height:12px; margin-top:2px; }
 #new-provider-menu .new-menu-label { padding:3px 9px; }
 .profile-fast-setting .ios-switch:not(:checked) { background:#d8dde4; border:0; }
+
+/* Sidebar rows: CLI marks at 2/3 size; 新聊天 shares the footer row with 设置. */
+.compact-session-row .row-provider .provider-mark { width:13px!important; height:13px!important; flex:0 0 13px!important; }
+.compact-session-row .row-provider .provider-mark > .official-cli-icon { width:13px!important; height:13px!important; }
+.compact-session-row .row-provider .provider-globe-badge { width:7px; height:7px; right:-2px; bottom:-1px; }
+.sidebar-footer { gap:10px; }
+.sidebar-footer .sidebar-update-btn { margin-right:auto; }
+.sidebar-footer .new-chat-pill { flex:none; }
+/* New chat toolbar: short pickers keep their labels; long provider/model names shrink first. */
+.permission-picker, .effort-picker { flex-shrink:0; }
+.provider-picker, .model-picker { flex-shrink:1; min-width:0; }
+.provider-picker > .new-control { max-width:190px; }
+.model-picker > .new-control { max-width:220px; }
+/* Model profile editor: fast mode is a field like its neighbours; 行为约束 has no card around its label row. */
+.named-profile .profile-fast-setting { height:31px; box-sizing:border-box; padding:0 8px 0 10px; border:1px solid var(--border-strong); border-radius:6px; background:var(--surface); cursor:pointer; }
+.named-profile .profile-fast-setting .ios-switch { margin-left:auto; flex:none; }
+.profile-guardrails .toggle-switch-row { border:0; background:none; border-radius:0; font-weight:400; justify-content:space-between; }
+.profile-guardrails textarea { height:auto; min-height:76px; max-height:220px; }
+.profile-guardrails small { margin-top:5px; line-height:14px; }
+.named-profile-fields { padding-bottom:12px; }
