@@ -87,7 +87,7 @@ boot(); await settle(); await window.__agentBridgeNewSession(); ui = fixture.ui;
 assert.equal($("new-permission").value, "auto");
 assert.equal($("new-provider").value, "codex"); assert.equal($("new-model").value, "gpt-6.1-sol"); assert.equal($("new-effort").value, "high");
 $("new-cwd").value = "/chosen-project";
-$("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change"); assert.equal($("new-effort").value, "high");
+$("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change"); assert.equal($("new-effort").value, "medium");
 $("new-effort").value = "xhigh"; await $("new-effort").emit("change");
 $("new-provider").value = "custom:fixture-custom:claude"; await $("new-provider").emit("change");
 assert.equal($("new-model").value, "custom-build"); assert.equal($("new-effort").value, ""); assert($("new-effort-button").disabled);

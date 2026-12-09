@@ -125,7 +125,7 @@ export function buildCommand({
   const commonOpts = [
     "--json",
     "--skip-git-repo-check",
-    "-c", `service_tier=${tomlString(fast ? "fast" : "default")}`,
+    ...(!customProvider ? ["-c", `service_tier=${tomlString(fast ? "fast" : "default")}`] : []),
     ...disableFlags,
     ...(permission === "turbo" ? ["--dangerously-bypass-approvals-and-sandbox"] : [
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',

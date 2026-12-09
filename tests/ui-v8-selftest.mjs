@@ -12,7 +12,7 @@ const master = { sessionId: "v8-master", masterSessionId: "v8-master", sessionRo
 const choose = (session) => { fixture.setRows([session]); Object.assign(ui.state, { snapshot: { sessions: [session] }, selectedId: session.sessionId, detailSession: session, viewMode: "single", canvas: "detail" }); ui.renderDetailView(session); };
 choose(master);
 assert.equal($("composer-input").placeholder, "给 Codex 发消息…"); assert.equal($("btn-composer-send").title, "发送");
-assert(!$("composer-hint").innerHTML.includes("直连子会话")); assert($("composer-hint").innerHTML.includes("自动")); assert($("composer-hint").innerHTML.includes("默认"));
+assert(!$("composer-hint").innerHTML.includes("直连子会话")); assert($("composer-hint").innerHTML.includes("自动")); assert($("composer-hint").querySelector('[data-composer-menu="model"]'));
 assert.equal($("detail-meta").innerHTML, ""); assert($("detail-provider-mark").innerHTML.includes("provider-mark-codex")); assert(!$("detail-meta").innerHTML.includes("→"));
 $("btn-switcher").listeners.click({ stopPropagation() {} }); await settle(); assert(!$("switcher-options").innerHTML.includes("→"));
 $("composer-input").value = "用户下一句话";

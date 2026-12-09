@@ -969,3 +969,11 @@ tests/workspace-selftest.mjs
 - 与静态示例的差异：保留原有模型搜索、自定义输入、直接 API 方式；长菜单可滚动；代理端列出全部启用的兼容驱动；未知服务商不虚构获取 Key 链接；上下文窗口编辑框显示完整整数。检测状态、用量和焦点来自测试数据，未把静态示例写成产品默认值；无功能方案偏离。
 - 未 commit/push，分支仍为 `clef/v1.1-ui-v3`、HEAD `212c86b`；未重启 43917、未运行真实安装/CLI 会话、未改动真实设置。语法检查与 `git diff --check` 通过。
 - 留主会话真机验收：桌面 WKWebView 的输入法、焦点/弹窗滚动与三视图；Codex 中途切模型/fast 后真实发送并核对账户/代理端接受情况；按 Claude「编排模型」别名派发及 fastMode；Antigravity 主会话派发和继承环境；恢复应用后只在用户实际保存时确认真实设置迁移写入。
+
+## 2026-12-09 · 模型菜单与代理端快速模式修复
+
+- 基于 HEAD `f0a4fd7` 核对 a324322/d8d5ee6/f0a4fd7 后实施。`monitor/{app.js,index.html,styles.css}` 的新聊天/会话内模型菜单仅列配置的模型，删除配置分组、搜索、自定义输入、刷新行及对应状态/事件/CSS；按钮只显示模型名，切模型只改 model 并修正不可用的 effort。后台默认配置初始化与 MCP/CLI `model_profile` 保留；菜单原方向/限高和单列表滚动保留。
+- `core/{store,runner,launch-context}.mjs` 将代理端配置迁移/保存和运行参数的 fast 统一置 false，包括旧队列/批次参数快照；前端隐藏代理端所有快速开关/字段。`adapters/codex.mjs` 只为官方 Codex 传 service_tier，代理端 new/resume/fork 完全不传；Claude 适配器不改，由启动上下文保证代理端 fastMode=false。MCP 快速模式描述同步为仅官方支持。
+- 新聊天执行端菜单的代理端标题/选中按钮只显示名称，说明显示驱动 CLI；直接 API 说明保留，侧栏会话文案不变。原侧栏底部新聊天、13px 标志、右侧设置抽屉和历史返回修复均保留。
+- 更新 `provider-v9-options.json`、`provider-equivalence-nested.json` 与受影响断言；ui-v9 增补纯列表/模型名、代理端无快速开关、名称与驱动说明、强度修正和 Codex 代理端三模式无 service_tier 检查。按指定命令串行运行 ui-v9、ui-v9-data、desktop-ui、desktop-ui-smoke、ui-v3～v8（含 ui-v6-hub）、provider-equivalence、provider-enable、phase-two，**14/14 个脚本一次通过，92 组 PASS，0 阻塞**；结果索引 `docs/design/ui-v9/implementation/model-menu-fix-tests.json`。
+- 检查更新后的模型菜单、执行端菜单及代理端详情截图，无错位/溢出；`git diff --check` 通过。未 commit/push，未重启 43917，未运行真实 CLI/安装，未写用户真实设置。

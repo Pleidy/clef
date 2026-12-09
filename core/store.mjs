@@ -99,7 +99,7 @@ export function normalizeSettings(raw) {
         id: p.id, name: String(p.name || ""), enabled: p.enabled !== false,
         runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
         apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
-        modelProfiles: normalizeModelProfiles(source), models: normalizeProviderModels(p.models || []),
+        modelProfiles: normalizeModelProfiles(source).map((profile) => ({ ...profile, fast: false })), models: normalizeProviderModels(p.models || []),
         ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
       };
     });
@@ -166,6 +166,7 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       const previous = old.get(id);
       const base = previous || { enabled: true, modelProfiles: normalizeModelProfiles({}) };
       const item = mergeProfile(base, { ...patch, id });
+      item.modelProfiles = item.modelProfiles.map((profile) => ({ ...profile, fast: false }));
       item.models = normalizeProviderModels(item.models || []);
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);

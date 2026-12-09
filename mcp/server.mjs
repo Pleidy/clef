@@ -82,7 +82,7 @@ const masterProps = {
 
 const execProps = {
   model_profile: { type: "string", description: "模型配置的内部 id 或别名（支持中文）；优先于 model_tier，显式模型/强度/权限/fast 再覆盖配置。" },
-  fast: { type: "boolean", description: "快速模式，Codex 与 Claude 支持；false 可覆盖配置中的 true。" },
+  fast: { type: "boolean", description: "仅官方 Codex/Claude 支持快速模式；代理端不生效；false 可覆盖配置中的 true。" },
   model_tier: { type: "string", enum: ["deep", "standard"] },
   isolation: { type: "string", enum: ["auto", "worktree", "shared"] },
   conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"] },

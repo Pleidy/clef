@@ -165,7 +165,7 @@
     detailInFlight: false,
     detailInFlightId: null,
     detailReqSeq: 0,
-    composerSending: false, composerDrafts: {}, composerMenu: "", restoreDetailScroll: "", newProfileId: "default", newFast: false,
+    composerSending: false, composerDrafts: {}, composerMenu: "", restoreDetailScroll: "", newFast: false,
     integrationChanging: false,
   };
 
@@ -2791,11 +2791,10 @@
     return providerIds().map((provider) => ({ value: provider, provider, runMode: "cli", customProviderId: "", label: providerInfo(provider)?.label || provider }))
       .concat((state.settings.customProviders || []).filter((custom) => custom.enabled !== false).flatMap((custom) => custom.runMode === "direct" ? [{
         value: `custom:${custom.id}:direct`, provider: "direct", runMode: "direct", customProviderId: custom.id,
-        label: `${custom.name} · 直接 API`, description: "仅对话 · 无工具、无文件访问或修改",
+        label: custom.name, description: "直接 API · 仅对话 · 无工具、无文件访问或修改",
       }] : compatibleDrivers(custom.protocol).map((driver) => ({
         value: `custom:${custom.id}:${driver}`, provider: driver, runMode: "cli", customProviderId: custom.id,
-        label: `${custom.name} · ${providerInfo(driver)?.label || driver} 驱动`,
-        description: `${protocolLabel(custom.protocol)} · 可使用工具`,
+        label: custom.name, description: `${providerInfo(driver)?.label || driver} 驱动`,
       }))));
   }
   function providerChoice(value) {
@@ -2884,7 +2883,7 @@
     if (state.modelCatalog[key]) return state.modelCatalog[key].models;
     return (state.catalog?.[provider]?.models || [""]).map((id) => typeof id === "string" ? { id, label: id } : id);
   }
-  const fastModeSupported = (provider) => ["codex", "claude"].includes(provider);
+  const fastModeSupported = (provider, customProviderId = "") => !customProviderId && ["codex", "claude"].includes(provider);
   function modelProfiles(config = {}) {
     if (config.modelProfiles) return config.modelProfiles;
     const preset = (tier, legacy) => ({ model: config[tier]?.model ?? config[legacy]?.model ?? config.model ?? "", effort: config[tier]?.effort ?? config[legacy]?.effort ?? config.effort ?? "" });
@@ -2892,24 +2891,20 @@
     const fields = { permissionMode: config.permissionMode || (config.readOnly ? "read-only" : "auto"), fast: false, guardrails: config.guardrails || { enabled: true, text: "" } };
     return [{ id: "default", alias: "默认", ...fields, ...standard }, ...(standard.model !== deep.model || standard.effort !== deep.effort ? [{ id: "deep", alias: "深度", ...fields, ...deep }] : [])];
   }
-  function sessionProfileConfig(session) {
-    return session.customProviderId ? state.settings.customProviders.find((p) => p.id === session.customProviderId) || {} : state.settings.providers[session.provider] || {};
-  }
   function composerDraft(session) {
     const stamp = JSON.stringify([session.activeTurnId, session.requestedModel ?? session.model, session.requestedEffort ?? session.effort, session.permissionMode, session.fast, session.modelProfileId]);
     const draft = state.composerDrafts[session.sessionId] ||= { prompt: "", pending: false };
     if (!draft.options || !draft.pending && draft.stamp !== stamp) {
       draft.options = { model: session.requestedModel ?? session.model ?? "", effort: session.requestedEffort ?? session.effort ?? "",
-        permissionMode: session.permissionMode || (session.readOnly ? "read-only" : "auto"), fast: session.fast === true,
-        modelProfileId: session.modelProfileId || "default", modelProfileAlias: session.modelProfileAlias || "默认" };
-      draft.profileSelected = false; draft.stamp = stamp;
+        permissionMode: session.permissionMode || (session.readOnly ? "read-only" : "auto"), fast: fastModeSupported(session.provider, session.customProviderId) && session.fast === true };
+      draft.stamp = stamp;
     }
     return draft;
   }
   function collectComposerOptions(session) {
     const draft = composerDraft(session), options = draft.options;
-    return { ...(draft.profileSelected ? { modelProfile: options.modelProfileId } : {}), model: options.model, effort: options.effort,
-      ...(session.runMode === "direct" ? {} : { permissionMode: options.permissionMode, ...(fastModeSupported(session.provider) ? { fast: options.fast } : {}) }) };
+    return { model: options.model, effort: options.effort,
+      ...(session.runMode === "direct" ? {} : { permissionMode: options.permissionMode, ...(fastModeSupported(session.provider, session.customProviderId) ? { fast: options.fast } : {}) }) };
   }
   function resizeComposer() {
     const input = $("composer-input");
@@ -2918,16 +2913,14 @@
   }
   function renderComposerControls(session) {
     const draft = composerDraft(session), options = draft.options, direct = session.runMode === "direct", key = session.customProviderId || session.provider;
-    const profiles = modelProfiles(sessionProfileConfig(session));
     const models = modelList(key, session.provider);
     const selectedModel = models.find((m) => m.id === options.model);
-    const efforts = [...new Set(["", options.effort, ...(selectedModel?.efforts || state.catalog[session.provider]?.efforts || [])])];
+    const efforts = [...new Set(["", options.effort, ...(selectedModel?.efforts || (session.customProviderId ? [] : state.catalog[session.provider]?.efforts) || [])])];
     const permissions = [["read-only", "只读"], ["accept-edits", "允许编辑"], ["auto", "自动"], ["turbo", "Turbo"]];
-    const item = (kind, value, label, detail = "", selected = false) => `<button type="button" class="composer-choice ${selected ? "selected" : ""}" data-composer-option="${kind}" data-value="${esc(value)}"><span><strong>${esc(label)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span>${selected ? '<i>✓</i>' : ""}</button>`;
-    const menu = (name, label, content, icon = "") => `<div class="composer-picker"><button type="button" class="composer-selector ${state.composerMenu === name ? "is-open" : ""}" data-composer-menu="${name}" aria-expanded="${state.composerMenu === name}">${icon}${esc(label)} ⌄</button>${state.composerMenu === name ? `<div class="composer-menu" role="dialog" aria-label="${name === "profile" ? "模型配置" : name === "effort" ? "思考强度" : "权限"}">${content}</div>` : ""}</div>`;
-    const profileItems = profiles.map((p) => item("profile", p.id, p.alias, `${p.model || "跟随 CLI 默认"} · ${p.effort || "跟随强度"}`, p.id === options.modelProfileId)).join("");
-    const modelItems = `<div class="composer-menu-label">单独选择模型</div>${models.map((m) => item("model", m.id, m.label || m.id || "跟随 CLI 默认", "", m.id === options.model)).join("")}<label class="composer-custom-model">自定义模型<input data-composer-custom-model value="${esc(options.model)}" aria-label="自定义模型"></label>`;
-    const html = `${direct ? "" : menu("permission", permissions.find(([v]) => v === options.permissionMode)?.[1] || "自动", permissions.map(([v, l]) => item("permissionMode", v, l, "", v === options.permissionMode)).join(""), newUiIcon("shield"))}${menu("profile", direct ? selectedModel?.label || options.model || "模型" : options.modelProfileAlias, `<div class="composer-menu-label">模型配置</div>${direct ? "" : profileItems}${modelItems}`)}${draft.pending ? '<span class="composer-pending"><i></i>下一轮生效</span>' : ""}${menu("effort", newEffortLabel(options.effort), efforts.map((v) => item("effort", v, newEffortLabel(v), "", v === options.effort)).join(""))}${!direct && fastModeSupported(session.provider) ? `<button type="button" class="composer-fast ${options.fast ? "on" : ""}" data-composer-fast aria-pressed="${options.fast}">${newUiIcon("bolt")}快速<span class="fast-toggle"><i></i></span></button>` : ""}<span class="composer-controls-spacer"></span>${direct ? "" : `<span class="composer-locked" title="会话执行端已锁定">${providerMark(session.provider, "", Boolean(session.customProviderId), "composer")}${esc(providerInfo(session.provider)?.shortLabel || session.providerLabel)}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M4 7h8v7H4Z"/></svg></span>`}`;
+    const item = (kind, value, label, selected = false) => `<button type="button" class="composer-choice ${selected ? "selected" : ""}" data-composer-option="${kind}" data-value="${esc(value)}"><span><strong>${esc(label)}</strong></span>${selected ? '<i>✓</i>' : ""}</button>`;
+    const menu = (name, label, content, icon = "") => `<div class="composer-picker"><button type="button" class="composer-selector ${state.composerMenu === name ? "is-open" : ""}" data-composer-menu="${name}" aria-expanded="${state.composerMenu === name}">${icon}${esc(label)} ⌄</button>${state.composerMenu === name ? `<div class="composer-menu" role="dialog" aria-label="${name === "model" ? "模型" : name === "effort" ? "思考强度" : "权限"}">${content}</div>` : ""}</div>`;
+    const modelItems = models.map((m) => item("model", m.id, m.label || m.id || "跟随 CLI 默认", m.id === options.model)).join("");
+    const html = `${direct ? "" : menu("permission", permissions.find(([v]) => v === options.permissionMode)?.[1] || "自动", permissions.map(([v, l]) => item("permissionMode", v, l, v === options.permissionMode)).join(""), newUiIcon("shield"))}${menu("model", selectedModel?.label || options.model || "跟随 CLI 默认", modelItems)}${draft.pending ? '<span class="composer-pending"><i></i>下一轮生效</span>' : ""}${menu("effort", newEffortLabel(options.effort), efforts.map((v) => item("effort", v, newEffortLabel(v), v === options.effort)).join(""))}${!direct && fastModeSupported(session.provider, session.customProviderId) ? `<button type="button" class="composer-fast ${options.fast ? "on" : ""}" data-composer-fast aria-pressed="${options.fast}">${newUiIcon("bolt")}快速<span class="fast-toggle"><i></i></span></button>` : ""}<span class="composer-controls-spacer"></span>${direct ? "" : `<span class="composer-locked" title="会话执行端已锁定">${providerMark(session.provider, "", Boolean(session.customProviderId), "composer")}${esc(providerInfo(session.provider)?.shortLabel || session.providerLabel)}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M4 7h8v7H4Z"/></svg></span>`}`;
     const hint = $("composer-hint");
     if (hint.dataset.controls !== html) { syncMarkup(hint, html); hint.dataset.controls = html; }
     const help = $("composer-key-hint");
@@ -3034,15 +3027,16 @@
     }
     return data;
   }
-  function currentNewModel() { return $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value; }
+  function currentNewModel() { return $("new-model").value; }
   function newModelEfforts() {
     const choice = providerChoice($("new-provider").value);
     const selected = modelList(choice.key, choice.provider).find((model) => model.id === currentNewModel());
     return Array.isArray(selected?.efforts) ? selected.efforts : choice.customProviderId ? [] : state.catalog[choice.provider]?.efforts || DEFAULT_CATALOG[choice.provider]?.efforts || [];
   }
   const newEffortLabel = (effort) => effort ? effort[0].toUpperCase() + effort.slice(1) : "跟随模型";
-  function syncNewEfforts(preferred = $("new-effort").value) {
+  function syncNewEfforts(preferred = $("new-effort").value, modelChanged = false) {
     const efforts = newModelEfforts(), select = $("new-effort");
+    if (modelChanged && preferred && !efforts.includes(preferred)) preferred = efforts[0] || "";
     select.innerHTML = [...new Set(["", preferred, ...efforts])].map((effort) => `<option value="${esc(effort)}">${esc(newEffortLabel(effort))}</option>`).join("");
     select.value = preferred || "";
     select.disabled = !efforts.length;
@@ -3050,30 +3044,17 @@
   function rememberNewModelChoice() {
     if (state.newChoice) state.newModelsByChoice[state.newChoice] = currentNewModel();
   }
-  function applyNewProfile(id = "default") {
-    const choice = providerChoice($("new-provider").value), profile = modelProfiles(choice.profile).find((p) => p.id === id);
-    if (!profile) return;
-    state.newProfileId = id; state.newFast = profile.fast === true;
-    $("new-permission").value = profile.permissionMode;
-    const known = [...$("new-model").options].some((option) => option.value === profile.model);
-    $("new-model").value = known ? profile.model : "__custom__";
-    $("new-model-custom").value = known ? "" : profile.model;
-    syncNewEfforts(profile.effort);
-    renderNewControls();
-  }
   function populateNewChatControlsForProvider(value, { preserveModel = false } = {}) {
     const choice = providerChoice(value), models = modelList(choice.key, choice.provider);
     const oldModel = currentNewModel(), oldEffort = $("new-effort").value;
     const selected = modelProfiles(choice.profile).find((p) => p.id === "default");
     const remembered = state.newModelsByChoice[value];
     const desired = preserveModel ? oldModel : remembered !== undefined && models.some((m) => m.id === remembered) ? remembered : selected.model;
-    $("new-model").innerHTML = models.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.label || entry.id || "跟随 CLI 默认")}</option>`).join("") + '<option value="__custom__">自定义模型…</option>';
-    const known = models.some((entry) => entry.id === desired);
-    $("new-model").value = known ? desired : "__custom__";
-    $("new-model-custom").value = known ? "" : desired;
+    $("new-model").innerHTML = models.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.label || entry.id || "跟随 CLI 默认")}</option>`).join("") + (models.some((entry) => entry.id === desired) ? "" : `<option value="${esc(desired)}" hidden>${esc(desired || "跟随 CLI 默认")}</option>`);
+    $("new-model").value = desired;
     state.newChoice = value;
     if (!preserveModel) {
-      state.newProfileId = "default"; state.newFast = selected.fast === true;
+      state.newFast = fastModeSupported(choice.provider, choice.customProviderId) && selected.fast === true;
       $("new-permission").value = selected.permissionMode;
       syncNewEfforts(selected.effort); renderNewControls();
     }
@@ -3083,9 +3064,8 @@
     return `<button type="button" class="new-menu-item ${selected ? "selected" : ""} ${tone}" role="option" aria-selected="${selected}" data-new-option="${kind}" data-value="${esc(value)}">${icon}<span class="new-menu-text"><strong>${esc(label)}</strong>${description ? `<span>${esc(description)}</span>` : ""}</span>${selected ? '<span class="new-menu-check" aria-hidden="true">✓</span>' : ""}</button>`;
   }
   function renderNewModelOptions() {
-    const choice = providerChoice($("new-provider").value), query = $("new-model-search").value.trim().toLowerCase();
-    $("new-profile-options").innerHTML = choice.runMode === "direct" ? "" : '<div class="new-menu-label">模型配置</div>' + modelProfiles(choice.profile).map((p) => newOption(p.id, p.alias, { selected: state.newProfileId === p.id, description: `${p.model || "跟随 CLI 默认"} · ${p.effort || "跟随强度"}`, kind: "profile" })).join("") + '<div class="new-menu-divider"></div>';
-    $("new-model-options").innerHTML = modelList(choice.key, choice.provider).filter((model) => `${model.label || ""} ${model.id}`.toLowerCase().includes(query)).map((model) => newOption(model.id, model.label || model.id || "跟随 CLI 默认", { selected: $("new-model").value !== "__custom__" && model.id === currentNewModel(), kind: "model" })).join("");
+    const choice = providerChoice($("new-provider").value);
+    $("new-model-options").innerHTML = modelList(choice.key, choice.provider).map((model) => newOption(model.id, model.label || model.id || "跟随 CLI 默认", { selected: model.id === currentNewModel(), kind: "model" })).join("");
   }
   function renderNewControls() {
     const choice = providerChoice($("new-provider").value), choices = newProviderChoices();
@@ -3095,8 +3075,7 @@
     const option = (entry) => newOption(entry.value, entry.label, { selected: entry.value === $("new-provider").value, icon: providerMark(entry.provider, "mini", Boolean(entry.customProviderId), `new-option-${entry.value}`), description: entry.description, kind: "provider" });
     $("new-provider-menu").innerHTML = `<div class="new-menu-label">本机 CLI <span>${native.length}</span></div>${native.map(option).join("")}${custom.length ? `<div class="new-menu-divider"></div><div class="new-menu-label">代理端</div>${custom.map(option).join("")}` : ""}`;
     const model = modelList(choice.key, choice.provider).find((entry) => entry.id === currentNewModel());
-    $("new-model-button").innerHTML = `<span>${choice.runMode !== "direct" ? esc(modelProfiles(choice.profile).find((p) => p.id === state.newProfileId)?.alias || "默认") + " · " : ""}${esc(choice.provider ? model?.label || currentNewModel() || "跟随 CLI 默认" : "模型")}</span>${chevron}`;
-    $("new-model-menu-label").textContent = `${choice.label || "执行端"} 模型`;
+    $("new-model-button").innerHTML = `<span>${esc(choice.provider ? model?.label || currentNewModel() || "跟随 CLI 默认" : "模型")}</span>${chevron}`;
     $("new-effort-button").innerHTML = `<span>${esc(choice.provider ? newEffortLabel($("new-effort").value) : "思考强度")}</span>${newModelEfforts().length ? chevron : ""}`;
     $("new-effort-menu").innerHTML = `<div class="new-menu-label">${esc(model?.label || currentNewModel())} · 思考强度</div>${newModelEfforts().map((effort) => newOption(effort, newEffortLabel(effort), { selected: effort === $("new-effort").value, kind: "effort" })).join("")}`;
     const permissions = [
@@ -3108,7 +3087,7 @@
     $("new-permission-button").classList.toggle("turbo", permission === "turbo");
     $("new-permission-menu").innerHTML = '<div class="new-menu-label">执行权限</div>' + permissions.map(([value, label, description, icon]) => newOption(value, label, { selected: value === permission, icon: newUiIcon(icon), description, kind: "permission", tone: value === "turbo" ? "turbo" : "" })).join("");
     const direct = choice.runMode === "direct";
-    $("new-fast").classList.toggle("hidden", direct || !fastModeSupported(choice.provider));
+    $("new-fast").classList.toggle("hidden", direct || !fastModeSupported(choice.provider, choice.customProviderId));
     $("new-fast").classList.toggle("on", state.newFast);
     $("new-fast").setAttribute("aria-pressed", String(state.newFast));
     $("new-folder-button").closest(".new-folder-row")?.classList.toggle("hidden", direct);
@@ -3129,7 +3108,7 @@
       button.classList.toggle("is-open", key === name);
     }
     $("new-project-name").setAttribute("aria-expanded", String(name === "folder"));
-    if (name === "model") { $("new-model-search").value = ""; renderNewModelOptions(); placeNewModelMenu(); $("new-model-search").focus(); }
+    if (name === "model") { renderNewModelOptions(); placeNewModelMenu(); }
     if (name === "folder") renderRecentCwds();
   }
   /** Open the model menu toward the side with more room, capped to that room, so only its list scrolls. */
@@ -3228,7 +3207,7 @@
   }
   function presetFields(key, provider, cfg, profile, open = false) {
     const direct = cfg.runMode === "direct", known = !profile.model || modelList(key, provider).some((m) => m.id === profile.model);
-    return `<details class="model-preset named-profile" data-profile-id="${esc(profile.id)}" ${open ? "open" : ""}><summary><span class="profile-chevron">›</span><strong data-profile-label>${esc(profile.alias)}</strong>${profile.id === "default" ? '<small class="default-profile-tag">默认配置</small>' : ""}<span class="profile-model-summary">${esc(profile.model || "跟随 CLI 默认")} · ${esc(profile.effort || "跟随强度")}</span>${profile.id !== "default" ? '<button type="button" class="profile-delete" data-action="delete-model-profile" title="删除此模型配置">×</button>' : ""}</summary><div class="named-profile-fields"><small class="custom-field-error" data-profile-error></small><div class="profile-fields-grid"><label class="zone-field profile-alias-field"><span class="field-lbl">别名</span><input data-profile-field="alias" value="${esc(profile.alias)}" ${profile.id === "default" ? "readonly" : ""}></label><label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, profile.model)}</select><input class="mono ${known ? "hidden" : ""}" data-model-custom value="${esc(known ? "" : profile.model)}" placeholder="自定义模型名"></label><label class="zone-field"><span class="field-lbl">思考强度</span><select data-effort-select>${[...new Set([...effortsFor(key, provider, profile.model, profile.effort), profile.effort])].map((value) => `<option value="${esc(value)}" ${value === profile.effort ? "selected" : ""}>${esc(value || "跟随 CLI 默认")}</option>`).join("")}</select></label>${`<label class="zone-field ${direct || !fastModeSupported(provider) ? "hidden" : ""}" data-profile-fast-field><span class="field-lbl">快速模式</span><span class="profile-fast-setting">${newUiIcon("bolt")}快速<input type="checkbox" class="ios-switch" data-profile-fast ${profile.fast ? "checked" : ""}></span></label>`}</div>${`<div class="profile-permission ${direct ? "hidden" : ""}"><span class="field-lbl">权限模式</span>${permissionSegButtons(profile.permissionMode)}<select class="sr-select" data-zone-field="permissionMode">${permissionOptions(profile.permissionMode)}</select></div><div class="profile-guardrails ${direct ? "hidden" : ""}"><label class="toggle-switch-row"><span class="field-lbl">行为约束</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${profile.guardrails?.enabled !== false ? "checked" : ""}></label><textarea data-guardrails-text rows="4" placeholder="可留空">${esc(profile.guardrails?.text || "")}</textarea><small>该配置被派发为子会话时，注入首轮。</small></div>`}</div></details>`;
+    return `<details class="model-preset named-profile" data-profile-id="${esc(profile.id)}" ${open ? "open" : ""}><summary><span class="profile-chevron">›</span><strong data-profile-label>${esc(profile.alias)}</strong>${profile.id === "default" ? '<small class="default-profile-tag">默认配置</small>' : ""}<span class="profile-model-summary">${esc(profile.model || "跟随 CLI 默认")} · ${esc(profile.effort || "跟随强度")}</span>${profile.id !== "default" ? '<button type="button" class="profile-delete" data-action="delete-model-profile" title="删除此模型配置">×</button>' : ""}</summary><div class="named-profile-fields"><small class="custom-field-error" data-profile-error></small><div class="profile-fields-grid"><label class="zone-field profile-alias-field"><span class="field-lbl">别名</span><input data-profile-field="alias" value="${esc(profile.alias)}" ${profile.id === "default" ? "readonly" : ""}></label><label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, profile.model)}</select><input class="mono ${known ? "hidden" : ""}" data-model-custom value="${esc(known ? "" : profile.model)}" placeholder="自定义模型名"></label><label class="zone-field"><span class="field-lbl">思考强度</span><select data-effort-select>${[...new Set([...effortsFor(key, provider, profile.model, profile.effort), profile.effort])].map((value) => `<option value="${esc(value)}" ${value === profile.effort ? "selected" : ""}>${esc(value || "跟随 CLI 默认")}</option>`).join("")}</select></label>${key === provider ? `<label class="zone-field ${direct || !fastModeSupported(provider) ? "hidden" : ""}" data-profile-fast-field><span class="field-lbl">快速模式</span><span class="profile-fast-setting">${newUiIcon("bolt")}快速<input type="checkbox" class="ios-switch" data-profile-fast ${profile.fast ? "checked" : ""}></span></label>` : ""}</div>${`<div class="profile-permission ${direct ? "hidden" : ""}"><span class="field-lbl">权限模式</span>${permissionSegButtons(profile.permissionMode)}<select class="sr-select" data-zone-field="permissionMode">${permissionOptions(profile.permissionMode)}</select></div><div class="profile-guardrails ${direct ? "hidden" : ""}"><label class="toggle-switch-row"><span class="field-lbl">行为约束</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${profile.guardrails?.enabled !== false ? "checked" : ""}></label><textarea data-guardrails-text rows="4" placeholder="可留空">${esc(profile.guardrails?.text || "")}</textarea><small>该配置被派发为子会话时，注入首轮。</small></div>`}</div></details>`;
   }
   function modelProfileSection(key, provider, cfg) {
     const profiles = modelProfiles(cfg), openId = cfg.id ? "default" : profiles.at(-1).id;
@@ -3320,7 +3299,7 @@
   }
   function updateCustomProvider(card) {
     const field = (name) => card.querySelector(`[data-custom-field="${name}"]`), direct = field("runMode").value === "direct";
-    for (const node of card.querySelectorAll("[data-cli-driver], .profile-permission, .profile-guardrails, .profile-fast-setting")) node.classList.toggle("hidden", direct);
+    for (const node of card.querySelectorAll("[data-cli-driver], .profile-permission, .profile-guardrails")) node.classList.toggle("hidden", direct);
     card.querySelector('[data-action="toggle-provider-key"]').classList.toggle("hidden", !field("apiKey").value);
     if (!field("apiKey").value) field("apiKey").type = "password";
     card.querySelector("[data-driver-mark]").innerHTML = providerMark(field("defaultDriver").value, "", false, `proxy-driver-${card.dataset.zone}`);
@@ -4267,7 +4246,6 @@
         card.querySelector("[data-custom-test-result]").textContent = "";
       }
       if (event.target.closest(".provider-model-row")) refreshCardModelChoices(card);
-      for (const node of card.querySelectorAll("[data-profile-fast-field]")) node.classList.toggle("hidden", !fastModeSupported(card.dataset.driver) || card.querySelector('[data-custom-field="runMode"]').value === "direct");
     }
     if (event.target.matches("[data-model-select]")) {
       const preset = event.target.closest(".model-preset"), custom = event.target.value === "__custom__", input = preset.querySelector("[data-model-custom]");
@@ -4337,13 +4315,6 @@
     if (session) composerDraft(session).prompt = $("composer-input").value;
     resizeComposer(); resetComposerConfirm();
   });
-  $("composer-hint").addEventListener("input", (event) => {
-    if (!event.target.matches("[data-composer-custom-model]")) return;
-    const session = getSelectedSession(), draft = composerDraft(session);
-    draft.options.model = event.target.value.trim(); draft.pending = true;
-    renderComposerControls(session);
-  });
-
   async function sendReply(prompt, { permissionMode, sourceBtn = null, clearInput = false, immediate = false } = {}) {
     const text = String(prompt || "").trim();
     if (!text || state.composerSending || !state.selectedId) return;
@@ -4384,7 +4355,7 @@
           draft.prompt = "";
           if (state.selectedId === sentSessionId && $("composer-input").value === originalInput) { $("composer-input").value = ""; resizeComposer(); }
         }
-        if (JSON.stringify(draft.options) === optionsStamp) { draft.pending = false; draft.profileSelected = false; }
+        if (JSON.stringify(draft.options) === optionsStamp) { draft.pending = false; }
         if (state.selectedId === sentSessionId) showComposerMsg(queue ? immediate ? "已请求中断，清理完成后立即发送" : "已排队，本轮完成后自动发送" : isPlatformMaster(sel) ? "已发送" : "已发送，子会话正在继续执行…", "is-ok");
         setTimeout(() => { if (state.selectedId === sentSessionId) showComposerMsg(""); }, 3000);
         state.detailEtag = "";
@@ -5029,12 +5000,14 @@
     if (composerOption || composerFast) {
       const session = getSelectedSession(), draft = composerDraft(session);
       if (composerFast) draft.options.fast = !draft.options.fast;
-      else if (composerOption.dataset.composerOption === "profile") {
-        const profile = modelProfiles(sessionProfileConfig(session)).find((p) => p.id === composerOption.dataset.value);
-        draft.options = { ...draft.options, model: profile.model, effort: profile.effort, fast: profile.fast,
-          permissionMode: profile.permissionMode, modelProfileId: profile.id, modelProfileAlias: profile.alias };
-        draft.profileSelected = true;
-      } else draft.options[composerOption.dataset.composerOption] = composerOption.dataset.value;
+      else {
+        const kind = composerOption.dataset.composerOption;
+        draft.options[kind] = composerOption.dataset.value;
+        if (kind === "model") {
+          const model = modelList(session.customProviderId || session.provider, session.provider).find((m) => m.id === draft.options.model);
+          if (draft.options.effort && Array.isArray(model?.efforts) && !model.efforts.includes(draft.options.effort)) draft.options.effort = model.efforts[0] || "";
+        }
+      }
       draft.pending = true; state.composerMenu = ""; renderComposerControls(session); return;
     }
     if (state.composerMenu && !event.target.closest(".composer-picker")) { state.composerMenu = ""; renderComposerControls(getSelectedSession()); }
@@ -5043,11 +5016,10 @@
     const option = event.target.closest("[data-new-option]");
     if (option) {
       const kind = option.dataset.newOption;
-      if (kind === "profile") { applyNewProfile(option.dataset.value); setNewMenu(); $("new-model-button").focus(); return; }
       if (kind === "provider") rememberNewModelChoice();
       $(`new-${kind}`).value = option.dataset.value;
       if (kind === "provider") populateNewChatControlsForProvider(option.dataset.value);
-      else if (kind === "model") { syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); }
+      else if (kind === "model") { syncNewEfforts(undefined, true); rememberNewModelChoice(); renderNewControls(); }
       else renderNewControls();
       setNewMenu(); $(`new-${kind}-button`).focus(); return;
     }
@@ -5068,28 +5040,14 @@
     }
   });
   $("new-provider").addEventListener("change", (event) => { rememberNewModelChoice(); populateNewChatControlsForProvider(event.target.value); });
-  $("new-model").addEventListener("change", () => { syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); });
-  $("new-model-custom").addEventListener("input", () => { if ($("new-model").value === "__custom__") { syncNewEfforts(); renderNewControls(); } });
+  $("new-model").addEventListener("change", () => { syncNewEfforts(undefined, true); rememberNewModelChoice(); renderNewControls(); });
   $("new-fast").addEventListener("click", () => { state.newFast = !state.newFast; renderNewControls(); });
   $("new-effort").addEventListener("change", renderNewControls);
   $("new-permission").addEventListener("change", renderNewControls);
-  $("new-model-search").addEventListener("input", renderNewModelOptions);
-  $("btn-new-custom-model").addEventListener("click", () => { $("new-model-custom-row").classList.remove("hidden"); $("new-model-custom").focus(); });
-  $("btn-new-apply-model").addEventListener("click", () => { $("new-model").value = "__custom__"; syncNewEfforts(); rememberNewModelChoice(); renderNewControls(); setNewMenu(); });
   $("btn-new-title").addEventListener("click", () => { $("btn-new-title").classList.add("hidden"); $("btn-new-title").setAttribute("aria-expanded", "true"); $("new-title").classList.remove("hidden"); $("new-title").focus(); });
   $("btn-new-manual-cwd").addEventListener("click", () => { $("new-manual-cwd").classList.remove("hidden"); $("new-cwd").focus(); });
   $("btn-new-apply-cwd").addEventListener("click", () => { updateNewDirectory(); setNewMenu(); });
   $("new-cwd").addEventListener("change", updateNewDirectory);
-  $("btn-new-model-refresh").addEventListener("click", async () => {
-    const button = $("btn-new-model-refresh"), choice = providerChoice($("new-provider").value);
-    button.disabled = true;
-    try {
-      const data = await loadModelCatalog({ provider: choice.provider, customProviderId: choice.customProviderId }, true);
-      const error = data.catalog?.[choice.key]?.error;
-      if (error) throw new Error(error);
-    } catch (error) { $("new-session-error").textContent = error.message; $("new-session-error").classList.remove("hidden"); }
-    finally { button.disabled = false; }
-  });
   $("new-session-form").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target === $("new-prompt") && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); $("new-session-form").requestSubmit(); }
     else if (event.key === "Enter" && event.target === $("new-cwd")) { event.preventDefault(); updateNewDirectory(); setNewMenu(); }
@@ -5108,7 +5066,7 @@
     button.disabled = true;
     error.classList.add("hidden");
     try {
-      const modelVal = $("new-model").value === "__custom__" ? $("new-model-custom").value.trim() : $("new-model").value;
+      const modelVal = currentNewModel();
       const choice = providerChoice($("new-provider").value), cwd = choice.runMode === "direct" ? "" : $("new-cwd").value.trim();
       if (!choice.provider) throw new Error("暂无兼容执行端");
       const response = await apiPost("/api/start", {
@@ -5119,8 +5077,8 @@
         cwd,
         title: $("new-title").value.trim(),
         model: modelVal,
-        effort: $("new-effort").value, modelProfile: state.newProfileId,
-        ...(choice.runMode !== "direct" && fastModeSupported(choice.provider) ? { fast: state.newFast } : {}),
+        effort: $("new-effort").value,
+        ...(choice.runMode !== "direct" && fastModeSupported(choice.provider, choice.customProviderId) ? { fast: state.newFast } : {}),
         asMaster: true,
       });
       const data = await response.json();

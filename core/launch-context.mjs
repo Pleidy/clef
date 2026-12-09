@@ -37,7 +37,7 @@ export async function prepareWorkerCommand(adapter, job, { settingsReader = read
     profile: settings.providers[job.provider], proxyCheck, run }) || {};
   // Only non-secret provider metadata is allowed into command builders/argv.
   const cmdSpec = adapter.buildCommand({ ...job, prompt: job.effectivePrompt || job.prompt,
-    ...preparation.commandOptions, role: job.role,
+    ...preparation.commandOptions, fast: custom ? false : job.fast, role: job.role,
     customProvider: custom ? { id: custom.id, protocol: custom.protocol, baseUrl: custom.baseUrl } : undefined,
   });
   Object.assign(childEnv, cmdSpec.env || {});

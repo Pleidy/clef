@@ -150,7 +150,7 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
   if (input.fast !== undefined && typeof input.fast !== "boolean") throw new Error("fast 必须是布尔值");
   if (custom?.protocol === "openai-responses" && !options.model) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
   const requestedRole = input.role ?? existing?.sessionRole ?? live?.sessionRole ?? "worker";
-  return { provider, customProviderId, customProviderName: custom?.name || "", ...options, fast: supportsFastMode(provider) && options.fast === true,
+  return { provider, customProviderId, customProviderName: custom?.name || "", ...options, fast: !customProviderId && supportsFastMode(provider) && options.fast === true,
     readOnly: options.permissionMode === "read-only", role: requestedRole === "master" ? "master" : "worker",
     guardrailsText: options.guardrails?.enabled !== false ? options.guardrails?.text || "" : "",
     allowMasterOrchestration: settings.providers[provider].allowMasterOrchestration !== false };
@@ -462,6 +462,7 @@ export async function startWorkerSession({
   let resolved;
   try { resolved = sessionOptions || resolveSessionOptions({ provider: rawProvider, customProviderId, modelTier, modelProfile, taskMode, permissionMode, readOnly, sandbox, model, effort, fast, role }, { settings, existing, allowDisabled: isResume, live: existing ? readLiveState(existing.sessionId) : null }); }
   catch (error) { return { ok: false, error: error.message }; }
+  if (sessionOptions?.customProviderId) resolved = { ...resolved, fast: false };
   const { provider, role: effectiveRole, permissionMode: effectivePermission, customProviderId: effectiveCustomProviderId,
     modelTier: effectiveModelTier, readOnly: effectiveReadOnly, model: effectiveModel, effort: effectiveEffort } = resolved;
   const descriptor = getDescriptor(provider);

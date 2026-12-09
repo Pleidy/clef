@@ -287,7 +287,7 @@ const storage = new Map();
 function boot(search = "", width = 1300, { persist = false, resizeObserver = null, raf = null } = {}) {
   if (!persist) storage.clear();
   document.activeElement = null;
-  for (const id of ["new-provider", "new-model", "new-model-custom", "new-cwd", "new-title", "new-prompt", "new-model-search"]) $(id).value = "";
+  for (const id of ["new-provider", "new-model", "new-cwd", "new-title", "new-prompt"]) $(id).value = "";
   window.innerWidth = width;
   $("live-grid").clientWidth = $("live-workspace").clientWidth = 1000;
   for (const type of Object.keys(windowListeners)) delete windowListeners[type];
@@ -370,7 +370,7 @@ $("new-prompt").value = "Fixture only";
 await $("new-session-form").emit("submit");
 await settle();
 const start = requests.find((r) => r.path === "/api/start");
-assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "modelProfile", "permissionMode", "prompt", "provider", "title"]);
+assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "permissionMode", "prompt", "provider", "title"]);
 assert.equal(JSON.parse(start.body).permissionMode, "read-only");
 assert.equal(JSON.parse(start.body).asMaster, true);
 assert.equal(start.headers["X-Bridge-Token"], "fixture-token");
@@ -521,13 +521,11 @@ assert.equal($("new-model").value, "gpt-6.1-sol");
 assert.deepEqual($("new-effort").options.map((option) => option.value), ["", "high", "low"]);
 assert.equal($("new-effort").value, "high");
 $("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change");
-assert.equal($("new-effort").value, "high");
+assert.equal($("new-effort").value, "medium");
 $("new-model").value = "gpt-6.1-sol"; await $("new-model").emit("change");
-assert.equal($("new-effort").value, "high");
+assert.equal($("new-effort").value, "low");
 assert(!$("new-effort").options.some((option) => option.value === "max"));
-await $("btn-new-model-refresh").emit("click");
-assert($("new-model").options.some((option) => option.value === "newly-refreshed"));
-assert.equal(requests.filter((request) => request.path === "/api/models/refresh").at(-1).headers["X-Bridge-Token"], "fixture-token");
+assert(!ids.has("btn-new-model-refresh") && !ids.has("new-model-search") && !ids.has("btn-new-custom-model"));
 $("new-permission").value = "turbo"; await $("new-permission").emit("change");
 assert($("new-permission-button").classList.contains("turbo"));
 assert($("new-permission-menu").innerHTML.includes("绕过审批与沙箱"));
@@ -545,8 +543,6 @@ $("new-provider").value = "custom:fixture-custom:fake"; await $("new-provider").
 assert.equal(window.__testUi.providerChoice($("new-provider").value).provider, "fake");
 $("new-provider").value = "custom:fixture-custom:claude"; await $("new-provider").emit("change");
 assert.equal($("new-effort").value, "");
-await $("btn-new-model-refresh").emit("click");
-assert.equal(JSON.parse(requests.filter((request) => request.path === "/api/models/refresh").at(-1).body).customProviderId, "fixture-custom");
 $("new-cwd").value = "/private/tmp"; $("new-prompt").value = "custom fixture";
 await $("new-session-form").emit("submit"); await settle();
 const customStart = JSON.parse(requests.filter((request) => request.path === "/api/start").at(-1).body);
@@ -626,7 +622,7 @@ assert(!deepHTML.includes('data-action="select" data-id="not-valid-id"'));
 assert(!html.includes("select-caller") && !source.includes("select-caller") && !source.includes("state.caller"));
 assert(requests.filter((r) => r.path.startsWith("/api/sessions?")).every((r) => !new URL(r.path, "http://fixture").searchParams.has("caller")));
 assert(html.includes('M3 5h18M3 12h18M3 19h18'));
-console.log("PASS V3 UI: Sliders icon; Plan/Build presets; real Codex effort linkage; authenticated refresh with manual fallback; independent permissions/Turbo menu; saved custom IDs and key blank preservation; folded advanced settings; proxy test; split settings payload; deep-link select buttons; no caller controls/queries");
+console.log("PASS V3 UI: Sliders icon; named dispatch profiles; model-only menus; real Codex effort linkage; independent permissions/Turbo menu; saved custom IDs and key blank preservation; folded advanced settings; proxy test; split settings payload; deep-link select buttons; no caller controls/queries");
 
 // 4-fix regression suite: bottom alert + instant quick-reply, auto-follow chain latest, Chinese permission labels (zero raw plan/bypassPermissions)
 assert(

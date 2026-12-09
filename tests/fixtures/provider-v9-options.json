@@ -53,7 +53,7 @@
     "effort": "low",
     "permissionMode": "auto",
     "fast": false,
-    "argvEnvSha256": "5af6d3946bc3c26fd57ba5f7588a4dd06a7901166a50c47c6db76d22cf5788f0"
+    "argvEnvSha256": "fbbc19a9bf592ee9608a2b6eb703c49934361fb254b79aa64dbb8395c42b8549"
   },
   "codex/proxy/standard": {
     "profile": "default",
@@ -61,7 +61,7 @@
     "effort": "low",
     "permissionMode": "auto",
     "fast": false,
-    "argvEnvSha256": "5af6d3946bc3c26fd57ba5f7588a4dd06a7901166a50c47c6db76d22cf5788f0"
+    "argvEnvSha256": "fbbc19a9bf592ee9608a2b6eb703c49934361fb254b79aa64dbb8395c42b8549"
   },
   "codex/proxy/deep": {
     "profile": "deep",
@@ -69,23 +69,23 @@
     "effort": "high",
     "permissionMode": "auto",
     "fast": false,
-    "argvEnvSha256": "535722bef0b25a608e9523c186577209d5825b946d92f641f4ce14c6aea08c44"
+    "argvEnvSha256": "78cf90ea01340a5b13c8d776df7f8f9cb3d2dbf291002b1eccc5aaa18e5dfffd"
   },
   "codex/proxy/alias": {
     "profile": "orchestrator",
     "model": "fixture-orchestrator",
     "effort": "high",
     "permissionMode": "accept-edits",
-    "fast": true,
-    "argvEnvSha256": "ba0b5ee908f2c28b35dcad65da6864d241a9f24fd694b3974668563ef578fd82"
+    "fast": false,
+    "argvEnvSha256": "316737b40657a644d8cb9ceab7ff94e8896f252854a4c9557d98cc91223eb4aa"
   },
   "codex/proxy/profileWins": {
     "profile": "orchestrator",
     "model": "fixture-orchestrator",
     "effort": "high",
     "permissionMode": "accept-edits",
-    "fast": true,
-    "argvEnvSha256": "ba0b5ee908f2c28b35dcad65da6864d241a9f24fd694b3974668563ef578fd82"
+    "fast": false,
+    "argvEnvSha256": "316737b40657a644d8cb9ceab7ff94e8896f252854a4c9557d98cc91223eb4aa"
   },
   "codex/proxy/override": {
     "profile": "orchestrator",
@@ -93,7 +93,7 @@
     "effort": "low",
     "permissionMode": "turbo",
     "fast": false,
-    "argvEnvSha256": "4f8c0fef5e59b182f0e7a11567b0cd2060652f619a29c0dadd51a97b7b1db3b8"
+    "argvEnvSha256": "bbbdfe2c29434908e2315fd42b3fed5abac251c49190fd57b8d62d03493dc3c7"
   },
   "claude/native/default": {
     "profile": "default",
@@ -172,16 +172,16 @@
     "model": "fixture-orchestrator",
     "effort": "high",
     "permissionMode": "accept-edits",
-    "fast": true,
-    "argvEnvSha256": "2aa7f430e75031caf5d6111e0be205009d88b8d9d73350fde3435799ab19c974"
+    "fast": false,
+    "argvEnvSha256": "5368c03ee368e4a07339a6fef6ec9ee1e63ed6fea6ce92f8c1cbd874b760be4b"
   },
   "claude/proxy/profileWins": {
     "profile": "orchestrator",
     "model": "fixture-orchestrator",
     "effort": "high",
     "permissionMode": "accept-edits",
-    "fast": true,
-    "argvEnvSha256": "2aa7f430e75031caf5d6111e0be205009d88b8d9d73350fde3435799ab19c974"
+    "fast": false,
+    "argvEnvSha256": "5368c03ee368e4a07339a6fef6ec9ee1e63ed6fea6ce92f8c1cbd874b760be4b"
   },
   "claude/proxy/override": {
     "profile": "orchestrator",

@@ -17,7 +17,7 @@ Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), CODEX_H
 installFakeClis(root); mkdirSync(project); execFileSync("git", ["init", "-q", project]);
 const reservation = createServer(); await new Promise((r) => reservation.listen(0, "127.0.0.1", r));
 process.env.AGENT_BRIDGE_PORT = String(reservation.address().port); await new Promise((r) => reservation.close(r));
-const store = await import("../core/store.mjs"), { PROVIDER_IDS } = await import("../adapters/index.mjs");
+const store = await import("../core/store.mjs"), { PROVIDER_IDS, getAdapter } = await import("../adapters/index.mjs");
 const claudeProfiles = [
   { ...v9Profiles[0], model: "sonnet", effort: "medium", permissionMode: "accept-edits" },
   { ...v9Profiles[2], model: "opus", effort: "max" },
@@ -25,6 +25,13 @@ const claudeProfiles = [
 ];
 store.writeSettings({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: !["pi", "dsh"].includes(id), modelProfiles: id === "claude" ? claudeProfiles : v9Profiles }])), customProviders: [{ id: proxyId, name: "opencodego", protocol: "openai-responses", defaultDriver: "codex", baseUrl: "https://api.opencodego.example/v1", apiKey: "fixture-only-key", modelProfiles: [v9Profiles[0], v9Profiles[1]], models: v9Models }] });
 seedV9Sessions(store, project);
+const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
+for (const mode of ["new", "resume", "fork"]) {
+  const proxyCommand = await prepareWorkerCommand(getAdapter("codex"), { provider: "codex", customProviderId: proxyId,
+    mode, nativeSessionId: "fixture-native", model: v9Models[0].id, fast: true, prompt: "fixture", cwd: project },
+  { parentEnv: {}, checkSettingsMode() {}, run: async () => ({ stdout: "fixture" }) });
+  assert(!proxyCommand.cmdSpec.args.some((arg) => arg.startsWith("service_tier=")), `${mode}: Codex proxy omits service_tier`);
+}
 const { server } = await import("../monitor/server.mjs");
 await new Promise((r) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -86,7 +93,7 @@ try {
     writeFileSync(join(out, name + ".png"), bytes); writeFileSync(join(out, name + ".json"), JSON.stringify(layout, null, 2));
   };
   const select = async (id) => { await evaluate(`window.__agentBridgeSelect(${JSON.stringify(id)})`); await waitFor(`document.getElementById('composer-input') && new URLSearchParams(location.search).get('sessionId')===${JSON.stringify(id)} && !document.getElementById('detail-stream').classList.contains('is-loading')`); await pause(50); };
-  const draftText = "接下来检查默认配置与编排模型的切换方式。\n请保留当前主会话的执行端。";
+  const draftText = "接下来检查模型切换与下一轮参数。\n请保留当前主会话的执行端。";
   await setInput("#composer-input", draftText);
   assert.equal(await evaluate("document.querySelector('#detail-content').classList.contains('platform-master')"), true);
   assert.equal(await evaluate("document.querySelectorAll('#detail-workspace-tabs [data-workspace-view]').length"), 3);
@@ -99,9 +106,16 @@ try {
   await click("#btn-list-refresh"); await pause(250);
   assert(await evaluate("window.__v9Title.isConnected && document.querySelector('#list-items .is-selected .row-title')===window.__v9Title && getSelection().toString()===window.__v9Selection"));
   await evaluate("getSelection().removeAllRanges()");
-  await click('[data-composer-menu="profile"]'); await click('[data-composer-option="profile"][data-value="orchestrator"]'); await click('[data-composer-menu="profile"]');
+  await click('[data-composer-menu="model"]');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.composer-menu [data-composer-option]')].map(n=>[n.dataset.composerOption,n.dataset.value])"), v9Models.map(m => ["model", m.id]));
+  assert(await evaluate("!document.querySelector('.composer-menu input,.composer-menu [data-composer-option=profile],.composer-menu-label') && !document.querySelector('.composer-menu').textContent.includes('模型配置')"));
+  await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
+  assert.equal(await evaluate("document.querySelector('[data-composer-menu=model]').textContent.trim()"), `${v9Models[1].label} ⌄`);
+  await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]'); await click('[data-composer-fast]');
+  assert.equal(await evaluate("document.querySelector('[data-composer-menu=permission]').textContent.trim()"), "自动 ⌄");
+  await click('[data-composer-menu="model"]');
   assert(await evaluate("document.querySelector('.composer-pending').textContent.includes('下一轮生效') && document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')==='true'"));
-  await snapshot("02-composer-pickers"); await click('[data-composer-menu="profile"]');
+  await snapshot("02-composer-pickers"); await click('[data-composer-menu="model"]');
   await click('#detail-workspace-tabs [data-workspace-view="hub"]');
   await waitFor("document.querySelectorAll('.vr-node').length===10 && document.querySelector('.vr-stage')?.style.transform");
   assert(await evaluate("document.querySelector('.vr-content>.vr-canvas-head .vr-history') && document.querySelector('.vr-round-heading').getBoundingClientRect().height===48"));
@@ -185,40 +199,70 @@ try {
   await click(`${proxy} [data-action="test-custom-provider"]`); await waitFor(`document.querySelector('${proxy} [data-custom-test-result]').textContent.includes('268ms')`);
   assert(await evaluate("getComputedStyle(document.getElementById('cli-proxy-remove')).color!==getComputedStyle(document.querySelector('.cli-proxy-actions label')).color"));
   assert(await evaluate(`document.querySelector('${proxy} [data-action="toggle-provider-key"]').getClientRects().length===0`));
+  assert.equal(await evaluate(`document.querySelector('${proxy} [data-profile-fast-field],${proxy} [data-profile-fast],${proxy} .profile-fast-setting')`), null);
   await snapshot("07-proxy-detail");
   assert(await evaluate("(()=>{const d=document.getElementById('cli-detail-drawer').getBoundingClientRect();return d.width<=760&&Math.round(d.right)===innerWidth&&d.left>300})()"), "proxy config opens as a right drawer");
   assert(await evaluate("[...document.querySelectorAll('.is-custom-provider .model-effort-checks')].every((c)=>c.getBoundingClientRect().height<24)"), "effort checks stay on one row");
   await evaluate("history.back()"); await waitFor("document.getElementById('cli-detail-drawer').classList.contains('hidden')&&!document.getElementById('detail-settings').classList.contains('hidden')");
   console.log("PASS v9 settings browser: full-width/column alignment, first-frame detection/progress, stable UUID/save/reset, key visibility, model merge/order and isolated draft validation");
 
-  // New chat: default profile values, enabled choices, named configurations and downward menu.
-  await click("#btn-close-settings"); await select(masterId); await evaluate("window.__agentBridgeNewSession()");
-  await waitFor("document.getElementById('new-provider').value==='codex' && document.querySelector('#new-profile-options [data-new-option=profile]')");
+  // Proxy sessions never expose fast, even when historical metadata says true.
+  await click("#btn-close-settings");
+  const proxySessionId = "b9090000-0000-4000-8000-000000000101";
+  store.upsertSessionMeta(proxySessionId, { fast: true });
+  await select(proxySessionId);
+  assert.equal(await evaluate("document.querySelector('[data-composer-fast]')"), null);
+  await click('[data-composer-menu="model"]');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.composer-menu [data-composer-option]')].map(n=>n.dataset.value)"), v9Models.map(m => m.id));
+  await click('[data-composer-menu="model"]');
+
+  // New chat reads default settings, with only configured models in the menu.
+  await select(masterId); await evaluate("window.__agentBridgeNewSession()");
+  await waitFor("document.getElementById('new-provider').value==='codex' && document.querySelector('#new-model-options [data-new-option=model]')");
+  assert.equal(await evaluate("document.getElementById('new-model').value"), v9Profiles[0].model);
+  assert.equal(await evaluate("document.getElementById('new-effort').value"), v9Profiles[0].effort);
   await click("#new-provider-button"); await click('[data-new-option="provider"][data-value="claude"]');
   assert.equal(await evaluate("document.getElementById('new-permission').value"), "accept-edits"); assert.equal(await evaluate("document.getElementById('new-effort').value"), "medium");
+  assert(await evaluate("document.getElementById('new-fast').getClientRects().length>0"));
+  await click("#new-provider-button");
+  const proxyOption = `#new-provider-menu [data-new-option="provider"][data-value="custom:${proxyId}:codex"]`;
+  assert.equal(await evaluate(`document.querySelector('${proxyOption} strong').textContent`), "opencodego");
+  assert.equal(await evaluate(`document.querySelector('${proxyOption} .new-menu-text>span').textContent`), "Codex 驱动");
+  await click(proxyOption);
+  assert.equal(await evaluate("document.querySelector('#new-provider-button>span:not(.provider-mark):not(.new-chevron)').textContent"), "opencodego");
+  assert.equal(await evaluate("document.getElementById('new-fast').getClientRects().length"), 0);
+  await click("#new-model-button");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#new-model-menu [data-new-option]')].map(n=>[n.dataset.newOption,n.dataset.value])"), v9Models.map(m => ["model", m.id]));
+  assert.equal(await evaluate("document.querySelector('#new-model-button>span:not(.new-chevron)').textContent"), v9Models[0].label);
   await click("#new-provider-button"); await click('[data-new-option="provider"][data-value="codex"]'); await click("#new-fast"); await click("#new-provider-button");
   assert(await evaluate("!document.querySelector('#new-provider-menu [data-value=pi]') && !document.querySelector('#new-provider-menu [data-value=dsh]') && document.getElementById('new-provider-menu').textContent.includes('代理端')"));
   assert(await evaluate("document.getElementById('new-provider-menu').getBoundingClientRect().top>document.querySelector('.new-chat-heading').getBoundingClientRect().bottom"));
   await snapshot("08-new-chat"); await click("#new-model-button");
   const menu = await evaluate("(()=>{const menu=document.getElementById('new-model-menu').getBoundingClientRect(),title=document.querySelector('.new-chat-heading').getBoundingClientRect();return {top:menu.top,bottom:menu.bottom,titleBottom:title.bottom}})()");
   assert(menu.top > menu.titleBottom && menu.bottom <= 900);
-  assert(await evaluate("(()=>{const m=document.getElementById('new-model-menu');const l=document.getElementById('new-model-options'),c=document.getElementById('btn-new-custom-model').getBoundingClientRect();return getComputedStyle(l).overflowY==='auto'&&(m.scrollHeight<=m.clientHeight+1||l.clientHeight<=85)&&m.getBoundingClientRect().bottom<=900&&c.height>0})()"), "model menu scrolls only its list");
+  assert(await evaluate("(()=>{const m=document.getElementById('new-model-menu'),l=document.getElementById('new-model-options');return m.children.length===1 && getComputedStyle(l).overflowY==='auto' && getComputedStyle(m).overflowY==='hidden' && m.scrollHeight<=m.clientHeight+1})()"), "model menu scrolls only its list");
+  assert(await evaluate("!document.querySelector('#new-model-menu input,#new-model-menu .new-menu-label,#new-model-menu [data-new-option=profile],#new-profile-options,#new-model-search,#btn-new-custom-model,#new-model-custom-row,#btn-new-model-refresh') && !document.getElementById('new-model-menu').textContent.includes('模型配置')"));
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#new-model-menu [data-new-option]')].map(n=>n.dataset.value)"), v9Models.map(m => m.id));
   assert(await evaluate("Boolean(document.querySelector('.sidebar-footer #btn-new-session'))&&!document.querySelector('.list-bar #btn-new-session')"), "新聊天 sits in the sidebar footer");
   assert(await evaluate("[...document.querySelectorAll('.compact-session-row .row-provider .provider-mark')].every((m)=>Math.round(m.getBoundingClientRect().width)===13)"), "sidebar CLI marks are 13px");
   await snapshot("08b-new-chat-profiles");
-  await click('[data-new-option="profile"][data-value="orchestrator"]');
-  assert.equal(await evaluate("document.getElementById('new-effort').value"), "high"); assert.equal(await evaluate("document.getElementById('new-fast').getAttribute('aria-pressed')"), "true");
+  await click('[data-new-option="model"][data-value="gpt-6.2-astra"]');
+  assert.equal(await evaluate("document.querySelector('#new-model-button>span:not(.new-chevron)').textContent"), v9Models[1].label);
+  assert.equal(await evaluate("document.getElementById('new-effort').value"), "low");
+  assert.equal(await evaluate("document.getElementById('new-fast').getAttribute('aria-pressed')"), "true");
   const beforeNew = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').length");
   await setInput("#new-prompt", "新聊天回车发送验证");
   await evaluate("document.getElementById('new-prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}))"); await pause(80);
   assert.equal(await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').length"), beforeNew);
   await evaluate("document.getElementById('new-prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
   await waitFor(`window.__v9Requests.filter(r=>r.path==='/api/start').length===${beforeNew+1}`);
-  const newRequest = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').at(-1).body"); assert.equal(newRequest.modelProfile, "orchestrator"); assert.equal(newRequest.fast, true);
+  const newRequest = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').at(-1).body"); assert.equal(newRequest.model, "gpt-6.2-astra"); assert(!Object.hasOwn(newRequest, "modelProfile")); assert.equal(newRequest.fast, true);
   await select(masterId);
 
   // Ordinary/queue/immediate sends collect the same options; stale requests preserve the other draft.
-  await click('[data-composer-menu="profile"]'); await click('[data-composer-option="profile"][data-value="orchestrator"]');
+  await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
+  await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]');
+  if (await evaluate("document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')!=='true'")) await click('[data-composer-fast]');
   await evaluate("window.__v9ReplyHold=true"); await setInput("#composer-input", "旧会话待返回消息"); await evaluate("document.getElementById('composer-form').requestSubmit()");
   await waitFor("Boolean(window.__v9ResolveReply)");
   const other = "b9090000-0000-4000-8000-000000000100"; await select(other); await setInput("#composer-input", "另一个会话的草稿必须保留");
@@ -226,16 +270,22 @@ try {
   assert.equal(await evaluate("document.getElementById('composer-input').value"), "另一个会话的草稿必须保留");
   await select(masterId); await evaluate(`window.__v9ForceRunning=${JSON.stringify(masterId)}`); await select(masterId);
   await waitFor("document.getElementById('detail-status-pill').textContent.includes('运行中')");
-  // The reply mock does not persist the server metadata; select the next-turn profile again.
-  await click('[data-composer-menu="profile"]'); await click('[data-composer-option="profile"][data-value="orchestrator"]');
+  // The reply mock does not persist the server metadata; select the next-turn model/effort again.
+  await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
+  await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]');
+  if (await evaluate("document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')!=='true'")) await click('[data-composer-fast]');
   await setInput("#composer-input", "参数队列消息"); await evaluate("document.getElementById('composer-form').requestSubmit()");
   await waitFor("window.__v9Requests.some(r=>r.path==='/api/queue' && !r.body.immediate)");
   await setInput("#composer-input", "立即重发消息"); await evaluate("document.getElementById('composer-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))");
   await waitFor("window.__v9Requests.some(r=>r.path==='/api/queue' && r.body.immediate)");
   const payloads = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/reply'||r.path==='/api/queue').slice(-3).map(r=>r.body)");
-  assert(payloads.every((p) => p.model === "gpt-6.2-astra" && p.effort === "high" && p.fast === true));
+  assert(payloads.every((p) => p.model === "gpt-6.2-astra" && p.effort === "high" && p.fast === true && p.permissionMode === "auto" && !Object.hasOwn(p, "modelProfile")));
   await evaluate("window.__v9ForceRunning=''"); await select(masterId);
-  await click('[data-composer-menu="profile"]'); await click('[data-composer-option="profile"][data-value="default"]');
+  await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
+  await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="max"]');
+  await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-sol"]');
+  assert.equal(await evaluate("document.querySelector('[data-composer-menu=effort]').textContent.trim()"), "Low ⌄", "changing model corrects unsupported effort without selecting a profile");
+  if (await evaluate("document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')==='true'")) await click('[data-composer-fast]');
   await setInput("#composer-input", "恢复默认配置"); await evaluate("document.getElementById('composer-form').requestSubmit()"); await pause(150);
   await setInput("#composer-input", draftText);
   await evaluate("document.getElementById('detail-scroll').style.maxHeight='200px';document.getElementById('detail-scroll').scrollTop=100;document.getElementById('detail-scroll').dispatchEvent(new Event('scroll'))");
@@ -246,12 +296,12 @@ try {
   await evaluate("document.getElementById('detail-scroll').style.maxHeight=''");
   await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await cdp("Page.navigate", { url: `${base}/?sessionId=${masterId}&review=v9` });
-  await waitFor("document.querySelector('#detail-stream .turn-group') && document.querySelector('[data-composer-menu=profile]')");
+  await waitFor("document.querySelector('#detail-stream .turn-group') && document.querySelector('[data-composer-menu=model]')");
   await setInput("#composer-input", draftText);
   await snapshot("09-master-chat-dark");
   assert(await evaluate("getComputedStyle(document.querySelector('.provider-mark-pi')).color!==getComputedStyle(document.body).backgroundColor"));
   assert.deepEqual(browser.exceptions, []);
-  console.log("PASS v9 chat browser: three/two tabs, URL preservation, IME/Enter, pending profile/fast, three send paths, per-session draft/scroll and dark icons");
+  console.log("PASS v9 chat browser: three/two tabs, URL preservation, IME/Enter, pending model/official fast, three send paths, per-session draft/scroll and dark icons");
   console.log(`Screenshots: ${out}`);
   writeFileSync(join(out, "README.md"), "# UI v9 implementation screenshots\n\n1440×900 @2x; actual monitor HTML/CSS/JS, isolated fake CLI/API fixtures.\n\n" + ["01-master-chat", "02-composer-pickers", "03-master-hub", "04-external-hub", "05-settings-executors", "06-executor-detail", "07-proxy-detail", "08-new-chat", "08b-new-chat-profiles", "09-master-chat-dark"].map((name) => `- [${name}.png](${name}.png)`).join("\n") + "\n");
 } finally { browser?.close(); await new Promise((r) => server.close(r)); }
