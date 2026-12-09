@@ -21,7 +21,7 @@ class Classes {
   toggle(name, force) { const next = force ?? !this.contains(name); next ? this.add(name) : this.remove(name); return next; }
 }
 class Element {
-  constructor(id = "") { this.id = id; this.className = ""; this.classList = new Classes(this); this.dataset = {}; this.value = ""; this.textContent = ""; this.listeners = {}; this.children = []; this.scrollTop = 0; this.scrollHeight = 100; this.clientHeight = 100; this.tagName = "DIV"; this.style = {}; }
+  constructor(id = "") { this.id = id; this.className = ""; this.classList = new Classes(this); this.dataset = {}; this.value = ""; this.textContent = ""; this.listeners = {}; this.children = []; this.scrollTop = 0; this.scrollHeight = 100; this.clientHeight = 100; this.clientWidth = 0; this.tagName = "DIV"; this.style = { setProperty(key, value) { this[key] = value; } }; }
   set innerHTML(value) {
     this._html = value; this.children = [];
     if (this.tagName === "TEMPLATE") {
@@ -36,12 +36,13 @@ class Element {
       this.value = (this.options.find((m) => m.selected) || this.options[0])?.value || "";
     } else if (this.id === "provider-filters") {
       parseFormHTML(this, value); groups.provider = this.children;
-    } else if (this.tagName === "DIALOG" || this.id.startsWith("new-") || this.id === "hub-board" || this.id === "settings-cli-table" || this.id === "settings-custom-list" || this.classList.contains("custom-connection-result") || this.classList.contains("sp-hero-actions") || value.includes("provider-zone-card")) parseFormHTML(this, value);
+    } else if (this.tagName === "DIALOG" || this.id.startsWith("new-") || this.id === "hub-board" || this.id === "settings-cli-table" || this.id === "settings-custom-list" || (this.classList.contains("live-pane-head") || this.classList.contains("live-pane-question") || this.classList.contains("custom-connection-result")) || this.classList.contains("sp-hero-actions") || value.includes("provider-zone-card")) parseFormHTML(this, value);
   }
   get innerHTML() { return this._html || ""; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
   setAttribute(key, value) { this[key] = value; }
   removeAttribute(key) { delete this[key]; }
+  getAttribute(key) { return this[key] ?? null; }
   matches(selector) { return selector.split(",").some((part) => fixtureMatches(this, part.trim())); }
   querySelectorAll(selector) { const result = []; const visit = (node) => { for (const child of node.children) { if (child.matches(selector)) result.push(child); visit(child); } }; visit(this); return result; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
@@ -56,7 +57,8 @@ class Element {
   getBoundingClientRect() { return { top: 0 }; }
   scrollTo({ top }) { this.scrollTop = top; }
   scrollIntoView() { this.scrolled = true; }
-  focus() {}
+  focus() { document.activeElement = this; }
+  blur() { if (document.activeElement === this) document.activeElement = null; }
   showModal() { this.open = true; }
   close() { this.open = false; }
   closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) || null; }
@@ -117,6 +119,7 @@ for (const match of html.matchAll(/<button\b[^>]*data-(?:workspace-view|hub-acti
 }
 const $ = (id) => { if (!elements.has(id)) elements.set(id, new Element(id)); return elements.get(id); };
 const settingsScroller = new Element(); settingsScroller.className = "settings-scroll"; $("detail-settings").appendChild(settingsScroller);
+$("cli-detail-drawer").appendChild($("cli-install-record"));
 const sourceTabs = new Element();
 sourceTabs.className = "seg-tabs source-tabs";
 const listeners = {};
@@ -139,7 +142,8 @@ let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrat
 let integrationNeedsRepair = false;
 let cleanupNeedsConfirm = false, paneDeferred = null;
 let allInstallProviders = false, cliAuthFixture = null;
-let enableProbeStatus = "ok", providerTasks = [], cliAuthDeferred = null;
+let enableProbeStatus = "ok", enableFailure = "", providerTasks = [], cliAuthDeferred = null;
+const sessionNotFound = new Set();
 let auditListDeferred = null, auditWorktreeSummary = null;
 const auditMissingDetails = new Set();
 const copiedTexts = [];
@@ -155,6 +159,7 @@ const fetch = async (path, options = {}) => {
   requests.push({ path, ...options });
   const url = new URL(path, "http://127.0.0.1:43917");
   if (url.pathname === "/api/sessions" && auditListDeferred) return new Promise((resolve) => auditListDeferred.push({ resolve, path }));
+  if (url.pathname === "/api/session" && sessionNotFound.has(url.searchParams.get("id"))) return { ok: false, status: 404, json: async () => ({}) };
   if (url.pathname === "/api/session" && auditMissingDetails.has(url.searchParams.get("id"))) return response({ session: null });
   if (url.pathname === "/api/sessions") {
     const all = fixtureRows || [bridge(), native(), ...(bridgeCreated ? [{ ...bridge(), sessionId: "desktop-created" }] : [])];
@@ -202,6 +207,7 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/providers/tasks") return response({ ok: true, tasks: providerTasks.map((task) => ({ ...task })) });
   if (url.pathname === "/api/providers/latest") return response({ ok: true, latest: { version: null, message: "最新版暂未确认" } });
   if (url.pathname === "/api/providers/enable") {
+    if (enableFailure) throw new Error(enableFailure);
     const body = JSON.parse(options.body), settings = JSON.parse(JSON.stringify(window.__testUi.state.settings));
     const ok = !body.enabled || !["missing", "version-unmet"].includes(enableProbeStatus);
     if (ok) settings.providers[body.provider].enabled = body.enabled;
@@ -258,21 +264,25 @@ const fetch = async (path, options = {}) => {
   return response({ ok: true });
 };
 let registryFailure = false;
-const window = { innerWidth: 1300, addEventListener() {}, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
+const windowListeners = {};
+const window = { innerWidth: 1300, addEventListener(type, handler) { windowListeners[type] = handler; }, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
 let timer = 0;
 const storage = new Map();
-function boot(search = "", width = 1300, { persist = false } = {}) {
+function boot(search = "", width = 1300, { persist = false, resizeObserver = null, raf = null } = {}) {
   if (!persist) storage.clear();
+  document.activeElement = null;
   for (const id of ["new-provider", "new-model", "new-model-custom", "new-cwd", "new-title", "new-prompt", "new-model-search"]) $(id).value = "";
   window.innerWidth = width;
+  $("live-grid").clientWidth = $("live-workspace").clientWidth = 1000;
+  for (const type of Object.keys(windowListeners)) delete windowListeners[type];
   delete window.__testUi;
   for (const type of Object.keys(listenerGroups)) delete listenerGroups[type];
-  const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: (fn) => fn(), console });
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, autoSplitCandidates, autoSplit, addPane, pollList, pollPanes, handleHubAction, render, renderSplitWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
+  const context = vm.createContext({ localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: { search }, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "window.__testUi = { state, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
-export function monitorUiFixture() { return { boot, settle, $, storage, requests, groups, listeners, Element, window, get ui() { return window.__testUi; }, setRows(value) { fixtureRows = value; }, setTasks(value) { providerTasks = value; }, setAuth(value) { cliAuthFixture = value; } }; }
+export function monitorUiFixture() { return { boot, settle, $, storage, requests, groups, listeners, windowListeners, Element, window, get ui() { return window.__testUi; }, setRows(value) { fixtureRows = value; }, setTasks(value) { providerTasks = value; }, setAuth(value) { cliAuthFixture = value; }, get activeElement() { return document.activeElement; }, setEnableFailure(value) { enableFailure = value; }, setSessionNotFound(id, missing = true) { missing ? sessionNotFound.add(id) : sessionNotFound.delete(id); }, setEnableProbeStatus(value) { enableProbeStatus = value; }, setPaneUnchanged(id, value = true) { value ? paneUnchanged.add(id) : paneUnchanged.delete(id); } }; }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 boot();
 await settle();
@@ -378,7 +388,7 @@ assert(listHTML.includes("当前 · 2") && listHTML.includes("历史会话 · 7"
 assert(!listHTML.includes("chain-steps"));
 assert.equal(window.__testUi.state.viewMode, "hub");
 assert(!$("hub-board").classList.contains("hidden"));
-assert($("hub-board").innerHTML.includes("vr-end-a") && !$("hub-board").innerHTML.includes("hub-stage-progress"));
+assert($("hub-board").innerHTML.includes("vr-end") && !$("hub-board").innerHTML.includes("hub-stage-progress"));
 assert(listHTML.includes('title="总计 20,000'));
 assert(listHTML.includes('title="总计约 10,321'));
 assert(listHTML.indexOf('data-master-id="master-chain"') < listHTML.indexOf('data-id="normal-wait"'));
@@ -801,15 +811,21 @@ fixtureRows[0].liveStream.text = questionTag;
 fixtureRows[0].sessionId = "question-live";
 boot("?sessionId=question-live"); await settle();
 assertQuestionText($("detail-stream").children.map((child) => child.innerHTML).join(""));
-window.__testUi.addPane("question-live"); await settle();
-assertQuestionText(window.__testUi.state.panes[0].element.querySelector(".live-pane-stream").children.map((child) => child.innerHTML).join(""));
+fixtureRows[0].masterSessionId = "question-master";
+fixtureRows.push(session("question-master", { sessionRole: "master", masterSessionId: "question-master" }));
+await window.__testUi.pollList(true);
+await window.__testUi.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+assertQuestionText(window.__testUi.state.livePanes[0].element.querySelector(".live-pane-stream").children.map((child) => child.innerHTML).join(""));
 fixtureRows = [session("question-stream", { status: "waiting_input", questionInfo: { riskLevel: "high", question: "选择哪种布局？", options: ["横向", "纵向"] }, turns: [{ turnId: "question-turn", status: "waiting_input", finalMessage: `报告正文。\n${questionTag}`, steps: [{ id: "read", kind: "toolCall", label: "读取 app.js", status: "completed" }, { id: "question", kind: "agentMessage", detail: questionTag }] }] })];
 boot("?sessionId=question-stream"); await settle();
 assertQuestionText($("detail-stream").children.map((child) => child.innerHTML).join(""));
 window.__testUi.state.expandedTurns.add("question-stream:question-turn"); window.__testUi.render();
 assertQuestionText($("detail-stream").children.map((child) => child.innerHTML).join(""));
-window.__testUi.addPane("question-stream"); await settle();
-assertQuestionText(window.__testUi.state.panes[0].element.querySelector(".live-pane-stream").children.map((child) => child.innerHTML).join(""));
+fixtureRows[0].masterSessionId = "question-master";
+fixtureRows.push(session("question-master", { sessionRole: "master", masterSessionId: "question-master" }));
+await window.__testUi.pollList(true);
+await window.__testUi.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+assertQuestionText(window.__testUi.state.livePanes[0].element.querySelector(".live-pane-stream").children.map((child) => child.innerHTML).join(""));
 console.log("PASS acceptance UI: compact provider labels/full titles; card counts; template picker; readable bridge questions in collapsed/expanded detail and live/completed split streams");
 
 
@@ -912,12 +928,11 @@ assert.equal(($("list-items").innerHTML.match(/class="session-row compact-sessio
 assert($("hub-board").innerHTML.includes("当前构建") && $("hub-board").innerHTML.includes("Claude Code"));
 await window.__testUi.handleHubAction({ dataset: { hubAction: "step", stepKey: "pane-4:turn-4" } });
 assert($("hub-board").innerHTML.includes("切 worktree 并行") && $("hub-board").innerHTML.includes("取消排队"));
-assert($("hub-board").innerHTML.includes("一键分屏 (4)") && $("hub-board").innerHTML.includes("标为已处理"));
-await window.__testUi.handleHubAction({ dataset: { workspaceView: "split" } });
-assert.equal(window.__testUi.state.panes.length, 0);
-assert.equal($("split-view-label").textContent, "分屏");
-assert(!$("split-empty").classList.contains("hidden"));
-assert.equal($("split-empty-title").textContent, "当前轮有 4 个会话可以分屏查看");
+assert(!$("hub-board").innerHTML.includes("一键分屏") && $("hub-board").innerHTML.includes("标为已处理"));
+await window.__testUi.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+assert.equal(window.__testUi.state.livePanes.length, 3);
+assert($("live-view-label").innerHTML.includes("实时会话"));
+assert($("live-empty").classList.contains("hidden"));
 const ui = window.__testUi;
 const master = ui.state.snapshot.sessions.find((s) => s.sessionId === "hub-master");
 Object.assign(master, { provider: "codex", masterCaller: "desktop", sessionRole: "worker", status: "waiting_input", questionInfo: { riskLevel: "high", question: '{"question":"确认主会话方案？","options":["继续","修改"],"impact":"调整协作方案"}' } });
@@ -932,10 +947,10 @@ assert(!board.includes("历史问题仍需确认？") && board.includes("普通�
 assert(board.includes("待主会话确认"));
 assert.equal($("hub-board").querySelectorAll(".hub-stage-progress").length, 0);
 assert.equal($("hub-board").querySelectorAll(".vr-svg").length, 1);
-assert.equal($("hub-board").querySelectorAll(".vr-end-a").length, 1);
+assert.equal($("hub-board").querySelectorAll(".vr-end").length, 1);
 assert.equal($("hub-board").querySelectorAll(".hub-master-stage").length, 0);
 assert($("hub-board").querySelector(".vr-history") && !$("hub-board").querySelector(".hub-history"));
-assert(!board.includes("缩放"));
+assert(board.includes('aria-label="画布比例"') && board.includes('data-hub-action="zoom-fit"'));
 assert(!$("list-items").innerHTML.includes("0 排队"));
 assert(!$("list-items").innerHTML.includes("group-activity"));
 assert.equal(ui.questionDetails(master).options.join("/"), "继续/修改");
@@ -977,98 +992,62 @@ assert.equal(Number($("settings-dispatch-budget").value), 16);
 assert.equal(Number($("settings-dispatch-depth").value), 3);
 assert.equal((html.match(/id="settings-conflict-policy"/g) || []).length, 1);
 console.log("PASS stage 2 UI: external master; tagged question presentation across all rounds; normal questions remain amber; stage status and flat task cards; optional lineage/budget; history has no split trigger; general contains conflict policy without global default; compact sidebar");
-window.__testUi.autoSplit(); await settle();
-assert.equal($("split-view-label").textContent, "分屏 · 4");
-assert($("split-empty").classList.contains("hidden"));
-const panes = window.__testUi.state.panes;
-assert.equal(panes.length, 4); assert.equal(window.__testUi.state.viewMode, "split");
-assert.equal($("split-grid").children.length, 4);
-assert.equal(window.__testUi.state.splitLayout, "horizontal"); assert.equal($("split-grid").dataset.layout, "horizontal"); assert.equal($("split-grid").dataset.count, "4");
-assert(panes.every((pane) => !pane.element.querySelector(".live-pane-badges") && !pane.element.querySelector(".live-pane-foot")));
-assert(!html.includes("split-chain-context") && !html.includes("split-footer") && !source.includes("split-sync-label"));
+await ui.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+const panes = ui.state.livePanes;
+assert.equal(panes.length, 3); assert.equal(ui.state.viewMode, "live");
+assert.equal($("live-grid").children.length, 3); assert.equal($("live-grid").dataset.count, "3");
 assert(panes.every((pane) => ["etag", "inFlight", "seq", "autoFollow", "session"].every((key) => Object.hasOwn(pane, key))));
+assert(panes.every((pane) => !["hub-master", "pane-4"].includes(pane.sessionId)));
 const untouched = panes[1], node = untouched.element, body = node.querySelector(".live-pane-scroll");
 body.scrollTop = 13; untouched.autoFollow = false;
 const previousEtag = untouched.etag, previousStream = node.querySelector(".live-pane-stream").children[0];
 paneUnchanged.add(untouched.sessionId);
-await window.__testUi.pollPanes();
+await ui.pollPanes();
 assert.equal(untouched.etag, previousEtag); assert.equal(untouched.element, node); assert.equal(body.scrollTop, 13);
 assert.equal(node.querySelector(".live-pane-stream").children[0], previousStream);
 paneUnchanged.clear();
-paneDeferred = new Map();
-const polling = window.__testUi.pollPanes();
-await settle(); assert.equal(paneDeferred.size, 4, "four requests are in flight concurrently");
+paneDeferred = new Map(); const polling = ui.pollPanes();
+await settle(); assert.equal(paneDeferred.size, 3);
 const requestCount = requests.length;
-await window.__testUi.pollPanes(); assert.equal(requests.length, requestCount, "per-pane inFlight suppresses duplicate requests");
-const closing = panes[0], closedKey = closing.key;
-await window.__testUi.handleHubAction({ dataset: { hubAction: "close-pane", pane: closedKey } });
+await ui.pollPanes(); assert.equal(requests.length, requestCount, "inFlight suppresses duplicate pane requests");
+const closing = panes[0]; ui.setPanes(panes.filter((pane) => pane !== closing));
 for (const [id, resolve] of paneDeferred) resolve(response({ session: fixtureRows.find((s) => s.sessionId === id), etag: `next-${id}` }));
 paneDeferred = null; await polling;
-assert(!window.__testUi.state.panes.includes(closing)); assert.equal($("split-grid").children.length, 3);
-const remaining = window.__testUi.state.panes[0];
-await window.__testUi.handleHubAction({ dataset: { hubAction: "maximize", pane: remaining.key } });
-assert.equal(window.__testUi.state.maximizedPane, remaining.key);
-await window.__testUi.handleHubAction({ dataset: { hubAction: "maximize", pane: remaining.key } });
-assert.equal(window.__testUi.state.maximizedPane, null);
-window.__testUi.addPane("hub-review", remaining.key); await settle();
-assert.equal(window.__testUi.state.panes[0].sessionId, "hub-review");
-const keptPanes = [...window.__testUi.state.panes];
-assert(!$("split-grid").children.includes(remaining.element), "replacing a pane removes its old DOM");
-const layoutKept = keptPanes[1].element, layoutBody = layoutKept.querySelector(".live-pane-scroll"), layoutStream = layoutKept.querySelector(".live-pane-stream").firstElementChild;
-layoutBody.scrollTop = 17; keptPanes[1].autoFollow = false;
-for (const layout of ["single", "grid", "horizontal"]) {
-  await window.__testUi.handleHubAction({ dataset: { hubAction: "layout", layout } });
-  assert.equal(window.__testUi.state.panes.length, 3); assert.equal($("split-grid").children.length, 3);
-  assert.equal($("split-grid").dataset.layout, layout); assert.equal($("split-grid").dataset.count, "3");
-  assert(keptPanes.every((pane, index) => window.__testUi.state.panes[index] === pane && $("split-grid").children[index] === pane.element));
-  assert.equal(window.__testUi.state.maximizedPane, layout === "single" ? keptPanes[0].key : null);
-}
-assert.equal(keptPanes[1].element, layoutKept); assert.equal(layoutBody.scrollTop, 17); assert.equal(layoutKept.querySelector(".live-pane-stream").firstElementChild, layoutStream);
-const orphan = new Element(); orphan.className = "live-pane"; orphan.dataset.paneKey = "orphan"; $("split-grid").appendChild(orphan);
-const unrelated = new Element(); unrelated.className = "non-pane"; $("split-grid").appendChild(unrelated);
-window.__testUi.renderSplitWorkspace();
-assert(!$("split-grid").children.includes(orphan)); assert($("split-grid").children.includes(unrelated), "orphan cleanup only removes live panes"); unrelated.remove();
-window.__testUi.selectSession("pane-3"); await settle();
-assert($("detail-alert").innerHTML.includes('data-hub-action="resolve-waiting"') && $("detail-alert").innerHTML.includes("标为已处理"));
+assert.equal(closing.etag.startsWith("next-"), false, "removed panes ignore their in-flight response");
+ui.renderLiveWorkspace();
+const orphan = new Element(); orphan.className = "live-pane"; $("live-grid").appendChild(orphan);
+ui.renderLiveWorkspace(); assert(!$("live-grid").children.includes(orphan));
+ui.selectSession("pane-3"); await settle();
+assert($("detail-alert").innerHTML.includes('data-hub-action="resolve-waiting"'));
 const resolveAt = requests.length;
-await window.__testUi.handleHubAction({ dataset: { hubAction: "resolve-waiting", id: "pane-3" } }); await settle();
-const resolveReq = requests.slice(resolveAt).find((r) => r.path === "/api/session/resolve-waiting");
-assert.deepEqual(JSON.parse(resolveReq.body), { sessionId: "pane-3" });
-assert(requests.slice(resolveAt).some((r) => r.path.startsWith("/api/sessions?")) && requests.slice(resolveAt).some((r) => r.path.startsWith("/api/session?")));
+await ui.handleHubAction({ dataset: { hubAction: "resolve-waiting", id: "pane-3" } }); await settle();
+assert.deepEqual(JSON.parse(requests.slice(resolveAt).find((r) => r.path === "/api/session/resolve-waiting").body), { sessionId: "pane-3" });
 assert($("detail-alert").classList.contains("hidden"));
-
 for (const count of [2, 3]) {
   const masterSessionId = `group-${count}`;
   fixtureRows.push(session(masterSessionId, { sessionRole: "master", masterSessionId }),
-    session(`${masterSessionId}-old`, { masterSessionId, runId: "old", status: "running", createdAtMs: 1 }),
-    ...Array.from({ length: count }, (_, n) => session(`${masterSessionId}-${n}`, { masterSessionId, runId: "new", status: n === 0 ? "running" : "completed", workflowStage: "execute", createdAtMs: 2 + n })));
-  await window.__testUi.pollList(true);
-  if (count === 2) window.__testUi.selectSession(masterSessionId);
-  else window.__testUi.selectSessionGroup(masterSessionId);
-  assert.equal(window.__testUi.state.panes.length, 0); assert.equal($("split-grid").querySelectorAll(".live-pane").length, 0, "switching master groups leaves zero orphan panes");
-  window.__testUi.selectSessionGroup(masterSessionId); await settle();
-  assert($("hub-board").innerHTML.includes(`一键分屏 (${count})`));
-  const candidates = window.__testUi.autoSplitCandidates(); assert.equal(candidates.length, count); assert(candidates.every((s) => s.runId === "new"));
-  window.__testUi.autoSplit(); await settle();
-  assert.equal(window.__testUi.state.panes.length, count); assert.equal($("split-grid").children.length, count);
-  assert.equal(workspaceButtons.find((b) => b.dataset.hubAction === "auto-split").textContent, `一键分屏 (${count})`);
-  const preserved = [...window.__testUi.state.panes];
-  window.__testUi.selectSession(`${masterSessionId}-0`); await settle();
-  assert(preserved.every((pane) => window.__testUi.state.panes.includes(pane)), "same-master navigation preserves panes");
-  await window.__testUi.handleHubAction({ dataset: { workspaceView: "split" } });
-  window.__testUi.autoSplit(); await settle(); assert.equal($("split-grid").children.length, count);
+    session(`${masterSessionId}-old`, { masterSessionId, runId: "old", status: "waiting_input", createdAtMs: 1 }),
+    ...Array.from({ length: count - 1 }, (_, n) => session(`${masterSessionId}-${n}`, { masterSessionId, runId: "new", status: "running", createdAtMs: 2 + n })));
+  await ui.pollList(true); ui.selectSessionGroup(masterSessionId); await settle();
+  assert.equal(ui.state.livePanes.length, 0); assert.equal($("live-grid").querySelectorAll(".live-pane").length, 0);
+  assert.equal(ui.liveSessions().length, count);
+  await ui.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+  assert.equal(ui.state.livePanes.length, count); assert.equal($("live-grid").children.length, count);
+  assert.equal(ui.state.livePanes[0].sessionId, `${masterSessionId}-old`);
+  const preserved = [...ui.state.livePanes]; ui.selectSession(`${masterSessionId}-0`); await settle();
+  assert(preserved.every((pane) => ui.state.livePanes.includes(pane)));
 }
-const freshQuota = window.__testUi.renderQuotaPanelHtml([{ provider: "claude", family: "Claude", usedPct: 20, window: "5h", observedAtMs: Date.now() - 600_000, windowReset: false }]);
+const freshQuota = ui.renderQuotaPanelHtml([{ provider: "claude", family: "Claude", usedPct: 20, window: "5h", observedAtMs: Date.now() - 600_000, windowReset: false }]);
 assert(freshQuota.includes("同步") && freshQuota.includes("随每次 CLI 对话自动更新") && !freshQuota.includes("is-stale"));
 fixtureRows = [session("only-one", {})]; boot("?sessionId=only-one"); await settle(); window.__testUi.selectSessionGroup("only-one");
 assert.equal(window.__testUi.state.viewMode, "single");
-assert.equal(window.__testUi.autoSplitCandidates()[0].sessionId, "only-one", "a workspace without a collaboration wave falls back to its session");
+assert($("workspace-toolbar").classList.contains("hidden") && $("btn-back-hub").classList.contains("hidden"));
 fixtureRows = [session("standalone-worker", { rootSessionId: "standalone-worker", parentSessionId: null, depth: 1, dispatchBudget: { used: 1, limit: 16 } }),
   session("standalone-descendant", { masterSessionId: "standalone-worker", rootSessionId: "standalone-worker", parentSessionId: "standalone-worker", depth: 2 })];
 boot("?sessionId=standalone-worker"); await settle(); window.__testUi.selectSessionGroup("standalone-worker");
 assert($("hub-board").querySelector('[data-master-id="standalone-worker"]'));
 assert($("hub-board").innerHTML.includes("standalone-descendant"));
-console.log("PASS V3 hub/split: dynamic current-wave 2/3/4 panes; manual resolution refresh; horizontal/grid/single preserve DOM/scroll; cross-master zero orphans; compact panes; four concurrent incremental GETs; per-pane/closed-response guards; replace/maximize; windowReset quota semantics");
+console.log("PASS live UI: automatic 2/3/4 panes, waiting-first across rounds, queue/master exclusions, incremental DOM/scroll, concurrent GETs, removed-response guards and cross-workspace cleanup");
 
 // Stage 4: experimental provider controls and permission upgrade are registry driven.
 fixtureRows = [session("denied-generic", { provider: "opencode", status: "completed", deniedActions: [{ tool_name: "bash", tool_input: { command: "curl https://fixture.invalid" }, reason: "permission denied" }] })];
@@ -1191,15 +1170,15 @@ assert(!$("btn-start-session").disabled, "an unknown probe does not add a defaul
 console.log("PASS install UI: all six settings entries open while missing; requirements/commands/copy/docs/activation; four states, start disabled only when the CLI cannot run; settings guidance; re-detection enables start; custom API Key and unknown state remain open");
 
 // Audit B4/O3: exercise the real split renderer while the API etag stays fixed.
-fixtureRows = [{ ...bridge(), sessionId: "audit-pane", status: "completed", turns: [{ turnId: "audit-turn", status: "completed",
+fixtureRows = [{ ...bridge(), masterSessionId: "audit-master", sessionId: "audit-pane", status: "running", turns: [{ turnId: "audit-turn", status: "completed",
   userMessage: "long prompt ".repeat(100), finalMessage: "done", steps: [
     { id: "audit-command", kind: "commandExecution", label: "pwd", detail: "pwd", outputPreview: "command output", status: "completed" },
     { id: "audit-command-2", kind: "commandExecution", label: "ls", detail: "ls", outputPreview: "file list", status: "completed" },
   ] }] }];
 boot("?sessionId=audit-pane"); await settle();
 const auditUi = window.__testUi;
-auditUi.addPane("audit-pane"); await settle();
-const auditPane = auditUi.state.panes[0];
+await auditUi.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
+const auditPane = auditUi.state.livePanes[0];
 for (const [action, field, value] of [
   ["toggle-turn", "turnKey", "audit-pane:audit-turn"],
   ["toggle-prompt", "promptKey", "audit-pane:audit-turn"],
@@ -1215,7 +1194,7 @@ for (const [action, field, value] of [
 fixtureRows[0].status = "running"; auditPane.session.status = "running";
 await auditUi.handleHubAction({ dataset: { hubAction: "stop", id: "audit-pane" } });
 const expiry = auditUi.state.confirmStop.expiresAt;
-auditUi.renderSplitWorkspace(); auditUi.renderSplitWorkspace();
+auditUi.renderLiveWorkspace(); auditUi.renderLiveWorkspace();
 assert.equal(auditUi.state.confirmStop.expiresAt, expiry);
 assert(auditPane.element.querySelector(".live-pane-head").innerHTML.includes("同时中断 2 个子会话"));
 assert(auditPane.element.querySelector(".live-pane-head").innerHTML.includes("is-confirming"));
@@ -1288,11 +1267,11 @@ for (const prefix of ["file", "commit", "changed"]) { assert(auditConfirmation.i
 assert(auditConfirmation.includes("另有 8 项")); auditWorktreeSummary = null;
 const deleteAuditPane = new Element(); deleteAuditPane.dataset = { action: "delete-session", id: "audit-pane" }; deleteAuditPane.classList.add("confirming");
 await listeners.click({ target: deleteAuditPane, stopPropagation() {} }); await settle();
-assert(!auditUi.state.panes.some((pane) => pane.sessionId === "audit-pane"));
-assert(!$("split-grid").children.includes(auditPane.element));
+assert(!auditUi.state.livePanes.some((pane) => pane.sessionId === "audit-pane"));
+assert(!$("live-grid").children.includes(auditPane.element));
 const styles = readFileSync(new URL("../monitor/styles.css", import.meta.url), "utf8");
-assert(/\.live-pane-head \.copy-btn\.is-confirming\s*\{[^}]*width:\s*auto;[^}]*padding:\s*0 6px;/.test(styles));
-for (const selector of [".split-workspace", ".live-pane", ".live-pane-head"]) {
+assert(/\.live-pane \.pane-actions \.is-confirming\s*\{[^}]*max-width:140px;[^}]*white-space:normal/.test(styles));
+for (const selector of [".live-workspace", ".live-pane", ".live-pane-head"]) {
   const rule = styles.slice(styles.indexOf(`${selector} {`)).split("}")[0]; assert(rule.includes("var(--board-"), selector);
 }
 assert(styles.includes("--board-pane-bg: #1a1c20"));

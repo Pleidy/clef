@@ -26,7 +26,7 @@ async function runTest(name, index) {
   child.stderr.on("data", (chunk) => { output += chunk; });
   const code = await new Promise((resolve) => { child.on("error", (error) => { output += error.stack; resolve(1); }); child.on("exit", (value) => resolve(value ?? 1)); });
   writeFileSync(join(root, `${name}.log`), output);
-  const blocked = name === "desktop-ui-smoke.mjs" && /Chrome is required only for this optional UI smoke test/.test(output);
+  const blocked = (code === 0 || code === 2) && /^blocked:/m.test(output);
   console.log(`${blocked ? "BLOCKED" : code === 0 ? "PASS" : "FAIL"} ${name}${code ? `\n${output.slice(-6000)}` : ""}`);
   return { name, code, blocked, groups: (output.match(/^PASS /gm) || []).length };
 }
@@ -38,7 +38,7 @@ await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => 
     results[index] = await runTest(files[index], index);
   }
 }));
-const passed = results.filter((r) => r.code === 0).length;
+const passed = results.filter((r) => r.code === 0 && !r.blocked).length;
 const summary = { stage: process.argv[2] || "", passed, failed: results.filter((r) => r.code !== 0 && !r.blocked).length, blocked: results.filter((r) => r.blocked).length,
   groups: results.reduce((n, r) => n + r.groups, 0), root, results,
   smokeMode: "fake CLI; no live model credentials" };

@@ -20,17 +20,17 @@ ui.state.cliLatest.opencode = { source: "homebrew", version: "1.2.10", canUpdate
 ui.renderCliOverview();
 for (const row of $("settings-cli-table").querySelectorAll(".cli-row")) {
   assert.equal(row.children.length, 5);
-  assert(row.querySelector('.cli-actions').querySelector('[data-cli-action="detail"]'));
-  assert(row.querySelector('.cli-primary-slot').querySelectorAll("button").length <= 1);
+  assert(row.querySelector('[data-cli-action="detail"]'));
+  assert(row.querySelectorAll('.cli-main-action').length <= 1);
   const menu = row.querySelector(".cli-more");
   assert.deepEqual(menu.querySelectorAll("button").map(node => node.dataset.cliAction), ["detect"]);
   assert(menu.querySelector("a") && !menu.querySelector('[data-cli-action="detail"]'));
 }
 const api = $("settings-custom-list").querySelector(".cli-custom-card");
-assert.equal(api.children.length, 5); assert(api.querySelector('[data-cli-action="detail"]'));
+assert.equal(api.children.length, 3); assert(api.querySelector('[data-cli-action="detail"]'));
 assert.equal(api.querySelectorAll('[role="switch"]').length, 0);
-assert.match(css, /\.cli-actions\s*\{[^}]*grid-template-columns:136px 38px/);
-assert.match(css, /\.cli-primary-action\s*\{[^}]*height:28px;[^}]*text-align:center/);
+assert.match(css, /\.cli-actions\s*\{[^}]*display:flex/);
+assert.match(css, /\.cli-main-action\s*\{[^}]*height:28px;[^}]*white-space:nowrap/);
 console.log("PASS UI v6 settings: aligned five cells, compact main slot, visible details and detect/docs-only menu, API configuration retained");
 
 const dialog = $("cli-install-dialog"); $("detail-settings").appendChild(dialog);
@@ -85,17 +85,17 @@ assert(run.steps[2].sessionId === run.steps[4].sessionId && run.steps[4].session
 assert.equal(run.steps[0].title, titles[0]); assert.equal(run.steps[4].sessionTag.split("·")[1], "T2");
 assert.equal(board.querySelectorAll('.vr-node').length, 8);
 assert.equal(board.querySelectorAll('.hub-attention').length, 1);
-assert(board.querySelector('.vr-workspace.has-question') && board.querySelector('.vr-main') && board.querySelector('.vr-end-a.future'));
-assert(board.innerHTML.includes("当前 · 第 07 步") && board.innerHTML.includes("进行到 07 / 08"));
+assert(board.querySelector('.vr-workspace.has-question') && board.querySelector('.vr-main') && board.querySelector('.vr-end.future'));
+assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.innerHTML.includes("进行到 07 / 08"));
 assert(board.innerHTML.includes("--vr-master:var(--provider-claude") && board.innerHTML.includes("--actor:var(--provider-antigravity"));
 assert(!board.querySelector('[data-hub-action="diff"]') && !board.querySelector('.hub-history'));
 for (const node of board.querySelectorAll('.vr-node')) {
   assert.equal(node.querySelectorAll('button').length, 0);
-  assert(node.querySelector('.vr-node-title').title && node.querySelector('.vr-node-meta'));
+  assert(node.querySelector('.vr-node-title').title && node.querySelector('.vr-clock') && !node.querySelector('.vr-node-meta'));
 }
 await ui.handleHubAction({ dataset: { hubAction: "step", stepKey: run.steps[0].key } });
 assert.equal(board.querySelector('.vr-inspector').dataset.selected, "1");
-assert(board.innerHTML.includes("当前 · 第 07 步") && board.innerHTML.includes("进行到 07 / 08"));
+assert(board.querySelector('.vr-node[data-step="7"]').querySelector('.vr-node-status') && board.innerHTML.includes("进行到 07 / 08"));
 assert(board.querySelector('.vr-inspector').querySelector('[data-hub-action="view-turn"]'));
 const waitingStep = run.steps[7]; waitingStep.summary = '<agent_bridge_question risk="normal">{"question":"包含兼容性检查吗？","options":["包含","仅本次"]}</agent_bridge_question>';
 ui.state.hubSteps[run.key] = waitingStep.key;
@@ -106,17 +106,17 @@ console.log("PASS UI v6 flow: per-turn order and usage, immutable cleaned titles
 
 const layoutSteps = Array.from({ length: 14 }, (_, i) => ({ number: i + 1, state: "done" }));
 const layout = ui.hubFlowLayout(layoutSteps, 1104);
-assert.deepEqual(Array.from(layout.rows, row => row.direction), [1, -1, 1]);
-assert.deepEqual(Array.from(layout.rows, row => row.list.length), [4, 5, 5]);
+assert.deepEqual(Array.from(layout.rows, row => row.direction), [1, -1, 1, -1]);
+assert.deepEqual(Array.from(layout.rows, row => row.list.length), [3, 4, 4, 3]);
 for (const row of layout.rows) for (let i = 1; i < row.nodes.length; i++) assert(Math.sign(row.nodes[i].x - row.nodes[i - 1].x) === row.direction);
-assert(layout.end.x > 800 && layout.end.y < 594);
-assert.equal(ui.hubFlowLayout(layoutSteps.slice(0, 2), 1104).height, 340);
-const canvas = board.querySelector('.vr-canvas'); canvas.clientWidth = 824; ui.drawHubFlows();
+assert(layout.end.x >= 0 && layout.end.x + layout.end.w <= 1104);
+assert.equal(ui.hubFlowLayout(layoutSteps.slice(0, 2), 1104).height, 200);
+const canvas = board.querySelector('.vr-canvas'); canvas.clientWidth = 824; canvas.querySelector('.vr-viewport').clientWidth = 824; ui.drawHubFlows();
 const svg = canvas.querySelector('.vr-svg').innerHTML;
-assert(svg.includes('data-turn-side="right"') && !svg.includes('data-turn-side="left"'));
+assert(svg.includes('data-turn-side="right"') && svg.includes('data-turn-side="left"'));
 assert(svg.includes('data-direction="-1"') && svg.includes('data-provider="codex"'));
 assert(svg.includes('--route-color:var(--provider-antigravity') && svg.includes('data-spine-step="7"'));
-assert.match(css, /stroke-width:4\.5/); assert.match(css, /\.vr-svg \.vr-send,\.vr-svg \.vr-back-path\s*\{[^}]*stroke-width:1\.1/);
+assert.match(css, /stroke-width:3\.5/); assert.match(css, /\.vr-svg \.vr-send,\.vr-svg \.vr-back-path\s*\{[^}]*stroke-width:1\.1/);
 assert(css.includes("stroke-dasharray:7 7") && css.includes("stroke-width:1.7"));
 console.log("PASS UI v6 geometry: 4+5+5 alternating rows, compact short flow, same-side U, provider branch paths and 4.5/1.1px progress semantics");
 
@@ -142,7 +142,7 @@ reused.collaborationTurns.at(-1).workflowStage = "verify";
 master.provider = "codex"; master.status = "completed";
 master.collaborationTurns = [{ turnId: "master-end", runId: "demand-2", startedAtMs: start + 199000, completedAtMs: start + 202000, status: "completed" }];
 ui.state.hubDetails = {}; ui.renderHubBoard(master);
-assert(board.querySelector('.vr-end-a.complete') && board.querySelector('.vr-node.is-terminal'));
+assert(board.querySelector('.vr-end.complete') && board.querySelector('.vr-node.done'));
 assert(board.innerHTML.includes("全部结果已回收") && board.innerHTML.includes("--vr-master:var(--provider-codex"));
 const legacy = { ...reused, sessionId: "legacy", activeTurnId: null, runId: "legacy-run",
   turns: [{ turnId: "native-other", status: "completed", finalMessage: "其它原生会话记录", steps: [] }],

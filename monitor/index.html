@@ -97,20 +97,15 @@
     <section id="pane-detail" class="pane-detail">
       <header id="workspace-toolbar" class="workspace-toolbar hidden">
         <div class="workspace-heading"><button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" aria-label="展开侧边栏">☷</button><strong id="workspace-title"></strong></div>
-        <nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab" data-workspace-view="split" id="split-view-label">分屏</button><button type="button" class="seg-tab" data-workspace-view="single">单会话</button></nav>
-        <div id="split-controls" class="split-controls hidden"><div class="split-layout-options" aria-label="分屏布局"><button class="copy-btn active" data-hub-action="layout" data-layout="horizontal">横向滚屏</button><button class="copy-btn" data-hub-action="layout" data-layout="grid">2×2 网格</button><button class="copy-btn" data-hub-action="layout" data-layout="single">单窗</button></div><button class="copy-btn primary" data-hub-action="auto-split">⊞ 一键拆分</button><button class="copy-btn" data-hub-action="add-pane">+ 添加</button></div>
+        <nav class="seg-tabs workspace-views" aria-label="工作区视图"><button type="button" class="seg-tab" data-workspace-view="hub">中控版面</button><button type="button" class="seg-tab" data-workspace-view="live" id="live-view-label">实时会话</button></nav>
       </header>
       <section id="hub-board" class="hub-board hidden" aria-label="协作中控版面"></section>
-      <section id="split-workspace" class="split-workspace hidden" aria-label="多窗格实时分屏">
-        <div id="split-empty" class="split-empty hidden">
-          <div class="split-empty-icon" aria-hidden="true">⊞</div>
-          <h2 id="split-empty-title"></h2>
-          <p>选择想关注的会话，实时查看它们的执行过程。</p>
-          <div class="hub-actions"><button type="button" class="send-btn" data-hub-action="auto-split">一键分屏</button><button type="button" class="copy-btn" data-hub-action="add-pane">手动选择会话</button></div>
-        </div>
-        <div id="split-grid" class="split-grid" data-layout="horizontal" data-count="0"></div>
+      <section id="live-workspace" class="live-workspace hidden" aria-label="实时会话">
+        <header class="live-workspace-heading"><div><h2>实时会话</h2><p>待确认优先 · 同状态按开始时间排序</p></div><span class="live-heading-status"><i></i>会话状态自动同步</span></header>
+        <div id="live-empty" class="live-empty hidden"><div class="live-empty-icon" aria-hidden="true">⊞</div><h2>当前没有进行中的会话</h2><p>会话开始运行后会自动出现在这里；已结束的会话可在中控版面查看。</p><p id="live-queue-note" class="queue-note"></p><button type="button" class="copy-btn" data-workspace-view="hub">查看中控版面 →</button></div>
+        <div class="live-region"><div id="live-grid" class="live-grid" data-count="0"></div></div>
+        <footer class="live-workspace-foot"><span>当前工作区子会话 · 不含主会话与排队任务</span><span>结束即移出 · 新运行会话自动加入</span></footer>
       </section>
-      <dialog id="split-picker" class="split-picker"><form method="dialog"><h3>选择实时窗格</h3><select id="split-picker-session" aria-label="选择会话"></select><div class="hub-actions"><button class="copy-btn" value="cancel">取消</button><button type="button" class="copy-btn primary" data-hub-action="confirm-pane">添加 / 替换</button></div></form></dialog>
       <!-- Empty Placeholder (wide desktop when no session selected yet) -->
       <div id="detail-placeholder" class="detail-placeholder hidden">
         <div class="placeholder-top-bar">
@@ -126,6 +121,7 @@
 
       <!-- Active Detail Content -->
       <div id="detail-content" class="detail-content">
+        <button type="button" id="btn-back-hub" class="single-back-hub hidden" data-workspace-view="hub">← 返回中控版面</button>
         <header class="top-bar detail-bar">
           <div class="sidebar-reveal-group">
             <button type="button" class="icon-btn sidebar-reveal-btn" data-action="toggle-sidebar" title="展开侧边栏 (⌘B)" aria-label="展开侧边栏">
@@ -345,11 +341,11 @@
                 </section>
 
                 <section id="settings-pane-providers" class="settings-pane">
-                  <header class="cli-heading"><div><h1>执行端</h1><p>管理本机 CLI 的安装、启用与运行配置。</p></div><span id="cli-enabled-summary" class="cli-pill blue"></span></header>
+                  <header class="cli-heading"><div><h1>执行端</h1><p>管理本机 CLI 的安装、启用与运行配置。 <span id="cli-enabled-summary"></span></p></div></header>
                   <div id="cli-first-run" class="cli-first-run hidden"><div><h3>启用你的第一个执行端</h3><p>六个执行端默认全部关闭。安装好 CLI 后，再打开对应开关。<br>检测通过即可开始；未安装时会在当前行给出安装方式。</p></div><button type="button" class="copy-btn cli-btn cli-primary" data-cli-action="enable" data-provider="codex">检测并启用 Codex →</button></div>
                   <div class="cli-section-head"><h2>本机 CLI <span class="count">6 个执行端</span></h2><button type="button" class="cli-link quiet" data-cli-action="detect-all">↻ 检测全部</button></div>
-                  <div id="settings-cli-table" class="cli-table"></div>
-                  <div class="cli-footnote"><span>未登录不影响开启；未安装或版本不满足时，开关保持关闭。</span><span>启用状态自动保存</span></div>
+                  <div id="settings-cli-table" class="cli-list"></div>
+                  <div class="cli-footnote"><span>未安装或版本不满足时，开启会先重新检测并提示安装。</span><span>启用状态自动保存</span></div>
                   <section class="cli-custom"><div class="cli-section-head"><div><h2>自定义 API Key 服务商</h2><p>使用自己的 API Key，选择 CLI 驱动或直接 API 对话。</p></div><button id="btn-add-custom-provider" type="button" class="copy-btn cli-btn">+ 新增服务商</button></div><div id="settings-custom-list"></div></section>
                 </section>
 
