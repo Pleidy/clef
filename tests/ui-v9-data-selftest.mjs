@@ -132,6 +132,45 @@ for (const input of [{ customProviderId: " O c G O " }, { provider: "ocgo" }, { 
 }
 console.log("PASS v9 proxy identity: id/name precedence, whitespace/case, official alias priority, duplicate conflicts, disabled/resume, direct routing, profile hints and secret-free errors");
 
+const codexAdapter = await import("../adapters/codex.mjs");
+const sourceHome = process.env.CODEX_HOME;
+mkdirSync(join(sourceHome, "cache", "codex_apps_tools"), { recursive: true });
+mkdirSync(join(sourceHome, "skills"), { recursive: true });
+mkdirSync(join(sourceHome, "plugins"), { recursive: true });
+writeFileSync(join(sourceHome, "auth.json"), '{"fixture":"account-only"}');
+const sourceConfig = '[features]\napps = true\n[mcp_servers.personal]\ncommand = "user-tool"\n[plugins."personal@local"]\nenabled = true\n';
+writeFileSync(join(sourceHome, "config.toml"), sourceConfig);
+writeFileSync(join(sourceHome, "skills", "portable.md"), "portable skill");
+for (const mode of ["new", "resume", "fork"]) {
+  const spec = codexAdapter.buildCommand({ mode, nativeSessionId: "api-home-fixture", cwd: root, customProvider: namedProxy, model: "fixture-model", prompt: "fixture" });
+  assert.equal(spec.env.CODEX_HOME, codexAdapter.API_KEY_CODEX_HOME);
+  assert(spec.args.includes("features.apps=false"));
+  const home = spec.env.CODEX_HOME, config = readFileSync(join(home, "config.toml"), "utf8");
+  assert(config.includes("apps = false") && !config.includes("apps = true"));
+  assert(config.includes("mcp_servers.personal") && config.includes('plugins."personal@local"'));
+  assert.equal(readFileSync(join(home, "skills", "portable.md"), "utf8"), "portable skill");
+  assert(existsSync(join(home, "plugins")));
+  assert(!existsSync(join(home, "auth.json")) && !existsSync(join(home, "cache", "codex_apps_tools")));
+  const native = (await import("../core/session-protocols.mjs")).persistentCommand("codex", spec, root, { permissionMode: "auto" });
+  assert(native.args.includes("features.apps=false")); assert.equal(native.env.CODEX_HOME, home);
+}
+const official = codexAdapter.buildCommand({ cwd: root, prompt: "fixture" });
+assert.equal(official.env.CODEX_HOME, codexAdapter.BRIDGE_CODEX_HOME);
+assert(!official.args.includes("features.apps=false"));
+assert.equal(readFileSync(join(sourceHome, "config.toml"), "utf8"), sourceConfig);
+assert(existsSync(join(official.env.CODEX_HOME, "auth.json")));
+const rolloutDir = join(codexAdapter.BRIDGE_CODEX_HOME, "sessions", "fixture"); mkdirSync(rolloutDir, { recursive: true });
+const oldRollout = join(rolloutDir, "rollout-api-home-fixture.jsonl"); writeFileSync(oldRollout, '{"type":"session_meta"}\n');
+codexAdapter.buildCommand({ mode: "resume", nativeSessionId: "api-home-fixture", cwd: root, customProvider: namedProxy, model: "fixture-model", prompt: "fixture" });
+const rolloutFile = join(codexAdapter.API_KEY_CODEX_HOME, "sessions", "fixture", "rollout-api-home-fixture.jsonl");
+assert.equal(readFileSync(rolloutFile, "utf8"), readFileSync(oldRollout, "utf8"));
+assert.equal(codexAdapter.findCodexRolloutPath("api-home-fixture"), rolloutFile);
+assert(codexAdapter.takeoverCommand("api-home-fixture", root).includes(codexAdapter.API_KEY_CODEX_HOME));
+assert((await import("../core/codex-lock.mjs")).codexHomes().includes(codexAdapter.API_KEY_CODEX_HOME));
+store.upsertSessionMeta("api-home-fixture", { provider: "codex", nativeSessionId: "api-home-fixture", cwd: root, status: "completed" });
+assert(store.deleteBridgeSession("api-home-fixture")); assert(!existsSync(rolloutFile));
+console.log("PASS API Codex home disables Apps and omits ChatGPT auth/cache, retains user MCP/skills/plugins; official login, app-server, native history/takeover/deletion stay consistent");
+
 for (const provider of PROVIDER_IDS) {
   for (const fast of [false, true]) {
     for (const mode of provider === "codex" ? ["new", "resume", "fork"] : ["new", "resume"]) {

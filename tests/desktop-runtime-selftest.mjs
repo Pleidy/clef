@@ -86,6 +86,12 @@ if (process.platform === "darwin") {
     }
     if CommandLine.arguments.dropFirst().first == "group" { print("\(getpid()):\(getpgrp())"); exit(0) }
     if CommandLine.arguments.dropFirst().first == "hold" { sleep(30); exit(0) }
+    if CommandLine.arguments.dropFirst().first == "tail-output" {
+      let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sh"); child.arguments = ["-c", "sleep 0.06; printf tail"]
+      child.standardOutput = FileHandle.standardOutput; child.standardError = FileHandle.standardError
+      try child.run()
+      exit(0)
+    }
     if CommandLine.arguments.dropFirst().first == "background" {
       let child = Process(); child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]); child.arguments = ["hold"]
       child.standardOutput = FileHandle.standardOutput; child.standardError = FileHandle.standardError
@@ -152,6 +158,8 @@ if (process.platform === "darwin") {
     let group = try run(executable, ["group"], environment: environment, timeout: 5).split(separator: ":")
     precondition(group.count == 2 && group[0] == group[1], "bootstrap commands use their own process group")
     let started = ProcessInfo.processInfo.systemUptime
+    let tail = try run(executable, ["tail-output"], environment: environment, timeout: 3)
+    precondition(tail == "tail", "drain short-lived inherited pipe output after the parent exits")
     let holder = try run(executable, ["background"], environment: environment, timeout: 3)
     if let pid = Int32(holder) { kill(pid, SIGKILL) } else { fatalError("missing fixture background PID") }
     precondition(ProcessInfo.processInfo.systemUptime - started < 2)

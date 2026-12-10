@@ -31,13 +31,20 @@ async function runTest(name, index) {
   return { name, code, blocked, groups: (output.match(/^PASS /gm) || []).length };
 }
 const results = new Array(files.length);
+// Measure checkpoint/dispatch/SSE deadlines without competing Chrome/CLI fixtures.
+const serial = new Set(["checkpoint-selftest.mjs", "chat-coverage-finishing-selftest.mjs", "chat-foundation-selftest.mjs", "chat-foundation-ui-selftest.mjs", "session-host-selftest.mjs"]);
+const parallel = files.map((name, index) => ({ name, index })).filter((t) => !serial.has(t.name));
 let next = 0;
 await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
-  while (next < files.length) {
-    const index = next++;
-    results[index] = await runTest(files[index], index);
+  while (next < parallel.length) {
+    const { name, index } = parallel[next++];
+    results[index] = await runTest(name, index);
   }
 }));
+for (const name of serial) {
+  const index = files.indexOf(name);
+  if (index >= 0) results[index] = await runTest(name, index);
+}
 const passed = results.filter((r) => r.code === 0 && !r.blocked).length;
 const summary = { stage: process.argv[2] || "", passed, failed: results.filter((r) => r.code !== 0 && !r.blocked).length, blocked: results.filter((r) => r.blocked).length,
   groups: results.reduce((n, r) => n + r.groups, 0), root, results,

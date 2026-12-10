@@ -1,3 +1,4 @@
+import { promptWithAttachments } from "./text-attachments.mjs";
 /**
  * Core orchestration API shared by mcp/server.mjs and cli.mjs:
  *  - startWorkerSession (detached worker-exec.mjs + Codex lock check + serial lock + counter)
@@ -7,7 +8,7 @@
  */
 
 import { execGit } from "./git.mjs";
-import { interruptDirectSession } from "./direct-api.mjs";
+import { startDirectSession, interruptDirectSession } from "./direct-api.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, openSync, closeSync, writeFileSync, realpathSync } from "node:fs";
@@ -15,13 +16,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveProfileOptions, normalizeModelTier, supportsFastMode } from "./model-profiles.mjs";
 export { normalizeModelTier } from "./model-profiles.mjs";
-import { readSettings } from "./store.mjs";
+import { readSessionCommands, claimSessionCommand, eventsPath, readSettings } from "./store.mjs";
 import { resolveProviderSelection } from "./provider-selection.mjs";
 import { isUpdateLocked } from "./updater.mjs";
 import { isWorkerExecPid } from "./process-tree.mjs";
 import { withEnvProxy } from "./shell.mjs";
 import { monitorIdentity, stopMonitorListener } from "./monitor-runtime.mjs";
 import { cliAuth } from "./cli-auth.mjs";
+import { hostControl, isHostPid, persistentEnabled, persistentTransport, readLease, spawnSessionHost } from "./session-runtime.mjs";
 import { unavailableReason, installationHelp } from "./cli-install.mjs";
 import { makeWorktree, mergeWorktree, discardWorktree, worktreePreflight } from "./worktrees.mjs";
 export { makeWorktree } from "./worktrees.mjs";
@@ -111,13 +113,17 @@ function isGitRepo(cwd) {
 
 export function spawnDetachedWorker(job) {
   ensureDirs();
+  if (job.residentTransport) return spawnSessionHost(job);
   const jobFile = join(JOBS_DIR, `agent-bridge-job-${job.sessionId}-${Date.now()}.json`);
   writeFileSync(jobFile, JSON.stringify(job), { encoding: "utf8", mode: 0o600, flag: "wx" });
   const fd = openSync(logPath(job.sessionId), "a");
+  const env = withEnvProxy();
+  // An exec fallback owns its turn independently of the released host lease.
+  delete env.CLEF_SESSION_HOST; delete env.CLEF_HOST_GENERATION;
   const child = spawn(process.execPath, [WORKER_EXEC_SCRIPT, jobFile], {
     detached: true,
     stdio: ["ignore", fd, fd],
-    env: withEnvProxy(),
+    env,
   });
   child.unref();
   try { closeSync(fd); } catch {}
@@ -139,7 +145,7 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
   }
   const config = custom || settings.providers[provider];
   const sameProfile = existing && provider === existing.provider && customProviderId === (existing.customProviderId || "");
-  const options = resolveProfileOptions(input, config, { existing: sameProfile ? existing : null, live, customProviders: settings.customProviders });
+  const options = resolveProfileOptions(input, config, { existing: sameProfile ? { ...existing, permissionMode: existing.sessionPermissionMode || existing.permissionMode } : null, live, customProviders: settings.customProviders });
   if (typeof options.model !== "string" || (options.model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(options.model))) throw new Error("模型名称格式无效");
   if (typeof options.effort !== "string" || (options.effort && !/^[a-z]{1,16}$/.test(options.effort))) throw new Error("思考强度格式无效");
   if (input.fast !== undefined && typeof input.fast !== "boolean") throw new Error("fast 必须是布尔值");
@@ -439,11 +445,12 @@ export async function startWorkerSession({
   masterSessionId = "", masterTitle = "", masterCwd = "", batchId = "", taskIndex = -1, reservedNumber = 0,
   isolation = "auto", conflictPolicy = "auto", taskIntent = "write", roleLabel = "", runId = "", runTitle = "", workflowStage = "",
   dispatchFrom = null, reserved = null, worktreeInfo = null, waitForCompletion = false, syncTimeoutSec = 1800, supersedeWaiting = false,
-  userChoice = null, masterReply = false,
+  userChoice = null, masterReply = false, attachments = [], clientMessageId = "", commandType = "send", permissionOverrideOnce = false,
 }) {
+  const dispatchAtMs = Date.now(), dispatchTiming = {};
   if (isUpdateLocked()) return { ok: false, error: "Clef 正在执行版本更新，请等待更新重启完成后再发起会话。" };
   ensureDirs();
-  if (!prompt || !String(prompt).trim()) return { ok: false, error: "缺少 prompt 参数。" };
+  if ((!prompt || !String(prompt).trim()) && !attachments.length && commandType !== "resume") return { ok: false, error: "缺少 prompt 参数。" };
   if (!["auto", "worktree", "shared"].includes(isolation) || !["auto", "queue", "worktree", "shared"].includes(conflictPolicy) || !["write", "analysis"].includes(taskIntent)) return { ok: false, error: "工作区策略或任务意图无效" };
   const existing = inputSessionId ? getSessionMeta(inputSessionId) || findSessionByNativeId(inputSessionId) : null;
   if (existing?.runMode === "direct") return { ok: false, error: "直接 API 仅支持 Clef 中的纯对话，不能通过 MCP/CLI 派发；请在 Clef 新建直接 API 对话。" };
@@ -466,19 +473,46 @@ export async function startWorkerSession({
   if (isFork && !descriptor.capabilities.fork) return { ok: false, error: `${descriptor.label} 不支持 fork，请直接续接或新开会话。` };
   const sessionId = isResume && existing ? existing.sessionId : reserved?.sessionId || randomUUID();
   const turnId = reserved?.turnId || newTurnId();
-  const targetNativeId = existing?.nativeSessionId || (inputSessionId && !existing ? inputSessionId : "");
-  if (isResume && existing && isTurnActive(readLiveState(sessionId), existing).active) return { ok: false, error: `会话 ${sessionId} 当前正在运行中或排队，请等待当前轮次结束或先中断后再续接。` };
-  const auth = (await cliAuth.inspect({ provider })).auth[provider];
+  const targetNativeId = existing?.resetNative ? "" : existing?.nativeSessionId || (inputSessionId && !existing ? inputSessionId : "");
+  if (isResume && existing && isTurnActive(readLiveState(sessionId), existing).active) {
+    const live = readLiveState(sessionId);
+    if (existing.capabilities?.steering === "inject" && isHostPid(live.pid, sessionId)) {
+      const { submitSessionCommand } = await import("./session-commands.mjs");
+      const receipt = await submitSessionCommand({ sessionId, type: "send", prompt, clientMessageId: clientMessageId || randomUUID(), model, effort, permissionMode, fast }, { waitForDispatch: true });
+      if (!receipt.ok) return receipt;
+      const result = { ...receipt, turnId: live.turnId, provider, pid: live.pid, cwd: existing.cwd, waitCommand: buildWaitCommand({ sessionId, turnId: live.turnId }), monitorUrl: `${MONITOR_URL}/?sessionId=${sessionId}` };
+      if (!waitForCompletion) return result;
+      const deadline = Date.now() + syncTimeoutSec * 1000;
+      while (Date.now() < deadline) {
+        const state = readLiveState(sessionId);
+        if (state?.turnId === live.turnId && !["starting", "running", "interrupting"].includes(state.status)) return { ...result, ...state, ok: ["completed", "waiting_input"].includes(state.status) };
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return { ...result, ok: false, error: "等待超时，任务仍在后台运行" };
+    }
+    return { ok: false, error: `会话 ${sessionId} 当前正在运行中或排队，请等待当前轮次结束或先中断后再续接。` };
+  }
+  const authAtMs = Date.now();
+  const hostLease = isResume && existing?.residentTransport && persistentEnabled(settings, effectiveCustomProviderId) ? readLease(sessionId) : null;
+  const reuseHost = hostLease?.owner === "chat" && hostLease.pid === existing?.host?.pid && isHostPid(hostLease.pid, sessionId);
+  // An already handshaken, leased process needs no installation/login probe.
+  // Cold starts and exec retain the normal probe and compatibility checks.
+  const auth = reuseHost ? null : (await cliAuth.inspect({ provider })).auth[provider];
+  dispatchTiming.authMs = Date.now() - authAtMs;
+  dispatchTiming.reusedHost = Boolean(reuseHost);
   if (unavailableReason(auth)) return { ok: false, status: auth.status, error: installationHelp(descriptor, auth) };
   const usesApiKey = Boolean(settings.customProviders.find((entry) => entry.id === effectiveCustomProviderId)?.apiKey);
+  const obsoleteConfigurationFallback = /^(?:ACP (?:未提供所选思考强度|模型配置不可用|未提供模型选择能力)|pi RPC (?:未提供模型服务商|未确认所选模型))/.test(existing?.nativeDisabledReason || "");
+  const residentTransport = persistentEnabled(settings, effectiveCustomProviderId) && !isFork && (!existing?.nativeDisabledReason || obsoleteConfigurationFallback) ? reuseHost ? existing.residentTransport : persistentTransport(provider, auth?.version) : "";
   const authNotice = auth?.status === "unauthenticated" && !usesApiKey
     ? `${auth.summary}。如运行失败，请先完成认证：${descriptor.install?.authCommand || descriptor.loginCommand?.() || ""}` : "";
   // Native lock checks, monitor startup, git resolution and worktree creation all happen outside locks.
-  if (descriptor.preflight) {
+  if (descriptor.preflight && !residentTransport) {
     const result = await descriptor.preflight({ isResume, isFork, targetNativeId, waitLockSec });
     if (!result.ok) return result;
   }
   const callerMeta = dispatchFrom ? getSessionMeta(dispatchFrom.sessionId) : null;
+  if (clientMessageId && readSessionCommands(existing?.sessionId || reserved?.sessionId || sessionId).commands.find((c) => c.clientMessageId === clientMessageId)?.status === "rejected") return { ok: false, stopped: true, error: "消息在投递前已停止" };
   const preparedSession = existing || (reserved?.sessionId ? getSessionMeta(reserved.sessionId) : null);
   const rootWorker = callerMeta && !isDispatchMaster(callerMeta) ? getSessionMeta(callerMeta.rootSessionId) || callerMeta
     : preparedSession?.depth > 1 ? getSessionMeta(preparedSession.rootSessionId) : null;
@@ -523,7 +557,16 @@ export async function startWorkerSession({
   }
   const startedAtMs = Date.now(), effectiveSandbox = effectiveReadOnly ? "read-only" : effectivePermission === "turbo" ? "danger-full-access" : "workspace-write";
   const newRequirement = Boolean(existing && runId && runId !== existing.runId);
-  const job = { sessionId, turnId, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork ? "fork" : isResume ? "resume" : "new", nativeSessionId: targetNativeId,
+  if (residentTransport && !clientMessageId) {
+    clientMessageId = randomUUID();
+    appendEvent(sessionId, { type: "command.accepted", clientMessageId, commandType, content: { prompt: String(prompt || ""), options: resolved, queued: false } });
+    claimSessionCommand(sessionId, clientMessageId);
+  }
+  const hostInfo = descriptor.residentTransport ? { status: residentTransport ? "starting" : "fallback", transport: residentTransport || "exec",
+    ...(!residentTransport ? { reason: !persistentEnabled(settings, effectiveCustomProviderId) ? "常驻会话已关闭" : isFork ? "分叉使用 exec" : `CLI ${auth?.version || "未知版本"} 未通过常驻协议版本校验` } : {}) } : undefined;
+  const capabilities = residentTransport && existing?.capabilities?.transport === residentTransport ? existing.capabilities : descriptor.capabilities;
+  const job = { sessionId, turnId, clientMessageId, commandType, residentTransport, host: hostInfo, capabilities, permissionOverrideOnce, sessionPermissionMode: permissionOverrideOnce ? existing?.sessionPermissionMode || existing?.permissionMode || "auto" : effectivePermission, runMode: "cli", rootSessionId: lineage.rootSessionId, parentSessionId: lineage.parentSessionId, depth: lineage.depth, promptHash: lineage.promptHash, needsWriteLock, conflictPolicy: effectivePolicy, provider, role: effectiveRole, mode: isFork || existing?.forkPending && targetNativeId ? "fork" : isResume && targetNativeId ? "resume" : "new", nativeSessionId: targetNativeId,
+    resetNative: existing?.resetNative, forkNativeTurnId: existing?.forkNativeTurnId, forkNativeMessageId: existing?.forkNativeMessageId,
     prompt, title: finalTitle, taskTitle: roleLabel || title || (!newRequirement && finalTitle) || "", readOnly: effectiveReadOnly, permissionMode: effectivePermission, modelTier: effectiveModelTier,
     customProviderId: effectiveCustomProviderId, sandbox: effectiveSandbox, model: effectiveModel, effort: effectiveEffort,
     customProviderName: resolved.customProviderName, modelProfileId: resolved.modelProfileId, modelProfileAlias: resolved.modelProfileAlias, fast: resolved.fast, guardrails: resolved.guardrails, allowMasterOrchestration: resolved.allowMasterOrchestration,
@@ -531,9 +574,12 @@ export async function startWorkerSession({
     masterTitle: effectiveMasterTitle, batchId, taskIndex, taskIntent, roleLabel: roleLabel || (!newRequirement && existing?.roleLabel) || "", runId: deriveRunId(runId, existing, callerMeta, effectiveMasterSessionId, runTitle),
     runTitle: runTitle || (!newRequirement && (existing?.runTitle || (dispatchFrom && getSessionMeta(dispatchFrom.sessionId)?.runTitle))) || "", workflowStage: workflowStage || (!newRequirement && existing?.workflowStage) || "" };
   let pid, queued = false, queueReason = "workspace", blockedBy = [], busyError = "", createWorktree = false, worktreeUnavailable = false, userResult;
+  const monitorAtMs = Date.now();
   await ensureMonitorRunning();
+  dispatchTiming.monitorMs = Date.now() - monitorAtMs;
   const register = (ledger) => withDirLock(livePath(sessionId), () => {
     const current = readLiveState(sessionId);
+    if (clientMessageId && readSessionCommands(sessionId).commands.find((c) => c.clientMessageId === clientMessageId)?.result?.stopped) { busyError = "消息在投递前已停止"; return; }
     if (masterReply && isResume) {
       userResult = userDecisionResult(getSessionMeta(sessionId), current, prompt);
       if (userResult) return;
@@ -541,11 +587,17 @@ export async function startWorkerSession({
     if (userChoice && (current?.status !== "waiting_input" || current.turnId !== userChoice.questionTurnId)) { busyError = "该问题已续接或结案，请刷新会话。"; return; }
     if (isResume && existing && isTurnActive(readLiveState(sessionId), getSessionMeta(sessionId)).active) { busyError = "当前轮次正在运行或排队，请先等待或中断。"; return; }
     Object.assign(job, { cwd: workDir, worktreeRoot, isolation: isolationInfo, workspaceWarning: isolationInfo?.workspaceWarning || "", workspaceNotice });
-    job.effectivePrompt = buildEffectivePrompt(prompt, { isNew: isNewSession, readOnly: effectiveReadOnly, role: effectiveRole, sessionId,
-      title: finalTitle, cwd: workDir, provider, taskIntent, guardrailsText: resolved.guardrailsText });
+    job.attachments = attachments;
+    const promptContext = { isNew: isNewSession || (commandType === "resume" && !targetNativeId), readOnly: effectiveReadOnly, role: effectiveRole, sessionId,
+      title: finalTitle, cwd: workDir, provider, taskIntent, guardrailsText: resolved.guardrailsText };
+    job.effectivePrompt = buildEffectivePrompt(promptWithAttachments(prompt, attachments), promptContext);
+    job.attachmentPrompt = attachments.length ? buildEffectivePrompt(prompt, promptContext) : undefined;
+    if (existing?.pendingHistoryReplay && job.attachmentPrompt !== undefined) job.attachmentPrompt = `以下是保留的会话上下文：\n${existing.pendingHistoryReplay}\n\n当前用户消息：\n${job.attachmentPrompt}`;
+    if (existing?.pendingHistoryReplay) job.effectivePrompt = `以下是保留的会话上下文：\n${existing.pendingHistoryReplay}\n\n当前用户消息：\n${job.effectivePrompt}`;
+    if (isResume && readSessionCommands(sessionId).queuePaused && readQueuedMessages(sessionId).length) appendEvent(sessionId, { type: "queue.resumed" });
     const status = queued ? "queued" : "starting";
     const queueInfo = queued ? { blockedBy, enqueuedAtMs: startedAtMs, reason: queueReason } : null;
-    upsertSessionMeta(sessionId, { ...job, prompt: undefined, effectivePrompt: undefined, nativeSessionId: isResume ? targetNativeId || null : null,
+    upsertSessionMeta(sessionId, { ...job, ...(obsoleteConfigurationFallback ? { nativeDisabledReason: "" } : {}), prompt: undefined, attachments: undefined, attachmentPrompt: undefined, effectivePrompt: undefined, nativeSessionId: isResume ? targetNativeId || null : null,
       sessionRole: effectiveRole, dispatchAllowed: false, status, activeTurnId: turnId, turnStartedAtMs: startedAtMs, requestedModel: effectiveModel, requestedEffort: effectiveEffort,
       forkedFromId: isFork ? targetNativeId || existing?.sessionId || null : existing?.forkedFromId || null, queueInfo, stopCause: null, error: null, questionInfo: null, resolvedReason: null,
       ...(userChoice ? { userDecision: { questionTurnId: userChoice.questionTurnId, choice: userChoice.choice, text: String(prompt).trim(), atMs: Date.now() }, userDecisionResumeTurnId: turnId } : {}) });
@@ -604,7 +656,8 @@ export async function startWorkerSession({
     }
   } catch (error) { failReservedJob(job, error); if (needsWriteLock) await drainWorkspaceQueue(worktreeRoot); return { ok: false, error: error.message }; }
   if (userResult) return userResult;
-  if (busyError) return { ok: false, error: busyError };
+  if (busyError) return { ok: false, error: busyError, ...(clientMessageId && readSessionCommands(sessionId).commands.find((c) => c.clientMessageId === clientMessageId)?.result?.stopped ? { stopped: true } : {}) };
+  if (residentTransport) appendEvent(sessionId, { type: "host.dispatch_timing", turnId, clientMessageId, ...dispatchTiming, totalMs: Date.now() - dispatchAtMs });
   if (effectiveMasterSessionId) trackMasterAssociation(effectiveMasterSessionId, { sessionId, cwd: workDir, masterTitle: effectiveMasterTitle });
   const waitCommand = buildWaitCommand({ sessionId, turnId, sinceMs: startedAtMs });
   const monitorUrl = `${MONITOR_URL}/?${effectiveMasterSessionId ? `masterSessionId=${encodeURIComponent(effectiveMasterSessionId)}&` : ""}sessionId=${encodeURIComponent(sessionId)}`;
@@ -656,7 +709,8 @@ export async function promoteQueuedToWorktree(sessionId) {
   try {
     const iso = { mode: "worktree", ...makeWorktree(meta.cwd, meta.provider, meta.roleLabel || "parallel", sessionId.slice(0, 8), { title: meta.title }) };
     const job = { ...item.jobOptions, cwd: iso.cwd, isolation: iso, workspaceWarning: iso.workspaceWarning, workspaceNotice: iso.workspaceNotice, worktreeRoot: resolveWorktreeRoot(iso.cwd) };
-    job.effectivePrompt = buildEffectivePrompt(job.prompt, { isNew: true, readOnly: job.readOnly, ...job, guardrailsText: resolveSessionOptions(job).guardrailsText });
+    if (job.attachments?.length) job.attachmentPrompt = buildEffectivePrompt(job.prompt, { isNew: true, readOnly: job.readOnly, ...job, guardrailsText: resolveSessionOptions(job).guardrailsText });
+    job.effectivePrompt = buildEffectivePrompt(promptWithAttachments(job.prompt, job.attachments), { isNew: true, readOnly: job.readOnly, ...job, guardrailsText: resolveSessionOptions(job).guardrailsText });
     let pid;
     withDirLock(workspaceLedgerPath(job.worktreeRoot), () => {
       const ledger = reconcileLedger(readLedger(job.worktreeRoot));
@@ -981,9 +1035,26 @@ function wakeSessionQueues(meta) {
   if (meta?.batchId) void launchNextBatchTasks(meta.batchId).catch(() => {});
 }
 
+function interruptPendingCommand(sid) {
+  const live = readLiveState(sid);
+  if (live?.status !== "queued" && !(live?.pid && ["starting", "running", "interrupting"].includes(live.status) && isWorkerAlive(live.pid, sid))) {
+    const command = [...readSessionCommands(sid).commands].reverse().find((c) => ["accepted", "dispatching"].includes(c.status) && !c.content.queued && ["send", "resume"].includes(c.commandType));
+    if (command) {
+      appendEvent(sid, { type: "command.rejected", clientMessageId: command.clientMessageId, error: "投递前已停止", result: { stopped: true } });
+      const turnId = readSessionCommands(sid).turns.find((t) => t.clientMessageId === command.clientMessageId)?.turnId || `command-${command.clientMessageId}`;
+      appendEvent(sid, { type: "turn_complete", turnId, status: "interrupted" });
+      writeLiveState(sid, { ...live, sessionId: sid, turnId, status: "interrupted", completedAtMs: Date.now() }, { allowNewTurn: true });
+      upsertSessionMeta(sid, { status: "interrupted" });
+      return { ok: true, sessionId: sid, status: "interrupted" };
+    }
+  }
+  return null;
+}
 function interruptOneSession(sessionId, { immediate = false, expectedTurnId = "" } = {}) {
   const meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
   const sid = meta?.sessionId || sessionId;
+  const pending = interruptPendingCommand(sid);
+  if (pending) return pending;
   const live = readLiveState(sid);
   if (expectedTurnId && live?.turnId !== expectedTurnId) return { ok: false, turnChanged: true, error: "会话已进入下一轮" };
   if (live?.status === "queued") {
@@ -1029,6 +1100,16 @@ function interruptOneSession(sessionId, { immediate = false, expectedTurnId = ""
   if (!isWorkerExecPid(live.pid, undefined, sid)) {
     return { ok: false, error: "目标 PID 已失效或不属于 worker-exec，未发送信号", pid: live.pid };
   }
+  if (isHostPid(live.pid, sid)) {
+    withDirLock(livePath(sid), () => {
+      const current = readLiveState(sid);
+      if (current?.turnId !== live.turnId) return;
+      writeLiveState(sid, { ...current, status: "interrupting", interruptReason: immediate ? "queue" : "manual" }, { locked: true });
+      upsertSessionMeta(sid, { status: "interrupting" }, { expectedTurnId: live.turnId });
+      hostControl(sid, { type: "stop", turnId: live.turnId });
+    });
+    return { ok: true, sessionId: sid, status: "interrupting", pid: live.pid };
+  }
   let signaled = false;
   withDirLock(livePath(sid), () => {
     const current = readLiveState(sid);
@@ -1059,26 +1140,34 @@ function interruptOneSession(sessionId, { immediate = false, expectedTurnId = ""
       void drainSessionQueue(sid, live.turnId).then(() => meta?.batchId ? launchNextBatchTasks(meta.batchId) : null)
         .then(() => meta?.worktreeRoot ? drainWorkspaceQueue(meta.worktreeRoot) : null).catch(() => {});
     }
-  }, 6000).unref();
+  }, meta?.provider === "opencode" ? 1000 : 6000).unref();
   return { ok: signaled, sessionId: sid, killed: signaled, pid: live.pid, status: "interrupting" };
 }
 
 export function activeDescendants(sessionId) {
   const sessions = readSessionsIndex().sessions;
   const meta = sessions[sessionId];
-  if (!meta || isDispatchMaster(meta)) return [];
+  if (!meta) return [];
   return descendantIds(sessionId, sessions).filter((id) => {
     const live = readLiveState(id);
-    return sessions[id].rootSessionId === meta.rootSessionId && ((live?.status || sessions[id].status) === "waiting_input" || isTurnActive(live, sessions[id]).active);
+    return (isDispatchMaster(meta) ? sessions[id].masterSessionId === sessionId : sessions[id].rootSessionId === meta.rootSessionId) && ((live?.status || sessions[id].status) === "waiting_input" || isTurnActive(live, sessions[id]).active);
   });
 }
 export function interruptSession(sessionId, options = {}) {
   const meta = getSessionMeta(sessionId) || findSessionByNativeId(sessionId);
+  if (!options.immediate && meta) appendEvent(meta.sessionId, { type: "queue.paused" });
   if (meta?.runMode === "direct") return interruptDirectSession(meta.sessionId);
-  if (!meta || isDispatchMaster(meta)) return interruptOneSession(sessionId, options);
+  if (!meta) return interruptOneSession(sessionId, options);
+  if (isDispatchMaster(meta)) {
+    const children = activeDescendants(meta.sessionId);
+    const childResults = children.filter((id) => !children.includes(getSessionMeta(id)?.parentSessionId)).map((id) => interruptSession(id, options));
+    const own = interruptOneSession(meta.sessionId, options);
+    return { ...own, ok: own.ok || childResults.some((r) => r.ok), cascadedCount: children.length, sessionIds: [meta.sessionId, ...children] };
+  }
   if (options.expectedTurnId && readLiveState(meta.sessionId)?.turnId !== options.expectedTurnId) return { ok: false, turnChanged: true, error: "会话已进入下一轮" };
   const children = activeDescendants(meta.sessionId);
   const ids = [meta.sessionId, ...children];
+  if (!options.immediate) for (const id of children) appendEvent(id, { type: "queue.paused" });
   withDispatchTree(meta.rootSessionId, readSessionsIndex().sessions, dispatchConfig(), (tree) => {
     for (const member of Object.values(tree.members)) {
       if (member.sessionId === meta.sessionId || isDescendant(member.sessionId, meta.sessionId, tree.members)) member.canceled = true;
@@ -1086,6 +1175,8 @@ export function interruptSession(sessionId, options = {}) {
     for (const id of ids) upsertSessionMeta(id, { dispatchAllowed: false });
   });
   const results = ids.reverse().map((id) => {
+    const pending = interruptPendingCommand(id);
+    if (pending) return pending;
     const live = readLiveState(id);
     if (live && (live.status === "waiting_input" || (!live.pid && ["running", "starting", "interrupting"].includes(live.status)))) {
       let interrupted = false;
@@ -1110,11 +1201,38 @@ export function interruptSession(sessionId, options = {}) {
   return { ...rootResult, ok: results.some((r) => r.ok), error: results.some((r) => r.ok) ? undefined : rootResult.error, sessionId: meta.sessionId, cascadedCount: children.length, sessionIds: [meta.sessionId, ...children] };
 }
 
+/** Resolve uncertainty from real process liveness, never from an elapsed-time guess. */
+export function reconcileCommandDeliveries(sessionId) {
+  const live = readLiveState(sessionId);
+  for (const command of readSessionCommands(sessionId).commands) {
+    if (command.status !== "dispatching" || live?.status === "queued") continue;
+    const workerAlive = live?.pid && isPidAlive(live.pid);
+    if (!workerAlive && (command.ownerPid && !isPidAlive(command.ownerPid) || live?.clientMessageId === command.clientMessageId && live.pid && !isPidAlive(live.pid))) {
+      appendEvent(sessionId, { type: "command.unknown", clientMessageId: command.clientMessageId, error: "投递进程已退出，结果未确认；不会自动重发" });
+    }
+  }
+}
+
 /** Claim only a contiguous group with the same resolved options. */
-export async function drainSessionQueue(sessionId, completedTurnId = "") {
+export async function drainSessionQueue(sessionId, completedTurnId = "", { resume = false } = {}) {
   const meta = getSessionMeta(sessionId), live = readLiveState(sessionId);
+  const queuedMessages = readQueuedMessages(sessionId);
+  const journal = readSessionCommands(sessionId);
+  if (journal.queuePaused) return { ok: true, paused: true };
+  if (journal.commands.some((c) => c.status === "dispatching" && ["send", "resume"].includes(c.commandType))) return { ok: true, dispatching: true };
   if (!canQueueSession(meta) || (completedTurnId && live?.turnId !== completedTurnId)) return { ok: false };
-  if (!["completed", "waiting_input"].includes(live?.status) && !(live?.status === "interrupted" && live.interruptReason === "queue")) return { ok: false };
+  if (!["completed", "waiting_input"].includes(live?.status) && !(resume && live?.status === "failed") && !(live?.status === "interrupted" && (live.interruptReason === "queue" || journal.commands.length > 0))) return { ok: false };
+  const pending = queuedMessages.find((item) => item.clientMessageId && item.queued);
+  if (pending) {
+    const command = claimSessionCommand(sessionId, pending.clientMessageId);
+    if (!command) return { ok: true };
+    const result = meta.runMode === "direct" ? startDirectSession({ sessionId, prompt: pending.prompt, attachments: command.content.attachments, ...command.content.options, clientMessageId: pending.clientMessageId })
+      : await startWorkerSession({ ...command.content.options, sessionId, prompt: pending.prompt, attachments: command.content.attachments, sessionOptions: pending.options, clientMessageId: pending.clientMessageId, permissionOverrideOnce: command.content.permissionOverrideOnce });
+    if (!result.ok) appendEvent(sessionId, { type: "command.rejected", clientMessageId: pending.clientMessageId, error: result.error });
+    else if (result.sessionId !== sessionId) appendEvent(sessionId, { type: "command.delivered", clientMessageId: pending.clientMessageId, result: { forkSessionId: result.sessionId } });
+    return result;
+  }
+  if (meta?.runMode === "direct") return { ok: true, empty: true };
   const dispatchId = randomUUID();
   const previous = resolveSessionOptions({}, { existing: meta, live });
   const items = updateQueue(sessionId, (queue) => {
@@ -1142,7 +1260,7 @@ export async function drainSessionQueue(sessionId, completedTurnId = "") {
 
 export async function queueSessionMessage({ sessionId, prompt, immediate = false, ...input } = {}) {
   const meta = getSessionMeta(sessionId);
-  if (!canQueueSession(meta)) return { ok: false, error: "该子会话由外部主会话控制，运行中请等待主会话续接" };
+  if (!canQueueSession(meta)) return { ok: false, error: "该会话暂不支持排队" };
   const before = readLiveState(sessionId);
   let options;
   try { options = resolveSessionOptions(input, { existing: meta, live: before }); }

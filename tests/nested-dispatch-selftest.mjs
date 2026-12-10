@@ -161,13 +161,12 @@ try {
   await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "running"), "platform master has unrestricted top-level dispatch");
   assert(platformWorkers.every((id) => { const meta = store.getSessionMeta(id); return meta.depth === 1 && meta.rootSessionId === id && meta.parentSessionId === platformId && meta.masterSessionId === platformId && tree.readDispatchTree(id).used === 0; }));
   assert.equal(tree.readDispatchTree(platformId), null);
-  assert.deepEqual(runner.activeDescendants(platformId), []);
+  assert.deepEqual(new Set(runner.activeDescendants(platformId)), new Set(platformWorkers));
   const stopMaster = await post(`/api/interrupt?id=${platformId}`);
   assert(stopMaster.data.ok); assert(!stopMaster.data.needsConfirm);
   await until(() => store.readLiveState(platformId)?.status === "interrupted", "master interruption completes");
-  assert(platformWorkers.every((id) => store.readLiveState(id)?.status === "running"), "interrupting a master must not cascade to its Workers");
-  platformWorkers.forEach(release); await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "completed"), "platform Workers continue after master interrupt");
-  console.log("PASS nested top-level baseline: 20 repeated dispatches bypass B/D/allowNested; unidentified callers unrestricted; four starts run; agent_run and batch preserve behavior; master interrupt does not cascade");
+  await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "interrupted"), "platform master interruption cascades to its Workers");
+  console.log("PASS nested top-level baseline: 20 repeated dispatches bypass B/D/allowNested; unidentified callers unrestricted; four starts run; agent_run and batch preserve behavior; master interruption cascades");
 
   store.writeSettings({ dispatch: { allowNested: true, budget: 16, maxDepth: 3 } });
   const firstWriter = await start("FIXTURE_GATE first top-level writer", { masterSessionId: "queue-master", conflictPolicy: "queue" });
@@ -257,14 +256,12 @@ try {
   const queued = await spawnChild(rootClient, "FIXTURE_GATE queued child");
   assert.equal(store.readLiveState(queued).status, "queued"); assert.equal(store.readLiveState(queued).queueInfo.reason, "dispatch");
   const before = [rootId, child, grand, admitted, admitted2, queued];
-  const confirmation = await post(`/api/interrupt?id=${rootId}`);
-  assert.equal(confirmation.status, 200); assert.equal(confirmation.data.needsConfirm, true); assert.equal(confirmation.data.descendantCount, 5);
-  assert(before.every((id) => store.readLiveState(id).status !== "interrupted"));
-  const interrupted = await post(`/api/interrupt?id=${rootId}&confirm=1`);
+  const interrupted = await post(`/api/interrupt?id=${rootId}`);
+  assert.equal(interrupted.status, 200); assert(!interrupted.data.needsConfirm);
   assert(interrupted.data.ok); assert.equal(interrupted.data.cascadedCount, 5);
   await until(() => before.every((id) => store.readLiveState(id)?.status === "interrupted"), "entire active/queued subtree interrupted");
   await Promise.all(waits);
-  console.log("PASS nested identity/depth/cascade: upward reply/interrupt denied; ancestor prompt refused; D=3; excess concurrency queued; UI confirmation then every descendant interrupted");
+  console.log("PASS nested identity/depth/cascade: upward reply/interrupt denied; ancestor prompt refused; D=3; excess concurrency queued; one-click stop interrupts every descendant");
 
   store.writeSettings({ dispatch: { budget: 2, maxDepth: 3 } });
   const budgetRoot = await start("FIXTURE_GATE budget root", { masterSessionId: "budget-master" }), budgetClient = clientFor(budgetRoot);

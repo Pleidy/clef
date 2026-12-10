@@ -57,7 +57,7 @@ ui.saveNewSessionLastUsed(choice, "", "chat-model");
 const saved = JSON.parse(storage.get("clef.newSession.lastUsed")); assert.equal(saved.runMode, "direct"); assert.equal(saved.cwd, "/last-cli-folder");
 $("new-prompt").value = "plain text only";
 await $("new-session-form").emit("submit"); await settle();
-const payload = JSON.parse(requests.filter((item) => item.path === "/api/start").at(-1).body);
+const payload = JSON.parse(requests.filter((item) => item.path === "/api/sessions/command" && JSON.parse(item.body).start).at(-1).body).start;
 assert.equal(payload.provider, "direct"); assert.equal(payload.cwd, ""); assert(!Object.hasOwn(payload, "permissionMode"));
 console.log("PASS UI v4 direct selection: no CLI required, explicit capability, remembered mode/model, hidden directory/permission semantics and a text-only start payload");
 

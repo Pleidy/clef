@@ -140,6 +140,7 @@ try {
     const sid = await start(provider, "FIXTURE_TREE");
     const grandFile = join(process.env.CLEF_FIXTURE_DIR, `${sid}.grandchild`);
     await until(() => existsSync(grandFile)); const grand = Number(readFileSync(grandFile)); trackedPids.add(grand);
+    await until(() => Boolean(store.getSessionMeta(sid)?.nativeSessionId));
     const old = store.readLiveState(sid);
     const response = await post(`/api/interrupt?id=${store.getSessionMeta(sid).nativeSessionId}`, {}); assert.equal(response.status, 200);
     assert.equal(store.readLiveState(sid).status, "interrupting");
@@ -173,7 +174,9 @@ try {
   const interruptedAt = Date.now(); assert(runner.interruptSession("native-fallback-worker").ok);
   assert(Date.now() - interruptedAt < 1000, "runner interruption must return before the fallback timer");
   await until(() => store.readLiveState("fallback-worker")?.status === "interrupted", 9000); await until(() => !store.isPidAlive(stuck.pid));
-  assert(JSON.parse(readFileSync(store.eventsPath("fallback-worker"), "utf8").trim()).fallback);
+  const fallbackEvents = readFileSync(store.eventsPath("fallback-worker"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(fallbackEvents.filter((e) => e.type === "turn_complete").length, 1); assert(fallbackEvents.find((e) => e.type === "turn_complete").fallback);
+  assert(fallbackEvents.some((e) => e.type === "queue.paused"));
   console.log("PASS optimization real fake-CLI E2E: Codex+agy detached grandchildren killed; correct SIGINT/SIGTERM; interrupting blocks resume; one terminal event; turnId guards; unrelated PID never signaled");
 
   const standalone = await start("codex", "FIXTURE_HOLD");
@@ -182,8 +185,8 @@ try {
   assert.equal((await post("/api/queue", { sessionId: standalone, prompt: "queued alpha" })).status, 200);
   const queuedBeta = await post("/api/queue", { sessionId: standalone, prompt: "queued beta" }); assert(queuedBeta.data.ok);
   const afterDetail = await buildSingleDetail(standalone); assert.notEqual(beforeDetail.etag, afterDetail.etag); assert.equal(afterDetail.session.queuedMessages.length, 2);
-  await until(() => invocations().filter((r) => r.session === standalone).length === 2);
-  assert.match(invocations().filter((r) => r.session === standalone)[1].prompt, /queued alpha\n\nqueued beta/);
+  await until(() => invocations().filter((r) => r.session === standalone).length === 3);
+  assert.deepEqual(invocations().filter((r) => r.session === standalone).slice(1).map((r) => r.prompt.split("\n").at(-1)), ["queued alpha", "queued beta"]);
   await until(() => store.readLiveState(standalone)?.status === "completed"); assert.equal(store.readQueuedMessages(standalone).length, 0);
   const immediate = await start("antigravity", "FIXTURE_TREE");
   await until(() => existsSync(join(process.env.CLEF_FIXTURE_DIR, `${immediate}.grandchild`)));
@@ -205,7 +208,9 @@ try {
   const waitingEvents = readFileSync(store.eventsPath(waiting), "utf8").trim().split("\n").map(JSON.parse);
   assert(waitingEvents.some((event) => event.type === "turn_complete" && event.status === "waiting_input"));
   const external = await start("codex", "FIXTURE_HOLD", { masterSessionId: "outside-master", masterCaller: "antigravity" });
-  assert.equal((await post("/api/queue", { sessionId: external, prompt: "blocked", immediate: true })).status, 409);
+  await until(() => invocations().some((r) => r.session === external));
+  assert.equal((await post("/api/queue", { sessionId: external, prompt: "external child follow-up", immediate: true })).status, 200);
+  await until(() => invocations().filter((r) => r.session === external).length === 2);
   const failed = await start("codex", "FIXTURE_HOLD FIXTURE_QUOTA");
   await until(() => invocations().some((r) => r.session === failed)); await post("/api/queue", { sessionId: failed, prompt: "keep after failure" });
   await until(() => store.readLiveState(failed)?.status === "failed"); assert.equal(store.readQueuedMessages(failed).length, 1);

@@ -114,10 +114,9 @@ private func run(_ executable: URL, _ arguments: [String], environment: [String:
     var completed = false, completedAt = 0.0
     while true {
         _ = poll(&descriptors, nfds_t(descriptors.count), 25)
-        var received = false
         for index in descriptors.indices where descriptors[index].fd >= 0 && descriptors[index].revents != 0 {
             let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptors[index].fd, $0.baseAddress, $0.count) }
-            if count > 0 { captured[index].append(contentsOf: buffer.prefix(count)); received = true }
+            if count > 0 { captured[index].append(contentsOf: buffer.prefix(count)) }
             else if count == 0 || (errno != EAGAIN && errno != EINTR) { descriptors[index].fd = -1 }
         }
         if stopAtMarkers && String(decoding: captured[0], as: UTF8.self).components(separatedBy: "\0MARK\0").count >= 3 {
@@ -125,7 +124,9 @@ private func run(_ executable: URL, _ arguments: [String], environment: [String:
         }
         let now = ProcessInfo.processInfo.systemUptime
         if !completed && done.wait(timeout: .now()) == .success { completed = true; completedAt = now }
-        if completed && (!received || now - completedAt > 0.2) { break }
+        // SIGCHLD can interrupt poll before the final pipe bytes are observed.
+        // Drain to EOF or the existing grace deadline, including inherited pipes.
+        if completed && (descriptors.allSatisfy({ $0.fd < 0 }) || now - completedAt > 0.2) { break }
         if now >= deadline { throw DesktopError.message("启动命令超时") }
     }
     let text = String(decoding: captured[0], as: UTF8.self)
@@ -487,7 +488,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         buildStatusItem()
         registerHotKey()
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         showWindow()
         startService(restart: false)
     }
@@ -865,12 +865,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         guard let body = message.body as? [String: Any], let action = body["action"] as? String else { replyHandler(nil, "无效的桌面调用"); return }
         let fields: [String: Set<String>] = [
-            "pickDirectory": ["action"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
+            "getWindowState": ["action"], "pickDirectory": ["action"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
             "updateBadge": ["action", "running", "waitingHigh"], "notify": ["action", "sessionId", "title", "body"],
             "openTerminal": ["action", "sessionId"], "launchCliAuth": ["action", "provider"], "revealInFinder": ["action", "path"], "openWithPreview": ["action", "path"]
         ]
         guard let allowed = fields[action], Set(body.keys).isSubset(of: allowed) else { replyHandler(nil, "未知操作或包含不允许的字段"); return }
         switch action {
+        case "getWindowState": replyHandler(["foreground": NSApp.isActive && window.isKeyWindow], nil)
         case "pickDirectory":
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
@@ -891,13 +892,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             replyHandler(true, nil)
         case "notify":
             guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "无效的会话 ID"); return }
-            let content = UNMutableNotificationContent()
-            content.title = String((body["title"] as? String ?? "Clef").prefix(120))
-            content.body = String((body["body"] as? String ?? "").prefix(500))
-            content.sound = .default
-            content.userInfo = ["sessionId": id]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
-                DispatchQueue.main.async { replyHandler(error == nil, error?.localizedDescription) }
+            guard !(NSApp.isActive && window.isKeyWindow) else { replyHandler(false, nil); return }
+            let center = UNUserNotificationCenter.current()
+            let deliver = {
+                let content = UNMutableNotificationContent()
+                content.title = String((body["title"] as? String ?? "Clef").prefix(120))
+                content.body = String((body["body"] as? String ?? "").prefix(500))
+                content.sound = .default
+                content.userInfo = ["sessionId": id]
+                center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+                    DispatchQueue.main.async { replyHandler(error == nil, error?.localizedDescription) }
+                }
+            }
+            center.getNotificationSettings { settings in
+                if settings.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+                        if granted { deliver() } else { DispatchQueue.main.async { replyHandler(false, error?.localizedDescription) } }
+                    }
+                } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional { deliver() }
+                else { DispatchQueue.main.async { replyHandler(false, nil) } }
             }
         case "openTerminal":
             guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "仅接受有效的 sessionId"); return }

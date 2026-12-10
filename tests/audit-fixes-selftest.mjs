@@ -241,6 +241,7 @@ try {
       prepareWorkerCommand: async (_, job) => { options = job; return { cmdSpec: { bin: "fixture", args: [], stdinText: null, sandbox: "workspace-write" }, childEnv: {}, secrets: [] }; },
       spawn: () => child, createInterface: ({ input }) => input === child.stdout ? lines : new EventEmitter(),
       snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: async () => {}, drainDispatchTree: async () => {}, drainWorkspaceQueue: async () => {}, launchNextBatchTasks: async () => {},
+      beginCheckpoint: noop, finishCheckpoint: noop,
       classifyStopCause: () => null, cliAuth: { clearCache: noop }, setTimeout: () => ({ unref: noop }), clearTimeout: noop,
       batchPath: noop, logPath: noop, readJsonSafe: noop, atomicWriteJson: noop, withDirLock: (_, fn) => fn(),
     };

@@ -49,7 +49,7 @@
           </div></div>
           <div class="sidebar-filter-group"><span>执行端</span><div id="provider-filters" class="sidebar-filter-choices" role="group" aria-label="执行端筛选"></div></div>
           <div class="sidebar-filter-group"><span>状态</span><div class="sidebar-filter-choices status-tabs" role="group" aria-label="状态筛选">
-            <button type="button" class="status-tab active" data-status="all">全部 <span class="tab-count" id="cnt-all">0</span></button><button type="button" class="status-tab" data-status="active">当前 <span class="tab-count" id="cnt-active">0</span></button><button type="button" class="status-tab" data-status="history">历史 <span class="tab-count" id="cnt-history">0</span></button>
+            <button type="button" class="status-tab active" data-status="all">全部 <span class="tab-count" id="cnt-all">0</span></button><button type="button" class="status-tab" data-status="active">当前 <span class="tab-count" id="cnt-active">0</span></button><button type="button" class="status-tab" data-status="history">历史 <span class="tab-count" id="cnt-history">0</span></button><button type="button" class="status-tab" data-status="archived">已归档</button>
           </div></div>
           <div class="sidebar-status-legend"><span>● 运行中</span><span>● 待主会话确认</span><span>● 待用户确认 / 失败 / 已中断</span><span>● 已结束</span></div><div class="sidebar-filter-menu-footer"><button type="button" id="btn-list-refresh" class="link-btn">刷新会话</button><span>更改即生效 · Esc 关闭</span></div>
         </div>
@@ -128,7 +128,6 @@
             </div>
           </div>
 
-          <button id="btn-interrupt" class="stop-btn hidden" title="终止运行中的子会话">终止</button>
           <span id="detail-workspace-tabs"></span><button id="btn-session-search" type="button" class="icon-btn" title="搜索会话 (⌘F)" aria-label="搜索会话"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg></button>
           <span class="status-pill" id="detail-status-pill"></span>
           <span id="detail-silence" class="silence-badge hidden"></span><span id="detail-head-actions"></span>
@@ -152,6 +151,7 @@
           <main class="detail-scroll" id="detail-scroll">
             <div id="detail-batch-card" class="detail-batch-wrap hidden"></div>
             <div id="detail-stream" class="detail-stream"></div>
+            <div id="queue-list" class="queue-list hidden" aria-live="polite"></div>
           </main>
 
           <button id="btn-jump-bottom" class="jump-bottom hidden" type="button" title="回到最新" aria-label="回到最新">
@@ -185,9 +185,11 @@
           <div id="detail-denied-actions" class="detail-alert is-normal hidden"></div>
 
           <div id="detail-composer" class="detail-composer hidden">
-            <div id="queue-list" class="queue-list hidden" aria-live="polite"></div>
+            <div id="composer-approvals" class="approval-list hidden" aria-live="polite"></div>
             <form id="composer-form" class="composer-card">
-              <textarea id="composer-input" rows="2" placeholder="向此会话发送追问或确认回复，直接续接原上下文…" autocomplete="off"></textarea>
+              <div id="composer-attachments" class="composer-attachments"></div>
+                <textarea id="composer-input" rows="2" placeholder="向此会话发送追问或确认回复，直接续接原上下文…" autocomplete="off"></textarea>
+              <div id="composer-commands" class="composer-commands hidden" role="listbox" aria-label="可用命令"></div>
               <div class="composer-foot">
                 <div id="composer-hint" class="composer-hint"></div>
                 <button id="btn-composer-send" type="submit" class="send-btn">发送</button>
@@ -224,13 +226,13 @@
           <div class="new-chat-stage">
             <div class="new-chat-hero">
               <img src="/favicon.png" class="new-hero-logo" alt="" width="40" height="40" />
-              <h2 class="new-chat-heading">我们应该在 <button type="button" id="new-project-name" data-new-menu="folder" aria-controls="new-folder-menu" aria-expanded="false">此项目</button> 中做些什么？</h2>
+              <h2 class="new-chat-heading"><span id="new-heading-prefix">我们应该在 </span><button type="button" id="new-project-name" data-new-menu="folder" aria-controls="new-folder-menu" aria-expanded="false">此项目</button><span id="new-heading-suffix"> 中做些什么？</span></h2>
               <p class="new-chat-lead">把想法交给合适的执行端，协作从这里开始。</p>
             </div>
             <div class="new-folder-row">
               <button type="button" id="new-folder-button" class="new-folder-chip" data-new-menu="folder" aria-expanded="false" aria-controls="new-folder-menu"><span>▱ 此计算机</span><span>·</span><strong id="new-folder-name">选择文件夹</strong><span class="new-chevron">⌄</span></button>
               <div id="new-folder-menu" class="new-menu new-folder-menu hidden" role="dialog" aria-label="工作目录">
-                <div class="new-menu-label">最近目录</div><div id="new-recent-cwds"></div>
+                <div id="new-recent-cwds"></div>
                 <div class="new-menu-divider"></div>
                 <button id="btn-pick-directory" type="button" class="new-menu-item hidden">▱ 选择文件夹…</button>
                 <button type="button" class="new-menu-item" id="btn-new-manual-cwd">⌘ 手动输入路径…</button>
@@ -243,7 +245,7 @@
                 <button type="button" id="btn-new-title" class="new-add-title" aria-expanded="false" aria-controls="new-title">＋ 添加标题（可选）</button>
                 <input id="new-title" class="new-title-input hidden" type="text" maxlength="200" aria-label="会话标题（可选）" placeholder="会话标题（可选，留空自动命名）" autocomplete="off" />
                 <label class="sr-only" for="new-prompt">任务指令</label>
-                <textarea id="new-prompt" rows="5" maxlength="100000" required placeholder="描述你的需求、想法，或要解决的问题…"></textarea>
+                <div id="new-attachments" class="composer-attachments"></div><textarea id="new-prompt" rows="5" maxlength="100000" placeholder="描述你的需求、想法，或要解决的问题…"></textarea>
                 <div class="new-chat-toolbar">
                   <button type="button" class="new-plus" aria-label="添加（预留）" disabled>＋</button>
                   <div class="new-picker permission-picker"><select id="new-permission" class="hidden" aria-label="权限模式"><option value="read-only">只读</option><option value="accept-edits">允许编辑</option><option value="auto" selected>自动</option><option value="turbo">Turbo</option></select><button type="button" id="new-permission-button" class="new-control permission" data-new-menu="permission" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-permission-menu">自动</button><div id="new-permission-menu" class="new-menu hidden" role="listbox" aria-label="执行权限"></div></div>
@@ -312,6 +314,13 @@
                     <label class="general-setting-row"><span><strong>允许子会话继续派发</strong><small>子会话可以把不同的子任务交给其他执行端。</small></span><input id="settings-dispatch-allow" type="checkbox" /></label>
                     <label class="general-setting-row"><span><strong>每次协作最多会话数</strong><small>每个顶层会话的后代额度，顶层本身不计入；用完后可追加 8 个。</small></span><input id="settings-dispatch-budget" type="number" min="1" step="1" /></label>
                     <label class="general-setting-row"><span><strong>最大派发深度</strong><small>从主会话第 0 层算起，直接派发的顶层会话为第 1 层。</small></span><input id="settings-dispatch-depth" type="number" min="0" step="1" /></label>
+                  </div>
+                  <div class="general-settings-card">
+                    <h3>常驻会话</h3>
+                    <label class="general-setting-row"><span><strong>完成提醒</strong><small>后台会话完成、等待输入或审批时通知；同一轮只提醒一次。</small></span><input id="settings-notifications" type="checkbox" checked /></label>
+                    <label class="general-setting-row"><span><strong>常驻会话</strong><small>Claude / Codex 保持原生会话；关闭后使用每轮 exec。</small></span><input id="settings-resident-enabled" type="checkbox" /></label>
+                    <label class="general-setting-row"><span><strong>空闲回收分钟数</strong><small>执行端确认空闲后回收，下次发送原生续接。</small></span><input id="settings-resident-idle" type="number" min="1" step="1" /></label>
+                    <label class="general-setting-row"><span><strong>同时常驻上限</strong><small>超出时回收最久未用且已确认空闲的会话。</small></span><input id="settings-resident-max" type="number" min="1" step="1" /></label>
                   </div>
                 </section>
 
@@ -388,6 +397,24 @@
     </div>
   </div>
 
+  <div id="restore-confirm-shade" class="restore-confirm-shade hidden" aria-hidden="true"></div>
+  <dialog id="restore-confirm-dialog" class="cli-install-dialog restore-confirm-dialog" aria-modal="true" aria-labelledby="restore-confirm-title" aria-describedby="restore-confirm-description">
+    <form id="restore-confirm-form" method="dialog">
+      <header class="cli-dialog-head"><h2 id="restore-confirm-title"></h2></header>
+      <div class="cli-dialog-body"><p id="restore-confirm-description"></p><ul id="restore-confirm-files"></ul></div>
+      <footer class="cli-dialog-footer"><button type="button" id="restore-confirm-cancel" class="copy-btn">取消</button><button type="submit" id="restore-confirm-submit" class="copy-btn primary"></button></footer>
+    </form>
+  </dialog>
+  <div id="session-record-menu" class="session-record-menu hidden" role="menu" aria-label="会话管理"></div>
+  <div id="session-undo-toasts" class="session-undo-toasts" aria-live="polite"></div>
+  <div id="project-convert-shade" class="restore-confirm-shade hidden" aria-hidden="true"></div>
+  <dialog id="project-convert-dialog" class="cli-install-dialog project-convert-dialog" aria-labelledby="project-convert-title">
+    <form id="project-convert-form">
+      <header class="cli-dialog-head"><h2 id="project-convert-title">转为项目</h2></header>
+      <div class="cli-dialog-body"><label>项目名称<input id="project-name" type="text" required /></label><label>位置<div class="project-location-row"><input id="project-location" type="text" required /><button type="button" id="project-pick-location" class="copy-btn">选择…</button></div></label><p class="form-hint">默认放在最近项目的同级目录。原地转换会按项目名称重命名当前目录；聊天记录与检查点保留。</p><label class="project-git-option"><input type="checkbox" id="project-in-place" /> 原地转换</label><label class="project-git-option"><input type="checkbox" id="project-init-git" /> 初始化 Git</label><p id="project-convert-error" class="approval-error" role="alert"></p></div>
+      <footer class="cli-dialog-footer"><button type="button" id="project-convert-cancel" class="copy-btn">取消</button><button type="submit" id="project-convert-submit" class="copy-btn primary">转为项目</button></footer>
+    </form>
+  </dialog>
   <div id="desktop-feedback" class="desktop-feedback hidden" role="status"></div>
   <script src="/app.js"></script>
 </body>

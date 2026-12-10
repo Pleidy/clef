@@ -1,3 +1,4 @@
+import { promptWithAttachments } from "./text-attachments.mjs";
 import { resolveProfileOptions } from "./model-profiles.mjs";
 import { resolveProviderSelection } from "./provider-selection.mjs";
 /** Text-only model transport and persisted conversations. No CLI or dispatch tools. */
@@ -74,7 +75,7 @@ function responseText(protocol, data) {
   return (data.output || []).flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("");
 }
 
-export async function requestDirect(config, messages, { model, effort, signal, onText = () => {}, onUsage = () => {}, maxTokens } = {}) {
+export async function requestDirect(config, messages, { model, effort, signal, onText = () => {}, onUsage = () => {}, onDelivered = () => {}, maxTokens } = {}) {
   if (!config.apiKey) throw new Error("请先配置 API Key");
   const request = directRequest(config, messages, { model, effort, maxTokens });
   let response;
@@ -85,6 +86,7 @@ export async function requestDirect(config, messages, { model, effort, signal, o
     const detail = response.status === 401 || response.status === 403 ? "认证失败，请检查 API Key 与访问权限" : response.status === 429 ? "请求限流或额度不足，请稍后重试" : response.status >= 500 ? "模型服务暂时不可用" : "模型请求被拒绝，请检查协议、模型与参数";
     throw new Error(`HTTP ${response.status} · ${detail}`);
   }
+  onDelivered();
   let text = "", rawUsage = {}, finished = false;
   const append = (delta) => { if (typeof delta === "string" && delta) { text += delta; onText(streamText(text, config.apiKey)); } };
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -136,7 +138,7 @@ export function recoverDirectSession(meta) {
   appendEvent(meta.sessionId, { type: "turn_complete", turnId: live.turnId, ...patch, finalMessage: live.stream?.text || "" });
 }
 
-export function startDirectSession({ sessionId = "", customProviderId, prompt, title = "", model, effort, modelProfile, modelTier } = {}) {
+export function startDirectSession({ sessionId = "", customProviderId, prompt, title = "", model, effort, modelProfile, modelTier, attachments = [], clientMessageId = "" } = {}) {
   ensureDirs();
   const existing = sessionId ? getSessionMeta(sessionId) : null;
   const settings = readSettings();
@@ -146,7 +148,7 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
   if (!config) return { ok: false, error: "找不到已保存的 API Key 服务商" };
   if (existing && existing.runMode !== "direct") return { ok: false, error: "已有会话不能切换运行方式，请新建会话" };
   if (!existing && config.runMode !== "direct") return { ok: false, error: "请选择直接 API 服务商" };
-  if (!String(prompt || "").trim()) return { ok: false, error: "请输入对话内容" };
+  if (!String(prompt || "").trim() && !attachments.length) return { ok: false, error: "请输入对话内容" };
   let options;
   try { options = resolveProfileOptions({ model, effort, modelProfile, modelTier }, config, { existing, customProviders: settings.customProviders }); }
   catch (error) { return { ok: false, error: error.message }; }
@@ -160,29 +162,30 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
     if (active.has(id)) { busy = true; return; }
     history = readJsonSafe(directHistoryPath(id), { messages: [] });
     const safePrompt = redact(String(prompt).trim(), profile.apiKey);
-    history.messages.push({ role: "user", content: safePrompt });
+    history.messages.push({ role: "user", content: redact(promptWithAttachments(safePrompt, attachments), profile.apiKey) });
     atomicWriteJson(directHistoryPath(id), history, { mode: 0o600 });
     const meta = { provider: "direct", providerName: config.name, runMode: "direct", customProviderId: config.id,
       directConfig: { protocol: profile.protocol, baseUrl: profile.baseUrl }, protocol: profile.protocol,
       sessionRole: "master", masterSessionId: id, rootSessionId: id, depth: 0, masterCaller: "direct",
-      title: existing?.title || title || safePrompt.replace(/\s+/g, " ").slice(0, 50), cwd: "", permissionMode: "chat", readOnly: true,
+      title: existing?.title || title || safePrompt.replace(/\s+/g, " ").slice(0, 50), cwd: existing?.cwd || "", permissionMode: "chat", readOnly: true,
       model: chosenModel, requestedModel: chosenModel, effort: options.effort, requestedEffort: options.effort, modelProfileId: options.modelProfileId, modelProfileAlias: options.modelProfileAlias, modelTier: options.modelTier, fast: false, status: "running", activeTurnId: turnId,
       turnStartedAtMs: startedAtMs, nativeSessionId: null, dispatchAllowed: false, questionInfo: null, error: null };
     upsertSessionMeta(id, meta);
     writeLiveState(id, { ...meta, sessionId: id, turnId, pid: null, currentStep: { kind: "thinking", label: "等待模型回复", startedAtMs } }, { locked: true, allowNewTurn: true });
-    appendEvent(id, { type: "turn_start", turnId, provider: "direct", prompt: safePrompt, model: chosenModel, effort: meta.effort, requestedModel: chosenModel, requestedEffort: meta.effort, modelTier: meta.modelTier, modelProfileId: meta.modelProfileId, modelProfileAlias: meta.modelProfileAlias, permissionMode: "chat", fast: false });
+    appendEvent(id, { type: "turn_start", turnId, clientMessageId, provider: "direct", prompt: safePrompt, attachments, model: chosenModel, effort: meta.effort, requestedModel: chosenModel, requestedEffort: meta.effort, modelTier: meta.modelTier, modelProfileId: meta.modelProfileId, modelProfileAlias: meta.modelProfileAlias, permissionMode: "chat", fast: false });
     active.set(id, { controller, turnId });
   });
   if (busy) return { ok: false, error: "该对话正在回复中，请先等待或停止" };
-  void executeTurn(id, turnId, profile, history, controller);
+  void executeTurn(id, turnId, profile, history, controller, clientMessageId);
   return { ok: true, sessionId: id, turnId, runMode: "direct", status: "running" };
 }
 
-async function executeTurn(id, turnId, profile, history, controller) {
+async function executeTurn(id, turnId, profile, history, controller, clientMessageId) {
+  let delivered = false;
   const meta = getSessionMeta(id), startedAtMs = Date.now();
   let text = "", usage = directUsage(profile.protocol), status = "completed", error = null, lastFlush = 0;
   try {
-    const result = await requestDirect(profile, history.messages, { model: meta.model, effort: meta.effort, signal: controller.signal, onUsage(value) { usage = value; },
+    const result = await requestDirect(profile, history.messages, { model: meta.model, effort: meta.effort, signal: controller.signal, onDelivered() { delivered = true; if (clientMessageId) appendEvent(id, { type: "command.delivered", clientMessageId, turnId }); appendEvent(id, { type: "process.started", turnId }); }, onUsage(value) { usage = value; },
       onText(value) {
         text = value;
         if (Date.now() - lastFlush < 100) return;
@@ -195,6 +198,7 @@ async function executeTurn(id, turnId, profile, history, controller) {
     status = controller.signal.aborted ? "interrupted" : "failed";
     error = status === "failed" ? redact(failure.message || "模型请求失败", profile.apiKey) : null;
   }
+  if (clientMessageId && !delivered) appendEvent(id, { type: "command.unknown", clientMessageId, turnId, error: error || "模型请求投递未确认，不会自动重发" });
   if (text) history.messages.push({ role: "assistant", content: text });
   atomicWriteJson(directHistoryPath(id), history, { mode: 0o600 });
   const patch = { status, error, questionInfo: null, completedAtMs: Date.now(), durationMs: Date.now() - startedAtMs,
@@ -205,4 +209,5 @@ async function executeTurn(id, turnId, profile, history, controller) {
   upsertSessionMeta(id, { ...patch, lastFinalMessage: text, totalTurns: (Number(meta.totalTurns) || 0) + 1, usage: addUsage(meta.usage, usage) }, { expectedTurnId: turnId });
   writeLiveState(id, { ...readLiveState(id), ...patch, usage });
   active.delete(id);
+  void import("./runner.mjs").then(({ drainSessionQueue }) => drainSessionQueue(id, turnId)).catch(() => {});
 }

@@ -133,6 +133,7 @@ const integration = {
   },
 };
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.dsh, resolveBin: resolveDshBin,
   id: "dsh", order: 60, aliases: [], label: "dsh", color: "#16869b", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
   catalog: { models: ["", "deepseek-v4-pro", "deepseek-flash"], efforts: ["", "off", "low", "high", "max"], defaultModel: "", defaultEffort: "" },
@@ -140,7 +141,7 @@ export const descriptor = {
   normalizeProfile: (src) => ({ allowSessionLogUpload: src.allowSessionLogUpload === true }),
   validateProfile: (cfg) => { if (cfg.allowSessionLogUpload !== undefined && typeof cfg.allowSessionLogUpload !== "boolean") throw new Error("allowSessionLogUpload 必须是布尔值"); return cfg.allowSessionLogUpload === undefined ? {} : { allowSessionLogUpload: cfg.allowSessionLogUpload }; },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
-  capabilities: { fork: false, master: true, takeover: "headless", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: false, master: true, takeover: "headless", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
   successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
   takeoverCommand, loginCommand: (_guard, { profile } = {}) => {

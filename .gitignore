@@ -8,3 +8,4 @@ desktop/build/
 .env.*
 node_modules/
 docs/design/
+docs/images/

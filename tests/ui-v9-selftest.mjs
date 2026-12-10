@@ -41,7 +41,7 @@ try {
   browser = await startTestChrome(); const { cdp, evaluate, waitFor, pause } = browser;
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.webkit={messageHandlers:{agentBridge:{postMessage:async action=>action.action==='getLaunchAtLogin'?{enabled:false}:null}}};
-    window.__v9Requests=[];window.__v9Held=[];window.__v9Tasks=[];window.__v9HoldDetection=false;window.__v9ReplyHold=false;window.__v9ForceRunning='';
+    window.EventSource=undefined; window.__v9Turns={}; window.__v9Requests=[];window.__v9Held=[];window.__v9Tasks=[];window.__v9HoldDetection=false;window.__v9ReplyHold=false;window.__v9ForceRunning='';
     const realFetch=window.fetch.bind(window), response=data=>new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}});
     window.fetch=async (path,options={})=>{
       const u=new URL(path,location.href);let body=options.body?JSON.parse(options.body):null;
@@ -66,13 +66,17 @@ try {
       }
       if(u.pathname==='/api/providers/tasks')return response({ok:true,tasks:window.__v9Tasks});
       if(u.pathname==='/api/models'||u.pathname==='/api/models/refresh')return response({ok:true,catalog:{codex:{models:${JSON.stringify(v9Models)},updatedAtMs:Date.now()},claude:{models:[{id:'sonnet',label:'sonnet',efforts:['low','medium','high','max']},{id:'opus',label:'opus',efforts:['low','medium','high','max']}],updatedAtMs:Date.now()}}});
-      if(u.pathname==='/api/reply'||u.pathname==='/api/queue'||u.pathname==='/api/start'){
-        const data={ok:true,sessionId:${JSON.stringify(masterId)},queuedMessages:[]};
-        if(window.__v9ReplyHold&&u.pathname==='/api/reply')return new Promise(resolve=>window.__v9ResolveReply=()=>resolve(response(data)));
-        return response(data);
+      if(u.pathname==='/api/sessions/command'){
+        if(body.type==='session-delete'&&window.__v9DeleteFail)return new Response('{}',{status:500,headers:{'Content-Type':'application/json'}});
+        if(body.type?.startsWith('session-')||body.type==='notification-claim')return realFetch(path,options);
+        const complete=()=>{if(!body.start){(window.__v9Turns[body.sessionId] ||= []).push({turnId:body.clientMessageId,clientMessageId:body.clientMessageId,commandType:body.type,userMessage:body.prompt,status:'completed',steps:[],finalMessage:'fixture'});}return response({ok:true,accepted:true,sessionId:body.sessionId,clientMessageId:body.clientMessageId});};
+        if(window.__v9ReplyHold&&body.type==='send'&&!body.start)return new Promise(resolve=>window.__v9ResolveReply=()=>resolve(complete()));
+        return complete();
       }
-      if(u.pathname==='/api/session'&&window.__v9ForceRunning===u.searchParams.get('id')){
-        const r=await realFetch(path,options),data=await r.json();if(data.session){data.session.status='running';data.session.turnStartedAtMs=Date.now();data.session.activeTurnId='ui-running';data.etag=Date.now().toString();}return response(data);
+      if(u.pathname==='/api/delete'&&window.__v9DeleteFail)return new Response('{}',{status:500,headers:{'Content-Type':'application/json'}});
+      if(u.pathname==='/api/session'){
+        const r=await realFetch(path,options),data=await r.json();
+        if(data.session){data.session.turns.push(...(window.__v9Turns[u.searchParams.get('id')]||[]));if(window.__v9ForceRunning===u.searchParams.get('id')){data.session.status='running';data.session.turnStartedAtMs=Date.now();data.session.activeTurnId='ui-running';}data.etag=Date.now().toString();}return response(data);
       }
       return realFetch(path,options);
     };` });
@@ -114,7 +118,7 @@ try {
   await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]'); await click('[data-composer-fast]');
   assert.equal(await evaluate("document.querySelector('[data-composer-menu=permission]').textContent.trim()"), "自动 ⌄");
   await click('[data-composer-menu="model"]');
-  assert(await evaluate("document.querySelector('.composer-pending').textContent.includes('下一轮生效') && document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')==='true'"));
+  assert(await evaluate("!document.querySelector('.composer-pending') && document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')==='true'"));
   await snapshot("02-composer-pickers"); await click('[data-composer-menu="model"]');
   await click('#detail-workspace-tabs [data-workspace-view="hub"]');
   await waitFor("document.querySelectorAll('.vr-node').length===10 && document.querySelector('.vr-stage')?.style.transform");
@@ -129,7 +133,7 @@ try {
   await click('.vr-round-heading [data-action="toggle-sidebar"]');
   await click('.vr-round-heading [data-workspace-view="single"]');
   assert.equal(await evaluate("document.getElementById('composer-input').value"), draftText);
-  assert(await evaluate("document.querySelector('.composer-pending')!==null"));
+  assert(await evaluate("document.querySelector('.composer-pending')===null"));
   await select(externalId); await click('#btn-back-hub'); await waitFor("document.querySelectorAll('.vr-node').length===10 && document.querySelector('.vr-stage')?.style.transform");
   assert.equal(await evaluate("document.querySelectorAll('.vr-round-heading [data-workspace-view]').length"), 2);
   await snapshot("04-external-hub");
@@ -250,13 +254,13 @@ try {
   assert.equal(await evaluate("document.querySelector('#new-model-button>span:not(.new-chevron)').textContent"), v9Models[1].label);
   assert.equal(await evaluate("document.getElementById('new-effort').value"), "low");
   assert.equal(await evaluate("document.getElementById('new-fast').getAttribute('aria-pressed')"), "true");
-  const beforeNew = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').length");
+  const beforeNew = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.start).length");
   await setInput("#new-prompt", "新聊天回车发送验证");
   await evaluate("document.getElementById('new-prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}))"); await pause(80);
-  assert.equal(await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').length"), beforeNew);
+  assert.equal(await evaluate("window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.start).length"), beforeNew);
   await evaluate("document.getElementById('new-prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
-  await waitFor(`window.__v9Requests.filter(r=>r.path==='/api/start').length===${beforeNew+1}`);
-  const newRequest = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/start').at(-1).body"); assert.equal(newRequest.model, "gpt-6.2-astra"); assert(!Object.hasOwn(newRequest, "modelProfile")); assert.equal(newRequest.fast, true);
+  await waitFor(`window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.start).length===${beforeNew+1}`);
+  const newRequest = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.start).at(-1).body.start"); assert.equal(newRequest.model, "gpt-6.2-astra"); assert(!Object.hasOwn(newRequest, "modelProfile")); assert.equal(newRequest.fast, true);
   await select(masterId);
 
   // Ordinary/queue/immediate sends collect the same options; stale requests preserve the other draft.
@@ -275,10 +279,10 @@ try {
   await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]');
   if (await evaluate("document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')!=='true'")) await click('[data-composer-fast]');
   await setInput("#composer-input", "参数队列消息"); await evaluate("document.getElementById('composer-form').requestSubmit()");
-  await waitFor("window.__v9Requests.some(r=>r.path==='/api/queue' && !r.body.immediate)");
+  await waitFor("window.__v9Requests.some(r=>r.path==='/api/sessions/command' && r.body.type==='send' && r.body.prompt==='参数队列消息' && !r.body.immediate)");
   await setInput("#composer-input", "立即重发消息"); await evaluate("document.getElementById('composer-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))");
-  await waitFor("window.__v9Requests.some(r=>r.path==='/api/queue' && r.body.immediate)");
-  const payloads = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/reply'||r.path==='/api/queue').slice(-3).map(r=>r.body)");
+  await waitFor("window.__v9Requests.some(r=>r.path==='/api/sessions/command' && r.body.type==='send' && r.body.immediate)");
+  const payloads = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.type==='send'&&!r.body.start).slice(-3).map(r=>r.body)");
   assert(payloads.every((p) => p.model === "gpt-6.2-astra" && p.effort === "high" && p.fast === true && p.permissionMode === "auto" && !Object.hasOwn(p, "modelProfile")));
   await evaluate("window.__v9ForceRunning=''"); await select(masterId);
   await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
@@ -300,8 +304,87 @@ try {
   await setInput("#composer-input", draftText);
   await snapshot("09-master-chat-dark");
   assert(await evaluate("getComputedStyle(document.querySelector('.provider-mark-pi')).color!==getComputedStyle(document.body).backgroundColor"));
+
+  // Calendar groups use last activity rather than creation time.
+  const dates = await evaluate("(()=>{const d=new Date();return [0,1,3,15,45,0,60].map((days,i)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()-days,12,i===5?0:30).getTime())})()");
+  const sidebarCases = [["今天较新", "codex", "completed"], ["昨天", "codex", "completed"], ["一周", "claude", "completed"], ["一月", "codex", "completed"], ["更早", "claude", "completed"], ["今天较早", "claude", "failed"], ["当前", "codex", "waiting_input"]];
+  const sidebarIds = sidebarCases.map((_, i) => `b9090000-0000-4000-8000-${String(900 + i).padStart(12, "0")}`);
+  const index = store.readSessionsIndex();
+  for (const [i, [title, provider, status]] of sidebarCases.entries()) {
+    const id = sidebarIds[i], questionInfo = status === "waiting_input" ? { waitingInput: true, riskLevel: "normal", question: "等待主会话确认" } : null;
+    index.sessions[id] = { sessionId: id, provider, title: `侧栏分组 ${title}`, cwd: project, sessionRole: "worker", rootSessionId: id, masterCaller: "cli", status, createdAtMs: Date.now(), updatedAtMs: dates[i], totalTurns: 1, questionInfo, usage: { input: 900, output: 100, total: 1000 } };
+    store.atomicWriteJson(store.livePath(id), { sessionId: id, status, updatedAtMs: dates[i], questionInfo });
+  }
+  store.atomicWriteJson(store.SESSIONS_FILE, index);
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+  await click("#btn-list-refresh"); await waitFor(`document.querySelector('#list-items .session-row[data-id="${sidebarIds[0]}"]')`);
+  await setInput("#input-search", "侧栏分组");
+  const headings = () => evaluate("[...document.querySelectorAll('#list-items .history-time-head')].map(n=>n.textContent)");
+  assert.deepEqual(await headings(), ["今天", "昨天", "7 天内", "30 天内", "更早"]);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#list-items .row-title')].map(n=>n.textContent)"), ["侧栏分组 当前", "侧栏分组 今天较新", "侧栏分组 今天较早", "侧栏分组 昨天", "侧栏分组 一周", "侧栏分组 一月", "侧栏分组 更早"]);
+  assert(await evaluate("document.querySelector('[data-action=toggle-history-view]').getAttribute('aria-pressed')==='false' && !document.querySelector('.history-compact-row') && document.querySelector('[data-action=clear-history]')"));
+  await setInput("#input-search", "侧栏分组 昨天"); assert.deepEqual(await headings(), ["昨天"]);
+  await setInput("#input-search", "侧栏分组 不存在"); assert.deepEqual(await headings(), []);
+  await setInput("#input-search", "侧栏分组");
+  await click("#btn-sidebar-filters"); await click('.filter-chip[data-provider="claude"]');
+  await waitFor("!document.querySelector('#list-items .row-title')?.textContent.includes('当前') && document.querySelectorAll('#list-items .history-time-head').length===3");
+  assert.deepEqual(await headings(), ["今天", "7 天内", "更早"]);
+  await click("#btn-sidebar-filters-reset");
+  await waitFor("document.getElementById('sidebar-filter-menu').classList.contains('hidden')");
+  await waitFor("document.querySelectorAll('#list-items .history-time-head').length===5");
+  const currentRow = `#list-items .session-row[data-id="${sidebarIds[6]}"]`;
+  const historyRow = `#list-items .session-row[data-id="${sidebarIds[0]}"]`;
+  const deleteButton = `${historyRow} [data-action="delete-session"]`;
+  const hover = async (selector) => {
+    const point = await evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});n.scrollIntoView({block:'nearest'});const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    await waitFor(`document.querySelector(${JSON.stringify(selector)}).matches(':hover')`);
+  };
+  const checkDelete = async () => {
+    await hover(historyRow);
+    const original = await evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(deleteButton)});window.__v9DeleteOriginal={html:b.innerHTML,label:b.getAttribute('aria-label'),width:b.getBoundingClientRect().width};return window.__v9DeleteOriginal})()`);
+    assert(original.html.includes("<svg")); await click(deleteButton); await hover(deleteButton);
+    const confirmed = await evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(deleteButton)}),s=getComputedStyle(b);return {text:b.textContent,color:s.color,background:s.backgroundColor,width:b.getBoundingClientRect().width,label:b.getAttribute('aria-label')}})()`);
+    assert.equal(confirmed.text, "确认?"); assert.equal(confirmed.color, "rgb(255, 255, 255)"); assert.notEqual(confirmed.color, confirmed.background);
+    assert(original.width > 0 && Math.abs(confirmed.width - original.width) < 1, JSON.stringify({ original, confirmed })); assert(confirmed.label.includes("确认"));
+    await evaluate(`document.querySelector(${JSON.stringify(deleteButton)}).focus()`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 800, y: 200 });
+    assert(await evaluate(`(()=>{const s=getComputedStyle(document.querySelector(${JSON.stringify(deleteButton)}));return s.color==='rgb(255, 255, 255)'&&s.color!==s.backgroundColor})()`));
+    await waitFor(`(()=>{const b=document.querySelector(${JSON.stringify(deleteButton)});return !b.classList.contains('confirming')&&b.innerHTML===window.__v9DeleteOriginal.html&&b.getAttribute('aria-label')===window.__v9DeleteOriginal.label})()`);
+  };
+  await checkDelete();
+  await hover(historyRow); await click(deleteButton); await evaluate("window.__v9DeleteFail=true"); await click(deleteButton);
+  await waitFor(`document.querySelector(${JSON.stringify(deleteButton)}).innerHTML===window.__v9DeleteOriginal.html && !document.querySelector(${JSON.stringify(deleteButton)}).disabled`);
+  await evaluate("window.__v9DeleteFail=false;document.activeElement.blur()");
+  await snapshot("10-sidebar-history-light");
+  await click('[data-action="toggle-history-view"]');
+  assert(await evaluate("localStorage.getItem('clef.historyView')==='compact' && document.querySelectorAll('#list-items .history-compact-row').length===6"));
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(historyRow)}).querySelector('.row-bottom,.status-dot,.row-state') && document.querySelector(${JSON.stringify(currentRow)}).querySelector('.row-bottom') && document.querySelector(${JSON.stringify(historyRow)}).getBoundingClientRect().height<document.querySelector(${JSON.stringify(currentRow)}).getBoundingClientRect().height`));
+  await hover(historyRow);
+  assert(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(deleteButton)}).closest('.row-hover-actions')).display!=='none'`));
+  await click(`${historyRow} .row-title`);
+  assert(await evaluate(`document.querySelector(${JSON.stringify(historyRow)}).classList.contains('is-selected')`));
+  await select(masterId);
+  await cdp("Page.navigate", { url: `${base}/?sessionId=${masterId}&review=v9` });
+  await waitFor("document.querySelector('#detail-stream .turn-group') && document.querySelector('[data-action=toggle-history-view]')?.getAttribute('aria-pressed')==='true'");
+  await setInput("#input-search", "侧栏分组"); assert.deepEqual(await headings(), ["今天", "昨天", "7 天内", "30 天内", "更早"]);
+  assert(await evaluate(`document.querySelector(${JSON.stringify(historyRow)}).classList.contains('history-compact-row') && !document.querySelector(${JSON.stringify(currentRow)}).classList.contains('history-compact-row')`));
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await checkDelete(); await evaluate("document.activeElement.blur()");
+  await snapshot("11-sidebar-history-compact-dark");
+  await evaluate("(()=>{const box=document.createElement('div');box.id='v9-confirm-samples';box.style='position:fixed;right:0;bottom:0;z-index:9999';box.innerHTML='<button class=\"copy-btn danger-btn confirming\">确认?</button><button class=\"meta-menu-item danger confirming\">确认删除?</button>';document.body.append(box)})()");
+  for (const theme of ["light", "dark"]) {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+    for (const selector of ["#v9-confirm-samples .copy-btn", "#v9-confirm-samples .meta-menu-item"]) {
+      await hover(selector);
+      assert(await evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(selector)});b.focus();const s=getComputedStyle(b);return s.color==='rgb(255, 255, 255)'&&s.color!==s.backgroundColor})()`));
+    }
+  }
+  await evaluate("document.getElementById('v9-confirm-samples').remove()");
+  await click('[data-action="toggle-history-view"]'); assert(await evaluate("localStorage.getItem('clef.historyView')==='detailed' && !document.querySelector('.history-compact-row')"));
+  console.log("PASS v9 sidebar browser: calendar group order/last activity/empty groups, search/filter, compact selection/hover/persistence, stable confirmation width/contrast/focus and restored SVG/aria in both themes");
   assert.deepEqual(browser.exceptions, []);
   console.log("PASS v9 chat browser: three/two tabs, URL preservation, IME/Enter, pending model/official fast, three send paths, per-session draft/scroll and dark icons");
   console.log(`Screenshots: ${out}`);
-  writeFileSync(join(out, "README.md"), "# UI v9 implementation screenshots\n\n1440×900 @2x; actual monitor HTML/CSS/JS, isolated fake CLI/API fixtures.\n\n" + ["01-master-chat", "02-composer-pickers", "03-master-hub", "04-external-hub", "05-settings-executors", "06-executor-detail", "07-proxy-detail", "08-new-chat", "08b-new-chat-profiles", "09-master-chat-dark"].map((name) => `- [${name}.png](${name}.png)`).join("\n") + "\n");
+  writeFileSync(join(out, "README.md"), "# UI v9 implementation screenshots\n\n1440×900 @2x; actual monitor HTML/CSS/JS, isolated fake CLI/API fixtures.\n\n" + ["01-master-chat", "02-composer-pickers", "03-master-hub", "04-external-hub", "05-settings-executors", "06-executor-detail", "07-proxy-detail", "08-new-chat", "08b-new-chat-profiles", "09-master-chat-dark", "10-sidebar-history-light", "11-sidebar-history-compact-dark"].map((name) => `- [${name}.png](${name}.png)`).join("\n") + "\n");
 } finally { browser?.close(); await new Promise((r) => server.close(r)); }

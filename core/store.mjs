@@ -6,11 +6,14 @@
 
 import { execGit } from "./git.mjs";
 import { addUsage } from "./usage-math.mjs";
+import { deleteCheckpoints } from "./checkpoints.mjs";
 import { randomUUID } from "node:crypto";
 import { resolvePermissionMode } from "./permissions.mjs";
+import { EventEmitter } from "node:events";
+export const sessionChanges = new EventEmitter();
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
 import {
-  appendFileSync, closeSync, existsSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync
+  appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
@@ -18,7 +21,7 @@ import { StringDecoder } from "node:string_decoder";
 import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
 import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
 import {
-  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, BRIDGE_ROOT, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isWorkerAlive, configWritePath
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, DATA_ROOT, BRIDGE_ROOT, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isWorkerAlive, configWritePath
 } from "./store-base.mjs";
 export * from "./store-base.mjs";
 
@@ -26,6 +29,8 @@ export const DEFAULT_SETTINGS = {
   workspaceConflictPolicy: "queue",
   dispatch: { ...DISPATCH_DEFAULTS },
   customProviders: [],
+  notificationsEnabled: true,
+  residentSessions: { enabled: true, idleMinutes: 10, maxSessions: 8 },
   updater: {
     autoCheck: true,
     autoInstall: false,
@@ -96,7 +101,7 @@ export function normalizeSettings(raw) {
       const source = { ...p, permissionMode: resolvePermissionMode({ ...p, permissionMode: p.permissionMode || undefined }, driverPermission),
         guardrails: { enabled: p.guardrails?.enabled !== false, text: p.guardrails?.text ?? "" } };
       return {
-        id: p.id, name: String(p.name || ""), enabled: p.enabled !== false,
+        id: p.id, name: String(p.name || ""), enabled: p.enabled !== false, residentSession: p.residentSession !== false,
         runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
         apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
         modelProfiles: normalizeModelProfiles(source).map((profile) => ({ ...profile, fast: false })), models: normalizeProviderModels(p.models || []),
@@ -114,7 +119,9 @@ export function normalizeSettings(raw) {
     autoCheck: typeof rawUpdater.autoCheck === "boolean" ? rawUpdater.autoCheck : DEFAULT_SETTINGS.updater.autoCheck,
     autoInstall: typeof rawUpdater.autoInstall === "boolean" ? rawUpdater.autoInstall : DEFAULT_SETTINGS.updater.autoInstall,
   };
-  const settings = { workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
+  const residentSessions = { enabled: raw?.residentSessions?.enabled !== false, idleMinutes: Number(raw?.residentSessions?.idleMinutes) > 0 ? Number(raw.residentSessions.idleMinutes) : 10,
+    maxSessions: Number.isInteger(raw?.residentSessions?.maxSessions) && raw.residentSessions.maxSessions > 0 ? raw.residentSessions.maxSessions : 8 };
+  const settings = { workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
   return settings;
 }
 
@@ -150,6 +157,8 @@ function mergeProfile(previous, patch) {
 
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
+  if (typeof next?.notificationsEnabled === "boolean") merged.notificationsEnabled = next.notificationsEnabled;
+  if (next?.residentSessions) merged.residentSessions = { ...merged.residentSessions, ...next.residentSessions };
   if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
   if (next?.dispatch) merged.dispatch = { ...merged.dispatch, ...next.dispatch };
   for (const key of PROVIDER_IDS) {
@@ -230,7 +239,7 @@ function resolveProjectInfo(dir) {
 function fallbackProjectName(dir) {
   const home = homedir();
   const noProject =
-    dir === home ||
+    dir === home || dir.startsWith(join(DATA_ROOT, "scratch") + "/") ||
     dir === "/" ||
     dir.includes("/Library/Application Support/Claude/scratch-workspaces/") ||
     dir.includes("/.gemini/antigravity/scratch") ||
@@ -313,10 +322,21 @@ export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
     const live = readLiveState(sessionId);
     const next = { ...prev, ...patch, sessionId, updatedAtMs: Date.now() };
     if (expectedTurnId && live?.turnId === expectedTurnId && live.status === "interrupting" && ["starting", "running"].includes(next.status)) next.status = "interrupting";
+    if (next.manualTitle) next.title = next.manualTitle;
+    else if (next.autoTitle) next.title = next.autoTitle;
+    if (isPlatformMaster(next) && (next.manualTitle || next.autoTitle)) next.masterTitle = next.title;
     idx.sessions[sessionId] = next;
     atomicWriteJson(SESSIONS_FILE, idx);
     return next;
   });
+}
+
+export function renameSession(sessionId, title) {
+  if (typeof title !== "string" || title.length > 200) throw Error("标题必须是 200 字符以内的文本");
+  const meta = getSessionMeta(sessionId);
+  if (!meta) throw Error("会话不存在");
+  const autoTitle = meta.autoTitle || (!meta.manualTitle ? meta.title : "") || "新聊天";
+  return upsertSessionMeta(sessionId, { autoTitle, manualTitle: title.trim() || null, title: title.trim() || autoTitle });
 }
 
 export function livePath(sessionId) {
@@ -394,11 +414,17 @@ export function sanitizeTerminalValue(value) {
   return value;
 }
 
-function appendRotating(file, text) {
+const commandJournals = new Set();
+function appendRotating(file, text, { events = false } = {}) {
   withDirLock(file, () => {
     let size = 0;
     try { size = statSync(file).size; } catch {}
-    if (size && size + Buffer.byteLength(text) > ROTATE_BYTES) renameSync(file, `${file}.old`);
+    if (size && size + Buffer.byteLength(text) > ROTATE_BYTES) {
+      // v2 is the durable command journal. A cold worker must also recognize a
+      // command accepted by another process before applying legacy rotation.
+      if (events && !commandJournals.has(file) && readFileSync(file, "utf8").includes('"type":"command.')) commandJournals.add(file);
+      if (!commandJournals.has(file)) renameSync(file, `${file}.old`);
+    }
     appendFileSync(file, text, "utf8");
   });
 }
@@ -412,7 +438,13 @@ export function appendLog(sessionId, text) {
 
 export function appendEvent(sessionId, evt) {
   ensureDirs();
-  appendRotating(eventsPath(sessionId), JSON.stringify(sanitizeTerminalValue({ ts: Date.now(), ...evt })) + "\n");
+  const file = eventsPath(sessionId);
+  if (evt.type?.startsWith("command.")) commandJournals.add(file);
+  const record = { ts: Date.now(), ...evt };
+  const attention = evt.type === "turn_complete" && ["completed", "waiting_input"].includes(evt.status) || evt.type === "approval.requested" && !evt.automatic;
+  const records = attention ? [record, { ts: record.ts, type: "session.attention", turnId: evt.turnId, reason: evt.type === "approval.requested" ? "approval" : evt.status }] : [record];
+  appendRotating(file, records.map((item) => JSON.stringify(sanitizeTerminalValue(item))).join("\n") + "\n", { events: true });
+  sessionChanges.emit("change", sessionId);
 }
 
 export function isPlatformMaster(session) {
@@ -420,7 +452,21 @@ export function isPlatformMaster(session) {
 }
 
 export function canQueueSession(session) {
-  return Boolean(session && session.runMode !== "direct" && !session.readonlyNative && (!session.masterSessionId || isPlatformMaster(session)));
+  return Boolean(session && !session.readonlyNative && !session.legacy);
+}
+
+export function readSessionCommands(sessionId) {
+  return parseBridgeEventsIncremental(eventsPath(sessionId), "", { allTurns: true });
+}
+
+/** A durable claim precedes transport IO. A claimed command is never automatically retried. */
+export function claimSessionCommand(sessionId, clientMessageId) {
+  return withDirLock(`${eventsPath(sessionId)}.commands`, () => {
+    const command = readSessionCommands(sessionId).commands?.find((c) => c.clientMessageId === clientMessageId);
+    if (command?.status !== "accepted") return null;
+    appendEvent(sessionId, { type: "command.dispatching", clientMessageId, ownerPid: process.pid });
+    return command;
+  });
 }
 
 export function queuePath(sessionId) {
@@ -429,13 +475,16 @@ export function queuePath(sessionId) {
 }
 
 export function readQueuedMessages(sessionId) {
-  return readJsonSafe(queuePath(sessionId), []);
+  const journal = readSessionCommands(sessionId);
+  const commands = (journal.commands || []).filter((c) => c.commandType === "send" && c.status === "accepted" && !c.content.inject)
+    .map((c) => ({ id: c.clientMessageId, clientMessageId: c.clientMessageId, prompt: c.content.prompt, attachments: c.content.attachments || [], options: c.content.sessionOptions, queued: c.content.queued, immediate: c.immediate, createdAtMs: c.ts, priority: c.priority || 0 }));
+  return [...readJsonSafe(queuePath(sessionId), []), ...commands].sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.createdAtMs - b.createdAtMs);
 }
 
 export function updateQueue(sessionId, fn) {
   const file = queuePath(sessionId);
   return withDirLock(file, () => {
-    const queue = readQueuedMessages(sessionId);
+    const queue = readJsonSafe(file, []);
     const result = fn(queue);
     atomicWriteJson(file, queue);
     return result;
@@ -512,6 +561,7 @@ export function deleteBridgeSession(sessionId) {
   const live = readLiveState(sessionId);
   const meta = getSessionMeta(sessionId);
   if (isTurnActive(live, meta).active || hasPendingWorktree(meta)) return false;
+  deleteCheckpoints(sessionId);
   for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
     const path = join(WORKSPACES_DIR, file);
     withDirLock(path, () => {
@@ -534,7 +584,7 @@ export function deleteBridgeSession(sessionId) {
   const nativeSessionId = meta?.nativeSessionId || live?.nativeSessionId;
   try { if ((meta?.provider || live?.provider) === "codex" && nativeSessionId) {
     const home = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
-    for (const dir of ["sessions", "archived_sessions"]) {
+    for (const dir of ["sessions", "archived_sessions", "api-key/sessions", "api-key/archived_sessions"]) {
       const root = join(home, dir);
       if (!existsSync(root)) continue;
       if (configWritePath(root) === configWritePath(join(process.env.CODEX_HOME || join(homedir(), ".codex"), dir))) continue;
@@ -702,18 +752,123 @@ function applyBridgeEvent(entry, ev) {
     return t;
   };
 
-  if (ev.type === "turn_start") {
-    const t = ensureTurn(turnId);
-    t.status = "running";
-    t.startedAtMs = ts;
-    for (const key of ["provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "modelProfileId", "modelProfileAlias", "modelTier", "model", "effort", "requestedModel", "requestedEffort", "permissionMode", "fast"]) {
-      if (Object.hasOwn(ev, key)) t[key] = ev[key];
+  if (ev.type === "session.attention") { entry.attention = { turnId, reason: ev.reason, atMs: ts }; return; }
+  if (ev.type === "project.converted") return;
+  if (ev.type === "turn.snapshot") { Object.assign(ensureTurn(turnId), ev.turn); return; }
+  if (ev.type === "view.rewound") { for (const id of ev.hiddenTurnIds || []) { const turn = entry.turnById.get(id); if (turn && !turn.hidden) { turn.hidden = true; entry.totalTurns--; } } return; }
+  if (ev.type === "checkpoint.restored") { for (const id of ev.turnIds || []) { const turn = entry.turnById.get(id); if (turn) turn.changesRestored = true; } return; }
+  if (ev.type === "context.compacted") { entry.compactions ||= []; entry.compactions.push({ afterTurnId: ev.afterTurnId, ts }); return; }
+  if (ev.type.startsWith("context.") || ev.type === "session.forked") return;
+  if (ev.type === "queue.paused" || ev.type === "queue.resumed") {
+    entry.queuePaused = ev.type === "queue.paused";
+    return;
+  }
+  if (ev.type.startsWith("command.")) {
+    const id = ev.clientMessageId;
+    if (!id) return;
+    if (ev.type === "command.accepted") {
+      if (entry.commands.has(id)) return;
+      const command = { clientMessageId: id, commandType: ev.commandType, content: ev.content || {}, ts, status: "accepted" };
+      if (command.content.immediate) command.priority = ts;
+      entry.commands.set(id, command);
+      if (["send", "resume"].includes(command.commandType)) {
+        entry.queuePaused = false;
+        if (command.content.resumeQueue) return;
+        if (command.content.retryOf) {
+          const previous = entry.turns.find((turn) => turn.clientMessageId === command.content.retryOf) || entry.turns.flatMap((turn) => turn.injections || []).find((item) => item.clientMessageId === command.content.retryOf);
+          if (previous) previous.supersededBy = id;
+        }
+        if (command.content.inject) {
+          const active = entry.turns.find((turn) => turn.turnId === command.content.injectTurnId);
+          if (active) { active.injections ||= []; active.injections.push({ clientMessageId: id, text: command.content.prompt || "", attachments: command.content.attachments || [], status: "accepted", ts }); }
+          return;
+        }
+        const t = ensureTurn(`command-${id}`);
+        Object.assign(t, { clientMessageId: id, commandType: command.commandType, status: "pending", deliveryStatus: "accepted", userMessage: command.content.prompt || "", attachments: command.content.attachments || [], queued: command.content.queued === true,
+          permissionOverrideOnce: command.content.permissionOverrideOnce === true, retryTurnId: command.content.retryTurnId });
+      } else if (command.commandType === "stop") entry.queuePaused = true;
+      return;
     }
-    if (ev.prompt) t.userMessage = truncateText(ev.prompt, 6000);
+    const command = entry.commands.get(id);
+    if (!command) return;
+    command.status = ev.type.slice("command.".length);
+    if (ev.ownerPid) command.ownerPid = ev.ownerPid;
+    command.error = ev.error || "";
+    if (ev.result) command.result = ev.result;
+    if (command.content.inject) {
+      const injection = entry.turns.flatMap((turn) => turn.injections || []).find((item) => item.clientMessageId === id);
+      if (injection) { injection.status = command.status; injection.error = command.error; }
+    }
+    const t = entry.turns.find((turn) => turn.clientMessageId === id);
+    if (t) {
+      t.deliveryStatus = command.status;
+      if (command.status === "dispatching") { t.status = "starting"; t.queued = false; }
+      if (command.status === "delivered" && ["pending", "starting"].includes(t.status)) t.status = ev.result?.forkSessionId ? "completed" : "running";
+      if (["rejected", "unknown"].includes(command.status)) { t.status = ev.result?.stopped ? "interrupted" : command.status; t.stoppedBeforeDelivery = ev.result?.stopped === true; t.error = command.error; t.queued = false; }
+    }
+    if (command.status === "delivered") {
+      const target = entry.commands.get(command.content.targetId);
+      const targetTurn = entry.turns.find((turn) => turn.clientMessageId === command.content.targetId);
+      if (command.commandType === "queue-edit" && target) {
+        target.content.prompt = command.content.prompt;
+        if (targetTurn) targetTurn.userMessage = command.content.prompt;
+      }
+      if (command.commandType === "queue-remove" && target) {
+        target.status = "removed";
+        if (targetTurn) targetTurn.status = "removed";
+      }
+      if (command.commandType === "queue-send-now" && target) { target.priority = ts; target.immediate = true; entry.queuePaused = false; }
+      if (command.commandType === "stop") {
+        const last = [...entry.turns].reverse().find((turn) => !["pending", "rejected", "removed"].includes(turn.status));
+        if (last) last.stoppedDescendants = ev.result?.cascadedCount || 0;
+      }
+    }
     return;
   }
 
+  if (ev.type === "turn_start") {
+    if (ev.clientMessageId) {
+      const pending = entry.turns.find((turn) => turn.clientMessageId === ev.clientMessageId);
+      if (pending && pending.turnId !== turnId) { entry.turnById.delete(pending.turnId); pending.turnId = turnId; entry.turnById.set(turnId, pending); }
+    }
+    const t = ensureTurn(turnId);
+    t.status = ev.clientMessageId ? "starting" : "running";
+    if (ev.clientMessageId) { t.clientMessageId = ev.clientMessageId; t.queued = false; }
+    t.startedAtMs = ts;
+    for (const key of ["attachments", "provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "modelProfileId", "modelProfileAlias", "modelTier", "model", "effort", "requestedModel", "requestedEffort", "permissionMode", "permissionOverrideOnce", "fast"]) {
+      if (Object.hasOwn(ev, key)) t[key] = ev[key];
+    }
+    if (ev.prompt) { t.userMessage = truncateText(ev.prompt, 6000); t.originalPrompt = ev.prompt; }
+    return;
+  }
+
+  if (ev.type.startsWith("host.")) return;
   const t = ensureTurn(turnId);
+
+  if (ev.type === "turn.permission") { t.permissionEscalated = ev.permissionEscalated; return; }
+  if (ev.type === "turn.native") {
+    if (ev.nativeTurnId) {
+      t.nativeTurnId = ev.nativeTurnId;
+      t.nativeTurnIds ||= [];
+      if (!t.nativeTurnIds.includes(ev.nativeTurnId)) t.nativeTurnIds.push(ev.nativeTurnId);
+    }
+    if (ev.nativeMessageId) t.nativeMessageId = ev.nativeMessageId;
+    if (ev.nativeUserMessageId) t.nativeUserMessageId = ev.nativeUserMessageId;
+    return;
+  }
+  if (ev.type === "turn.changes") { t.changes = ev.changes; return; }
+  if (ev.type === "approval.requested") {
+    t.approvals ||= [];
+    if (!t.approvals.some((a) => a.approvalId === ev.approvalId)) t.approvals.push({ ...ev, status: "pending" });
+    return;
+  }
+  if (ev.type === "approval.resolved") {
+    const approval = t.approvals?.find((a) => a.approvalId === ev.approvalId);
+    if (approval) Object.assign(approval, { status: "resolved", decision: ev.decision, reason: ev.reason || approval.reason });
+    return;
+  }
+
+  if (ev.type === "process.started") { t.status = "running"; t.processStartedAtMs = ts; return; }
 
   if (ev.type === "thinking") {
     const txt = truncateText(ev.text || "", 1500);
@@ -728,10 +883,13 @@ function applyBridgeEvent(entry, ev) {
     return;
   }
 
-  if (ev.type === "action") {
+  if (ev.type === "action" || ev.type === "action.updated") {
     const id = ev.id || `a-${t.steps.length}`;
     const existing = t.steps.find((s) => s.id === id);
+    let toolInput = existing?.toolInput;
+    try { const parsed = JSON.parse(ev.detail); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) toolInput = parsed; } catch {}
     const stepData = {
+      toolInput,
       id,
       kind: ev.kind || "toolCall",
       label: ev.label || ev.kind || "执行动作",
@@ -837,7 +995,7 @@ function applyBridgeEvent(entry, ev) {
 }
 
 export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns = false } = {}) {
-  const empty = { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
+  const empty = { commands: [], queuePaused: false, turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
   if (!filePath || !existsSync(filePath)) return empty;
 
   let st;
@@ -848,9 +1006,12 @@ export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns
   }
 
   let entry = eventsCache.get(filePath);
+  // Queue intents must not evict the active turn from the recent-history window.
+  const projectedTurns = () => allTurns ? entry.turns : [...entry.turns.filter((t) => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter((t) => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
   if (entry && entry.ino === st.ino && entry.offset === st.size && entry.mtimeMs === st.mtimeMs && (!provider || entry.provider === provider)) {
     return {
-      turns: allTurns ? entry.turns : entry.turns.slice(-20),
+      commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
+      turns: projectedTurns(),
       totalTurns: entry.totalTurns,
       totalCommands: entry.totalCommands,
       totalFilesChanged: entry.totalFilesChanged,
@@ -868,7 +1029,7 @@ export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns
       remainder: "",
       decoder: new StringDecoder("utf8"),
       turns: [],
-      turnById: new Map(),
+      turnById: new Map(), commands: new Map(), queuePaused: false,
       totalTurns: 0,
       totalCommands: 0,
       totalFilesChanged: 0,
@@ -928,7 +1089,8 @@ export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns
   }
 
   return {
-    turns: allTurns ? entry.turns : entry.turns.slice(-20),
+    commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
+    turns: projectedTurns(),
     totalTurns: entry.totalTurns,
     totalCommands: entry.totalCommands,
     totalFilesChanged: entry.totalFilesChanged,

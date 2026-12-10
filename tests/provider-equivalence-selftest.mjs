@@ -51,6 +51,10 @@ for (const provider of ["codex", "claude", "antigravity"]) {
             run: async () => ({ stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' }),
           });
           const key = [provider, permissionMode, mode, role, auth].join("/");
+          if (provider === "claude" && mode === "fork") {
+            assert.equal(result.cmdSpec.args[result.cmdSpec.args.indexOf("--resume") + 1], "fixture-session");
+            assert(result.cmdSpec.args.includes("--fork-session"));
+          }
           actual[key] = snapshotHash(result);
         }
       }

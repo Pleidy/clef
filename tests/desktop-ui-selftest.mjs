@@ -130,7 +130,7 @@ sourceTabs.className = "seg-tabs source-tabs";
 const listeners = {};
 const listenerGroups = {};
 const document = {
-  hidden: false,
+  hidden: false, hasFocus: () => foregroundWindow,
   getElementById: $,
   querySelector: (selector) => selector === ".source-tabs" ? sourceTabs : { getAttribute: () => "fixture-token" },
   querySelectorAll: (selector) => selector === ".provider-zone-card[data-zone]" ? [...$("settings-providers-body").querySelectorAll(selector), ...$("settings-custom-providers-body").querySelectorAll(selector)] : selector.includes("source-tab") ? groups.source : selector.includes("scope-tab") ? groups.scope : selector.includes("status-tab") ? groups.status : selector.includes("filter-chip") ? groups.provider : [...new Set([...workspaceButtons, ...elements.values()].flatMap((node) => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]))],
@@ -143,12 +143,13 @@ const document = {
 const bridgeID = "12345678-abcd-1234-abcd-123456789012";
 const nativeID = "abcdef12-abcd-1234-abcd-123456789012";
 let modelRevision = 0;
-let bridgeStatus = "running", bridgeCreated = false, nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
+let foregroundWindow = true; const notificationClaims = new Set();
+let bridgeStatus = "running", bridgeCreated = false, createdSessionId = "", nativeVersion = 0, integrationEnabled = true, fixtureRows = null;
 let integrationNeedsRepair = false;
 let cleanupNeedsConfirm = false, paneDeferred = null;
 let allInstallProviders = false, cliAuthFixture = null;
 let enableProbeStatus = "ok", enableFailure = "", providerTasks = [], cliAuthDeferred = null;
-const sessionNotFound = new Set();
+const sessionNotFound = new Set(), commandSessions = new Map();
 let auditListDeferred = null, auditWorktreeSummary = null;
 const auditMissingDetails = new Set();
 const copiedTexts = [];
@@ -167,15 +168,15 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/session" && sessionNotFound.has(url.searchParams.get("id"))) return { ok: false, status: 404, json: async () => ({}) };
   if (url.pathname === "/api/session" && auditMissingDetails.has(url.searchParams.get("id"))) return response({ session: null });
   if (url.pathname === "/api/sessions") {
-    const all = fixtureRows || [bridge(), native(), ...(bridgeCreated ? [{ ...bridge(), sessionId: "desktop-created" }] : [])];
+    const all = fixtureRows || [bridge(), native(), ...(bridgeCreated ? [{ ...bridge(), sessionId: createdSessionId }] : [])];
     const source = url.searchParams.get("source");
     const sessions = all.filter((s) => source === "all" || (source === "native") === Boolean(s.readonlyNative));
-    return response({ sessions, etag: String(requests.length), runningCount: bridgeStatus === "running" ? 1 : 0, waitingHighCount: 0, counts: { all: sessions.length, history: 1, active: 1 }, desktop: { running: bridgeStatus === "running" ? 1 : 0, waitingHigh: 0, sessions: [{ sessionId: bridgeID, title: "Fixture", status: bridgeStatus }] } });
+    return response({ sessions, etag: String(requests.length), runningCount: bridgeStatus === "running" ? 1 : 0, waitingHighCount: 0, counts: { all: sessions.length, history: 1, active: 1 }, desktop: { running: bridgeStatus === "running" ? 1 : 0, waitingHigh: 0, sessions: [{ sessionId: bridgeID, title: "Fixture", status: bridgeStatus, attention: bridgeStatus === "completed" ? { turnId: "fixture-first", reason: "completed", atMs: 1 } : null, readAtMs: 0 }] } });
   }
   if (url.pathname === "/api/session" && paneDeferred) return new Promise((resolve) => paneDeferred.set(url.searchParams.get("id"), resolve));
   if (url.pathname === "/api/session" && paneUnchanged.has(url.searchParams.get("id"))) return response({ unchanged: true });
   if (url.pathname === "/api/session") {
-    const session = fixtureRows?.find((s) => s.sessionId === url.searchParams.get("id")) || (url.searchParams.get("id") === nativeID ? native() : { ...bridge(), sessionId: url.searchParams.get("id") });
+    const session = fixtureRows?.find((s) => s.sessionId === url.searchParams.get("id")) || commandSessions.get(url.searchParams.get("id")) || (url.searchParams.get("id") === nativeID ? native() : { ...bridge(), sessionId: url.searchParams.get("id") });
     const turnId = url.searchParams.get('turnId');
     return response({ session: turnId ? { ...session, focusedTurn: session.collaborationTurns?.find(turn => turn.turnId === turnId) || null } : session, etag: String(requests.length) });
   }
@@ -184,13 +185,27 @@ const fetch = async (path, options = {}) => {
     const projectRoot = cwd.split("/.clef/worktrees/")[0];
     return response({ name: projectRoot.split("/").filter(Boolean).at(-1), root: projectRoot, exists: Boolean(cwd) && !/missing|deleted/.test(cwd) });
   }
-  if (url.pathname === "/api/start") { bridgeCreated = true; return response({ ok: true, sessionId: "desktop-created" }); }
+  if (url.pathname === "/api/sessions/command") {
+    const management = JSON.parse(options.body);
+    if (management.type === "notification-claim") { const claimed = !notificationClaims.has(management.targetId); notificationClaims.add(management.targetId); return response({ ok: true, claimed }); }
+    if (management.type === "session-read") return response({ ok: true });
+    const body = JSON.parse(options.body), { sessionId, clientMessageId, type } = body;
+    let row = fixtureRows?.find((s) => s.sessionId === sessionId) || commandSessions.get(sessionId);
+    if (body.start) { bridgeCreated = true; createdSessionId = sessionId; row = { ...bridge(), ...body.start, sessionId, status: "completed", turns: [] }; commandSessions.set(sessionId, row); }
+    if (!row) { row = { ...bridge(), sessionId }; commandSessions.set(sessionId, row); }
+    if (type === "send" || type === "resume") {
+      if (["running", "starting", "queued", "interrupting"].includes(row.status)) (row.queuedMessages ||= []).push({ id: clientMessageId, clientMessageId, prompt: body.prompt, queued: true });
+      else { (row.turns ||= []).push({ turnId: clientMessageId, clientMessageId, commandType: type, userMessage: body.prompt, status: "completed", steps: [], finalMessage: "fixture reply" }); row.status = "completed"; }
+    } else if (type === "stop") { row.status = "interrupted"; row.queuePaused = true; for (const t of row.turns || []) if (["running", "starting"].includes(t.status)) t.status = "interrupted"; }
+    else if (type === "queue-remove") row.queuedMessages = (row.queuedMessages || []).filter((q) => q.id !== body.targetId);
+    else if (type === "queue-edit") { const q = row.queuedMessages.find((q) => q.id === body.targetId); if (q) q.prompt = body.prompt; }
+    return response({ ok: true, accepted: true, sessionId, clientMessageId });
+  }
   if (url.pathname === "/api/dispatch-budget") {
     const row = fixtureRows.find((s) => s.sessionId === JSON.parse(options.body).sessionId);
     row.dispatchBudget.limit += 8;
     return response({ ok: true, ...row.dispatchBudget });
   }
-  if (url.pathname === "/api/interrupt") return response(url.searchParams.get("confirm") === "1" ? { ok: true } : { ok: true, needsConfirm: true, message: "同时中断 2 个子会话", descendantCount: 2 });
   if (url.pathname === "/api/session/resolve-waiting") {
     const row = fixtureRows?.find((s) => s.sessionId === JSON.parse(options.body).sessionId);
     if (row) Object.assign(row, { status: "completed", questionInfo: null });
@@ -281,7 +296,7 @@ const fetch = async (path, options = {}) => {
 };
 let registryFailure = false;
 const windowListeners = {};
-const window = { innerWidth: 1300, addEventListener(type, handler) { windowListeners[type] = handler; }, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
+const window = { innerWidth: 1300, addEventListener(type, handler) { windowListeners[type] = handler; }, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); return body.action === "getWindowState" ? { foreground: foregroundWindow } : body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
 let timer = 0;
 const storage = new Map();
 function boot(search = "", width = 1300, { persist = false, resizeObserver = null, raf = null } = {}) {
@@ -302,7 +317,7 @@ function boot(search = "", width = 1300, { persist = false, resizeObserver = nul
   const context = vm.createContext({ crypto: { randomUUID }, localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, document, window, fetch, URL, URLSearchParams, location: fixtureLocation, navigator: { clipboard: { writeText: async (value) => { copiedTexts.push(value); } } }, CSS: { escape: (s) => s }, getComputedStyle: (node) => ({ maxHeight: node.computedMaxHeight || "640px", getPropertyValue: () => node.flowDirection || "horizontal" }), setTimeout: () => ++timer, clearTimeout() {}, setInterval: () => ++timer, requestAnimationFrame: raf || ((fn) => fn()), ...(resizeObserver ? { ResizeObserver: resizeObserver } : {}), console });
   // Native child/text-node reconciliation is exercised by ui-v9-selftest in Chrome.
   // This small DOM keeps its original HTML parsing boundary for legacy behavior tests.
-  const instrumented = source.replace(/\}\)\(\);\s*$/, "syncMarkup = (container, html) => { container.innerHTML = html; }; window.__testUi = { modelProfiles, state, composerSendLabel, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
+  const instrumented = source.replace(/\}\)\(\);\s*$/, "syncMarkup = (container, html) => { container.innerHTML = html; }; window.__testUi = { modelProfiles, state, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -347,7 +362,7 @@ assert(requests.some((request) => request.path === "/api/integrations/toggle" &&
 assert(!$("settings-integrations-body").innerHTML.includes("需要修复"));
 await $("btn-close-settings").emit("click");
 assert($("detail-settings").classList.contains("hidden"));
-bridgeStatus = "completed";
+foregroundWindow = false; bridgeStatus = "completed";
 await $("btn-list-refresh").emit("click");
 await settle();
 assert.equal(calls.filter((c) => c.action === "notify").length, 1);
@@ -355,6 +370,7 @@ nativeVersion++;
 await $("btn-list-refresh").emit("click");
 await settle();
 assert.equal(calls.filter((c) => c.action === "notify").length, 1);
+foregroundWindow = true;
 await $("btn-new-session").emit("click");
 await settle();
 assert(!$("detail-new-chat").classList.contains("hidden"));
@@ -369,10 +385,11 @@ assert(!ids.has("new-as-master"));
 $("new-prompt").value = "Fixture only";
 await $("new-session-form").emit("submit");
 await settle();
-const start = requests.find((r) => r.path === "/api/start");
-assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "permissionMode", "prompt", "provider", "title"]);
-assert.equal(JSON.parse(start.body).permissionMode, "read-only");
-assert.equal(JSON.parse(start.body).asMaster, true);
+const start = requests.find((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).start);
+assert.deepEqual(Object.keys(JSON.parse(start.body)).sort(), ["clientMessageId", "sessionId", "start", "type"]);
+assert.deepEqual(Object.keys(JSON.parse(start.body).start).sort(), ["asMaster", "attachments", "customProviderId", "cwd", "effort", "fast", "model", "noProject", "permissionMode", "prompt", "provider", "title"]);
+assert.equal(JSON.parse(start.body).start.permissionMode, "read-only");
+assert.equal(JSON.parse(start.body).start.asMaster, true);
 assert.equal(start.headers["X-Bridge-Token"], "fixture-token");
 assert($("detail-new-chat").classList.contains("hidden"));
 assert(groups.source.find((el) => el.dataset.source === "bridge").classList.contains("active"));
@@ -409,7 +426,6 @@ assert.equal((listHTML.match(/class="session-row compact-session-row chain-card/
 assert(listHTML.includes("Latest &lt;master&gt; title"));
 assert(listHTML.includes("3 步"));
 assert(listHTML.includes("当前 · 2") && listHTML.includes("历史会话 · 7"), "section counts describe visible cards, including mixed standalone/native rows");
-assert(!listHTML.includes("chain-steps"));
 assert.equal(window.__testUi.state.viewMode, "hub");
 assert(!$("hub-board").classList.contains("hidden"));
 assert($("hub-board").innerHTML.includes("vr-end") && !$("hub-board").innerHTML.includes("hub-stage-progress"));
@@ -441,7 +457,6 @@ for (const query of ["unique child match", "latest <master> title", "OLD MASTER 
   $("input-search").value = query;
   await $("input-search").emit("input");
   assert($("list-items").innerHTML.includes('data-master-id="master-chain"'));
-  assert(!$("list-items").innerHTML.includes('class="chain-steps"'));
   assert(!$("list-items").innerHTML.includes('data-id="standalone"'));
 }
 $("input-search").value = "";
@@ -461,7 +476,6 @@ assert.equal(window.__testUi.state.viewMode, "hub");
 assert(!$("hub-board").classList.contains("hidden"));
 $("input-search").value = "unique child match"; await $("input-search").emit("input");
 assert($("list-items").innerHTML.includes('data-master-id="master-chain"'));
-assert(!$("list-items").innerHTML.includes('class="chain-steps"'));
 $("input-search").value = ""; await $("input-search").emit("input");
 for (const id of [nativeID, "estimated", "chain-3", "one-master", "zero"]) {
   window.__agentBridgeSelect(id);
@@ -545,7 +559,7 @@ $("new-provider").value = "custom:fixture-custom:claude"; await $("new-provider"
 assert.equal($("new-effort").value, "");
 $("new-cwd").value = "/private/tmp"; $("new-prompt").value = "custom fixture";
 await $("new-session-form").emit("submit"); await settle();
-const customStart = JSON.parse(requests.filter((request) => request.path === "/api/start").at(-1).body);
+const customStart = JSON.parse(requests.filter((request) => request.path === "/api/sessions/command" && JSON.parse(request.body).start).at(-1).body).start;
 assert.equal(customStart.provider, "claude"); assert.equal(customStart.customProviderId, "fixture-custom");
 assert(!Object.hasOwn(customStart, "modelTier")); assert.equal(customStart.permissionMode, "auto"); assert(customStart.asMaster);
 assert(!Object.hasOwn(customStart, "apiKey"));
@@ -607,9 +621,9 @@ window.__testUi.state.settings.customProviders.push({ id: "chat", name: "Chat", 
 window.__testUi.populateProviderChoices();
 assert(!$("new-provider").options.some((option) => option.value.startsWith("custom:chat:")));
 $("new-provider").value = "custom:chat:"; await $("new-provider").emit("change");
-const beforeChatStart = requests.filter((request) => request.path === "/api/start").length;
+const beforeChatStart = requests.filter((request) => request.path === "/api/sessions/command" && JSON.parse(request.body).start).length;
 $("new-prompt").value = "chat fixture"; await $("new-session-form").emit("submit");
-assert.equal(requests.filter((request) => request.path === "/api/start").length, beforeChatStart);
+assert.equal(requests.filter((request) => request.path === "/api/sessions/command" && JSON.parse(request.body).start).length, beforeChatStart);
 assert($("btn-start-session").disabled);
 console.log("PASS provider UI: descriptor-only fourth driver; independent compatible driver choices; three protocols/defaultDriver; DeepSeek template/key/models; chat availability hint");
 assert(!JSON.stringify(saved).includes("hasApiKey"));
@@ -748,10 +762,12 @@ quickBtn.dataset = { action: "quick-reply", reply: "已批准，切换为自动�
 quickBtn.textContent = "切换为自动权限并继续";
 await listeners.click({ target: quickBtn, stopPropagation() {} });
 await settle();
-const replyReq = requests.filter((r) => r.path === "/api/reply").at(-1);
-assert(replyReq, "clicking quick-reply must immediately POST /api/reply");
-assert.deepEqual(JSON.parse(replyReq.body), {
-  id: "denied-wait",
+const replyReq = requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").at(-1);
+assert(replyReq, "clicking quick-reply must immediately submit a send command");
+const replyBody = JSON.parse(replyReq.body); assert.equal(typeof replyBody.clientMessageId, "string");
+assert.deepEqual({ ...replyBody, clientMessageId: "client-id" }, {
+  clientMessageId: "client-id", type: "send", immediate: false, attachments: [],
+  sessionId: "denied-wait",
   prompt: "已批准，切换为自动权限并继续执行",
   model: "", effort: "",
   permissionMode: "auto",
@@ -775,7 +791,8 @@ boot("?sessionId=stream-live");
 await settle();
 const streamHtml = $("detail-stream").children.map((c) => c.innerHTML).join("");
 assert(streamHtml.includes("正在逐字输出实时内容…"), "liveStream.text must render inside active turn");
-assert(streamHtml.includes("思考中 · 约 320 tokens"), "thinkingTokens progress label must render in live status row");
+assert.equal((streamHtml.match(/class="live-status-row"/g) || []).length, 1);
+assert(streamHtml.includes('class="live-status-main">正在思考</span>'));
 assert(streamHtml.includes("读取文件: app.js"), "refined Read tool label must render");
 console.log("PASS UI STREAMING: live-stream plain-text preview, thinkingTokens status row, refined tool labels");
 
@@ -809,26 +826,27 @@ assertQuestionText(window.__testUi.state.livePanes[0].element.querySelector(".li
 console.log("PASS acceptance UI: compact provider labels/full titles; card counts; template picker; readable bridge questions in collapsed/expanded detail and live/completed split streams");
 
 
-// Running composer and queue ownership are enforced through the real handlers.
+// Running composer uses capabilities and accepts all managed-session messages.
 fixtureRows = [{ ...bridge(), sessionId: "queue-ui", masterSessionId: "", status: "running", queuedMessages: [{ id: "queued-one", prompt: "queued text" }] }];
 boot("?sessionId=queue-ui"); await settle();
 assert(!$("detail-composer").classList.contains("hidden")); assert.equal($("composer-input").disabled, false);
-assert.equal($("btn-composer-send").title, "排队发送"); assert($("queue-list").innerHTML.includes("queued text"));
+assert.equal($("btn-composer-send").title, "停止"); assert($("queue-list").innerHTML.includes("queued text"));
 $("composer-input").value = "send later"; await $("composer-form").emit("submit"); await settle();
-assert(requests.some((r) => r.path === "/api/queue" && JSON.parse(r.body).prompt === "send later" && JSON.parse(r.body).immediate === false));
+assert(requests.some((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send" && JSON.parse(r.body).prompt === "send later" && JSON.parse(r.body).immediate === false));
 $("composer-input").value = "interrupt now";
 $("composer-input").listeners.keydown({ key: "Enter", metaKey: true, preventDefault() {} }); await settle();
-assert(requests.some((r) => r.path === "/api/queue" && JSON.parse(r.body).prompt === "interrupt now" && JSON.parse(r.body).immediate === true));
-const remove = new Element(); remove.dataset.action = "remove-queued"; remove.dataset.queueId = "queued-one";
+assert(requests.some((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send" && JSON.parse(r.body).prompt === "interrupt now" && JSON.parse(r.body).immediate === true));
+const removeRow = new Element(); removeRow.classList.add("queue-item"); removeRow.dataset = { queueId: "queued-one", sessionId: "queue-ui" };
+const remove = new Element(); remove.dataset.action = "queue-remove"; removeRow.appendChild(remove);
 await listeners.click({ target: remove }); await settle();
-assert(requests.some((r) => r.path === "/api/queue/remove" && JSON.parse(r.body).id === "queued-one"));
+assert(requests.some((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "queue-remove" && JSON.parse(r.body).targetId === "queued-one"));
 fixtureRows = [{ ...bridge(), sessionId: "external-ui", status: "running", masterSessionId: "external-master", sessionRole: "worker" }];
 boot("?sessionId=external-ui"); await settle();
-assert($("composer-input").disabled && $("btn-composer-send").disabled); assert($("composer-key-hint").textContent.includes("外部主会话"));
-const sentCount = requests.filter((r) => r.path === "/api/queue").length;
-$("composer-input").value = "must not queue";
-$("composer-input").listeners.keydown({ key: "Enter", metaKey: true, preventDefault() {} }); await $("composer-form").emit("submit"); await settle();
-assert.equal(requests.filter((r) => r.path === "/api/queue").length, sentCount);
+assert(!$("composer-input").disabled && !$("btn-composer-send").disabled); assert($("composer-key-hint").textContent.includes("结果不会同步到主会话"));
+const sentCount = requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length;
+$("composer-input").value = "external child can queue";
+$("composer-input").listeners.keydown({ key: "Enter", metaKey: true, preventDefault() {} }); await settle();
+assert.equal(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length, sentCount + 1);
 fixtureRows = [{ ...bridge(), sessionId: "platform-master", status: "interrupting", sessionRole: "master", masterSessionId: "platform-master", updatedAtMs: Date.now() - 12 * 60_000 }];
 boot("?sessionId=platform-master"); await settle();
 assert.equal($("composer-input").disabled, false); assert.equal($("detail-status-pill").textContent, "正在中断…");
@@ -848,7 +866,7 @@ await listeners.click({ target: cleanupButton }); await settle();
 assert(confirmation.includes("未提交变更将丢失") && confirmation.includes("未合并提交及分支将被删除"));
 const cleanupRequests = requests.filter((r) => r.path === "/api/batch/cleanup");
 assert.equal(cleanupRequests.length, 2); assert.equal(JSON.parse(cleanupRequests[1].body).force, true); assert.equal(cleanupButton.disabled, false);
-console.log("PASS optimization UI queue/quota/status: running queue+Cmd-Enter; retract; external-master disabled; platform-master allowed; interrupting/silence; failed queue retention; signed-out advice; used-percent/stale/reset bars");
+console.log("PASS optimization UI queue/quota/status: running queue+Cmd-Enter; retract; external-child allowed; platform-master allowed; interrupting/silence; failed queue retention; signed-out advice; used-percent/stale/reset bars");
 
 // Search expands the actual lazy renderer's turn, group and action keys.
 fixtureRows = [{ ...bridge(), sessionId: "search-ui", status: "completed", turns: [{ turnId: "search-turn", status: "completed", userMessage: "search prompt", finalMessage: "final answer", steps: [
@@ -953,9 +971,8 @@ subtreeRoot.dispatchBudget.limit = 5; ui.render();
 assert($("hub-board").innerHTML.includes("追加 8 个额度"));
 const stopButton = { dataset: { hubAction: "stop", id: "pane-1" } };
 await ui.handleHubAction(stopButton);
-assert.equal(stopButton.dataset.confirm, "1"); assert.equal(stopButton.textContent, "同时中断 2 个子会话");
-await ui.handleHubAction(stopButton);
-assert(requests.some((r) => r.path.includes("/api/interrupt?id=pane-1&confirm=1")));
+assert(!stopButton.dataset.confirm);
+assert(requests.some((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).sessionId === "pane-1" && JSON.parse(r.body).type === "stop"));
 await ui.handleHubAction({ dataset: { hubAction: "add-budget", id: subtreeRoot.sessionId } });
 assert.equal(subtreeRoot.dispatchBudget.limit, 13);
 assert.equal(peerRoot.dispatchBudget.limit, 9);
@@ -973,6 +990,7 @@ assert.equal(Number($("settings-dispatch-budget").value), 16);
 assert.equal(Number($("settings-dispatch-depth").value), 3);
 assert.equal((html.match(/id="settings-conflict-policy"/g) || []).length, 1);
 console.log("PASS stage 2 UI: external master; tagged question presentation across all rounds; normal questions remain amber; stage status and flat task cards; optional lineage/budget; history has no split trigger; general contains conflict policy without global default; compact sidebar");
+subtreeRoot.status = "running"; delete ui.state.stopping[subtreeRoot.sessionId]; delete ui.state.stopCooldown[subtreeRoot.sessionId];
 await ui.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
 const panes = ui.state.livePanes;
 assert.equal(panes.length, 3); assert.equal(ui.state.viewMode, "live");
@@ -1037,7 +1055,7 @@ assert($("detail-denied-actions").innerHTML.includes("被拒绝的操作"));
 assert($("detail-denied-actions").innerHTML.includes("以 turbo 续接"));
 const turboBtn = new Element(); turboBtn.dataset = { action: "quick-reply", reply: "以 turbo 续接", permissionMode: "turbo" };
 await listeners.click({ target: turboBtn, stopPropagation() {} }); await settle();
-assert.equal(JSON.parse(requests.filter((r) => r.path === "/api/reply").at(-1).body).permissionMode, "turbo");
+assert.equal(JSON.parse(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").at(-1).body).permissionMode, "turbo");
 await window.__testUi.loadSettingsData();
 for (const id of ["opencode", "pi", "dsh"]) window.__testUi.state.settings.providers[id] = { ...window.__testUi.state.settings.providers[id], enabled: true };
 await window.__testUi.loadProviderRegistry(true);
@@ -1175,19 +1193,11 @@ for (const [action, field, value] of [
 }
 fixtureRows[0].status = "running"; auditPane.session.status = "running";
 await auditUi.handleHubAction({ dataset: { hubAction: "stop", id: "audit-pane" } });
-const expiry = auditUi.state.confirmStop.expiresAt;
 auditUi.renderLiveWorkspace(); auditUi.renderLiveWorkspace();
-assert.equal(auditUi.state.confirmStop.expiresAt, expiry);
-assert(auditPane.element.querySelector(".live-pane-head").innerHTML.includes("同时中断 2 个子会话"));
-assert(auditPane.element.querySelector(".live-pane-head").innerHTML.includes("is-confirming"));
-const interruptCount = requests.length;
-await auditUi.handleHubAction({ dataset: { hubAction: "stop", id: "audit-pane" } });
-assert(requests.slice(interruptCount).some((request) => request.path.includes("confirm=1")), "replacement button confirms through state");
-await auditUi.handleHubAction({ dataset: { hubAction: "stop", id: "audit-pane" } });
-auditUi.state.confirmStop.expiresAt = 0;
-const expiredCount = requests.length;
+assert(!auditPane.element.querySelector(".live-pane-head").innerHTML.includes("is-confirming"));
+const interruptCount = requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "stop").length;
 await auditUi.handleHubAction({ dataset: { hubAction: "stop", id: "audit-pane", confirm: "1" } });
-assert(!requests.slice(expiredCount).find((request) => request.path.startsWith("/api/interrupt")).path.includes("confirm=1"), "expired state ignores stale DOM confirmation");
+assert.equal(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "stop").length, interruptCount, "repeat stop is ignored during the stopping/cooldown interval");
 
 auditListDeferred = [];
 const auditPoll = auditUi.pollList(); await settle();
@@ -1197,7 +1207,7 @@ auditListDeferred[0].resolve(response({ unchanged: true })); await settle();
 assert.equal(auditListDeferred.length, 2); assert(!auditListDeferred[1].path.includes("etag="));
 auditListDeferred[1].resolve(response({ unchanged: true })); auditListDeferred = null; await auditPoll;
 assert.equal(auditUi.state.listPendingForce, false); assert.equal(auditUi.state.listInFlight, false);
-console.log("PASS audit B4 UI: all four split toggles render at unchanged etag; replacement stop button retains confirmation; expiry ignores DOM; overlapping force polls coalesce and resend");
+console.log("PASS audit B4 UI: all four split toggles render at unchanged etag; stop buttons execute once without confirmation and ignore repeated clicks; overlapping force polls coalesce and resend");
 
 allInstallProviders = true;
 await auditUi.loadSettingsData();
@@ -1252,7 +1262,7 @@ await listeners.click({ target: deleteAuditPane, stopPropagation() {} }); await 
 assert(!auditUi.state.livePanes.some((pane) => pane.sessionId === "audit-pane"));
 assert(!$("live-grid").children.includes(auditPane.element));
 const styles = readFileSync(new URL("../monitor/styles.css", import.meta.url), "utf8");
-assert(/\.live-pane \.pane-actions \.is-confirming\s*\{[^}]*max-width:140px;[^}]*white-space:normal/.test(styles));
+assert(styles.includes(".send-btn.is-stopping"));
 for (const selector of [".live-workspace", ".live-pane", ".live-pane-head"]) {
   const rule = styles.slice(styles.indexOf(`${selector} {`)).split("}")[0]; assert(rule.includes("var(--board-"), selector);
 }

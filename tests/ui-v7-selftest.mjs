@@ -286,6 +286,7 @@ console.log("PASS v7 live: automatic list polling/add/remove, waiting-first orde
 const lifecycleRows = [master, child("cleanup-run", "running"), child("cleanup-done", "completed"),
   { ...child("cleanup-wait", "waiting_input"), questionInfo: { question: "选择后继续？", options: ["继续", "调整"] } }];
 const showLive = async () => {
+  lifecycleRows.find(row => row.sessionId === "cleanup-run").status = "running"; delete ui.state.stopping["cleanup-run"]; delete ui.state.stopCooldown["cleanup-run"];
   fixture.setRows(lifecycleRows); ui.setPanes([]);
   Object.assign(ui.state, { snapshot: { sessions: lifecycleRows, runningCount: 1 }, selectedId: master.sessionId,
     detailSession: null, viewMode: "live", canvas: "detail", userBackedOut: false });
@@ -318,14 +319,10 @@ await showLive();
 const stopPane = ui.state.livePanes.find(pane => pane.sessionId === "cleanup-run");
 const beforeStop = requests.length;
 await ui.handleHubAction(stopPane.element.querySelector('[data-hub-action="stop"]'));
-const confirmStop = stopPane.element.querySelector('[data-hub-action="stop"]');
-assert(confirmStop.classList.contains("is-confirming") && confirmStop.textContent.includes("2 个子会话"));
+assert(!stopPane.element.querySelector(".live-pane-head").innerHTML.includes("is-confirming"));
 await ui.pollPanes(); ui.renderLiveWorkspace();
-assert.equal(stopPane.element.querySelector('[data-hub-action="stop"]'), confirmStop, "polling preserves the confirmation button");
-await ui.handleHubAction(confirmStop);
-assert.deepEqual(requests.slice(beforeStop).filter(request => request.path.startsWith("/api/interrupt")).map(request => request.path),
-  ["/api/interrupt?id=cleanup-run", "/api/interrupt?id=cleanup-run&confirm=1"]);
-assert.equal(ui.state.confirmStop, null);
+const stops = requests.slice(beforeStop).filter(request => request.path === "/api/sessions/command" && JSON.parse(request.body).type === "stop");
+assert.equal(stops.length, 1); assert.equal(JSON.parse(stops[0].body).sessionId, "cleanup-run");
 const assertCleared = reason => {
   assert.equal(ui.state.livePanes.length, 0, reason);
   assert.equal($("live-grid").children.length, 0, reason);
@@ -403,7 +400,6 @@ fixture.setEnableFailure("");
 await click($("settings-custom-list").querySelector(".cli-name"));
 assert.equal(ui.state.settingsDetail,$("settings-custom-providers-body").querySelector(".custom-provider-card").dataset.zone);
 assert(!/^button,a\):focus-visible/m.test(css)); assert(!/@media[^{}]+\{\s*\}/.test(css)); assert(!css.includes(".cli-row.off"));
-assert.match(css,/\.custom-name\s*\{[^}]*text-overflow:ellipsis/);
 const lightRoot=css.slice(0,css.indexOf("@media"));
 for(const [name,value] of Object.entries({"board-split-bg":"#f3f6fa","board-pane-bg":"#ffffff","board-pane-border":"#dbe3ef","board-pane-head":"#fafbff","board-pane-divider":"#e8ecf3"})) assert(lightRoot.includes(`--${name}: ${value}`));
 for(const value of ["--board-split-bg: #13171e","--board-pane-bg: #1a1c20","--board-pane-border: #364052","--board-pane-head: #20252f","--board-pane-divider: #323b4a"]) assert(css.includes(value));

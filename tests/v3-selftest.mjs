@@ -346,6 +346,8 @@ async function exerciseWorker(preflightError = "") {
   const child = new EventEmitter(), stdout = new EventEmitter(), stderr = new EventEmitter();
   child.stdout = {}; child.stderr = {}; child.stdin = { end() {}, on() {} };
   const log = [], events = [], states = []; let metadata = {}, spawns = 0;
+  let terminal;
+  const finished = new Promise((resolve) => { terminal = resolve; });
   const escapedSecret = 'sk-escaped"\\secret';
   const noop = () => {};
   const exit = new Error("fixture exit");
@@ -357,9 +359,10 @@ async function exerciseWorker(preflightError = "") {
     resolvePermissionMode, normalizeProvider: (p) => p, getAdapter: () => codex,
     readLiveState: () => null, appendLog: (_, text) => log.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
     snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+    beginCheckpoint: noop, finishCheckpoint: noop,
     classifyStopCause: () => null, cliAuth: { clearCache: noop },
     ensureDirs: noop, truncateText: store.truncateText, classifyFinalMessageQuestion: store.classifyFinalMessageQuestion,
-    appendEvent: (_, event) => events.push(event), writeLiveState: (_, state) => states.push(state),
+    appendEvent: (_, event) => events.push(event), writeLiveState: (_, state) => { states.push(state); if (["completed", "failed", "interrupted", "waiting_input"].includes(state.status)) terminal(); },
     upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; }, getSessionMeta: () => metadata,
     prepareWorkerCommand: async () => { if (preflightError) throw new Error(preflightError); return { cmdSpec: { bin: "fixture", args: [], cwd: root, stdinText: null, sandbox: "workspace-write" }, childEnv: { AGENT_BRIDGE_CUSTOM_API_KEY: secret }, secrets: [secret, escapedSecret] }; },
     spawn: () => { spawns++; return child; }, createInterface: ({ input }) => input === child.stdout ? stdout : stderr,
@@ -372,6 +375,7 @@ async function exerciseWorker(preflightError = "") {
     stderr.emit("line", `CLI stderr ${secret}`);
     stdout.emit("line", JSON.stringify({ type: "turn.completed", usage: {} }));
     try { child.emit("close", 0, null); } catch (error) { if (error !== exit) throw error; }
+    await finished;
     const persisted = JSON.stringify({ metadata, events, states, log });
     assert(!persisted.includes(secret) && !persisted.includes(escapedSecret) && !persisted.includes(JSON.stringify(escapedSecret).slice(1, -1)));
     assert(persisted.includes("[REDACTED]"));
@@ -442,8 +446,12 @@ try {
     const fork = await startWorkerSession({ sessionId: started.sessionId, prompt: "fork", title: "fork", fork: true, permissionMode: "read-only" });
     assert(fork.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).mode, "fork"); assert.equal(jobs.at(-1).role, "master");
     assert(!JSON.stringify(readSessionsIndex()).includes(secret));
-    // While live is still `starting`, HTTP /api/reply must reject with 409; once completed, it succeeds.
-    assert.equal((await post("/api/reply", { id: started.sessionId, prompt: "http busy" })).status, 409);
+    // Busy replies are durably accepted into the shared command queue.
+    store.writeLiveState(started.sessionId, { ...store.readLiveState(started.sessionId), pid: null });
+    const busyReply = await post("/api/reply", { id: started.sessionId, prompt: "http busy" });
+    assert.equal(busyReply.status, 200); assert.equal((await busyReply.json()).queued, true);
+    const queuedId = store.readQueuedMessages(started.sessionId).find((q) => q.prompt === "http busy").id;
+    assert.equal((await post("/api/queue/remove", { sessionId: started.sessionId, id: queuedId })).status, 200);
     store.writeLiveState(started.sessionId, { ...store.readLiveState(started.sessionId), status: "completed" });
     store.upsertSessionMeta(started.sessionId, { status: "completed" });
     const httpReply = await post("/api/reply", { id: started.sessionId, prompt: "http fixture", fork: true });
@@ -736,6 +744,8 @@ const wChild = new EE(), wLines = new EE();
 wChild.stderr = new EE(); wChild.stdout = new EE(); wChild.stdin = { end() {}, on() {} };
 const appendedEvs = [], liveWrites = [], stdoutLogs = [];
 const pendingTimers = [];
+let streamTerminal;
+const streamFinished = new Promise((resolve) => { streamTerminal = resolve; });
 await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   process: { argv: ["node", "worker", "j"], env: {}, pid: 99, on() {}, exit() {}, stdout: { write: (s) => stdoutLogs.push(s) }, stderr: { write() {} } },
   console: { log() {}, error() {} }, spawn: () => wChild, createInterface: ({ input }) => input === wChild.stdout ? wLines : new EE(),
@@ -745,8 +755,9 @@ await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   normalizeProvider: () => "claude", getAdapter: () => ({ descriptor: claude.descriptor, parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
   readLiveState: () => null, appendLog: (_, text) => stdoutLogs.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
   snapshotDescendants: () => [], signalSnapshot() {}, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+  beginCheckpoint() {}, finishCheckpoint() {},
   classifyStopCause: () => null, cliAuth: { clearCache() {} },
-  ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => liveWrites.push(JSON.parse(JSON.stringify(st))),
+  ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => { liveWrites.push(JSON.parse(JSON.stringify(st))); if (["completed", "failed", "interrupted"].includes(st.status)) streamTerminal(); },
   launchNextBatchTasks() {}, getSessionMeta: () => ({}), upsertSessionMeta() {},
   truncateText: (v, n) => String(v || "").slice(0, n), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
   batchPath() {}, logPath() {}, readJsonSafe() {}, atomicWriteJson() {}, withDirLock: (_, fn) => fn(),
@@ -762,6 +773,7 @@ assert(stdoutLogs.every((s) => !s.includes("stream_event")), "stream_event must 
 const streamWrite = liveWrites.at(-1);
 assert(streamWrite.stream && streamWrite.stream.text.includes("[REDACTED]") && !streamWrite.stream.text.includes("sk-split-secret-9999"), "split secrets must be redacted in live.stream");
 wChild.emit("close", 0, null);
+await streamFinished;
 // Any remaining timer must be cleared and never overwrite finalized status
 assert(pendingTimers.every((t) => t.cleared || t.fn() === undefined));
 assert.equal(liveWrites.at(-1).stream, null);

@@ -63,6 +63,7 @@ export function mergedWorkerMcpFile(cwd, writable, repoCwd = "") {
 export function buildCommand({
   mode = "new",
   nativeSessionId = "",
+  forkNativeMessageId = "",
   prompt,
   cwd,
   title = "",
@@ -95,6 +96,8 @@ export function buildCommand({
 
   if (mode === "resume" && nativeSessionId) {
     args.push("--resume", nativeSessionId);
+  } else if (mode === "fork" && nativeSessionId) {
+    args.push("--resume", nativeSessionId, "--fork-session", ...(forkNativeMessageId ? ["--resume-session-at", forkNativeMessageId] : []));
   } else if (title) {
     args.push("-n", title);
   }
@@ -647,7 +650,8 @@ export const descriptor = {
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
     extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
   customProtocols: ["anthropic"],
-  capabilities: { fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
+  residentTransport: "stream-json",
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
     permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
   normalizeProfile: (src, defaults) => {
     const guard = src.proxyGuard || {};

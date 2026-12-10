@@ -559,12 +559,13 @@ const integration = {
 };
 
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.antigravity, resolveBin: resolveAgyBin,
   id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#138a64", binEnv: "CLEF_AGY_BIN", binName: "agy",
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: [],
-  capabilities: { fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
     permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
   preflight: () => checkAgyVersion(),
   mergeUsage: (previous, raw) => ({ rawUsage: raw || previous?.rawUsage || null }),

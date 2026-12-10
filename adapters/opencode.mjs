@@ -111,13 +111,14 @@ const integration = {
   },
 };
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.opencode, resolveBin: resolveOpenCodeBin,
   id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#8058c7", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
-  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
-  successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
+  successRule: "exitCode", interruptSignal: "SIGINT", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
   takeoverCommand, terminalArgs: (spec) => [
     ...(spec.args.includes("-s") ? ["-s", spec.args[spec.args.indexOf("-s") + 1]] : []),

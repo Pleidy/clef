@@ -203,12 +203,15 @@ try {
     window.__panePolls=0;window.__pollFetch=window.fetch;
     window.fetch=async (...args)=>{const response=await window.__pollFetch(...args);if(String(args[0]).startsWith('/api/session?'))window.__panePolls++;return response;};
   })()`);
-  await waitFor("window.__panePolls>=5");
+  const pushedId = await evaluate("document.querySelector('.live-pane[data-status=running]').dataset.paneKey");
+  store.appendEvent(pushedId, { type: "message", turnId: "turn", text: "SSE incremental fixture output" });
+  await waitFor("[...document.querySelectorAll('.live-pane-stream')].some(n=>n.textContent.includes('SSE incremental fixture output'))");
+  assert.equal(await evaluate("window.__panePolls"), 0, "connected SSE replaces pane GET polling");
   assert(await evaluate("document.querySelectorAll('.live-pane')[1]===window.__paneKept && window.__paneKept.querySelector('.live-pane-stream').firstElementChild===window.__paneStreamKept"));
   assert(await evaluate(`document.querySelector('.live-pane .open-session')===window.__headKept &&
     document.querySelector('.live-pane[data-status=running] [data-hub-action=stop]')===window.__stopKept && window.__stopKept.disabled &&
     document.querySelector('.live-pane textarea')===window.__answerKept && document.activeElement===window.__answerKept &&
-    window.__answerKept.value==='保持输入与选区' && window.__answerKept.selectionStart===1 && window.__answerKept.selectionEnd===4`), "polling preserves header controls, disabled state, input focus and selection");
+    window.__answerKept.value==='保持输入与选区' && window.__answerKept.selectionStart===1 && window.__answerKept.selectionEnd===4`), "SSE preserves header controls, disabled state, input focus and selection");
   await evaluate("window.fetch=window.__pollFetch;window.__stopKept.disabled=false;window.__answerKept.blur();document.querySelector('.live-pane [data-action=question-other]').click()");
   const paneScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
   mkdirSync(join(fixtureRoot, "screenshots"), { recursive: true });
@@ -342,11 +345,11 @@ try {
   await waitFor("document.getElementById('new-cwd').value === '/private/tmp'");
   assert(await evaluate("!document.getElementById('new-driver') && !document.getElementById('new-task-mode') && !document.getElementById('new-as-master')"));
   assert(await evaluate("(() => {const row=document.querySelector('.new-chat-toolbar');return row.children[1].classList.contains('permission-picker') && row.children[3].classList.contains('provider-picker') && row.children[4].classList.contains('model-picker') && row.children[5].classList.contains('effort-picker');})()"));
-  // Intercept /api/start in the page: exercise form serialization without starting any worker.
-  await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/start'){window.__startBody=JSON.parse(opts.body); return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='read-only'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
+  // Intercept the new-session command in the page: exercise form serialization without starting any worker.
+  await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/sessions/command'&&JSON.parse(opts.body).start){window.__startBody=JSON.parse(opts.body).start; return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='read-only'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
   await waitFor("Boolean(window.__startBody)");
   const startBody = await evaluate("window.__startBody");
-  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "customProviderId", "cwd", "effort", "fast", "model", "permissionMode", "prompt", "provider", "title"]);
+  assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "attachments", "customProviderId", "cwd", "effort", "fast", "model", "noProject", "permissionMode", "prompt", "provider", "title"]);
   assert.equal(startBody.permissionMode, "read-only");
   assert.equal(startBody.asMaster, true);
   assert.equal(startBody.cwd, "/private/tmp");
@@ -439,14 +442,14 @@ try {
   await evaluate(`localStorage.setItem('clef.newSession.lastUsed',JSON.stringify({cwd:${JSON.stringify(join(projectDir,'.clef/worktrees/deleted'))}}))`);
   await cdp("Page.navigate", {url:`http://127.0.0.1:${port}/?sessionId=${desktopId}`});
   await waitFor("document.getElementById('switcher-title')?.textContent.includes('Hi,你能为我做什么') && document.querySelector('.turn-interrupted')");
-  assert(await evaluate("document.querySelector('#detail-provider-mark .provider-mark-codex')!==null && !document.getElementById('detail-meta').textContent.includes('→') && !document.getElementById('composer-hint').textContent.includes('直连子会话') && document.getElementById('composer-input').placeholder==='给 Codex 发消息…' && document.getElementById('btn-composer-send').title==='发送'"));
-  assert(await evaluate("document.getElementById('detail-stream').textContent.includes('用时 3分07秒') && document.getElementById('detail-stream').textContent.includes('已中断') && !document.querySelector('#detail-stream .live-elapsed')"));
+  assert(await evaluate("document.querySelector('#detail-provider-mark .provider-mark-codex')!==null && !document.getElementById('detail-meta').textContent.includes('→') && !document.getElementById('composer-hint').textContent.includes('直连子会话') && document.getElementById('composer-input').placeholder==='向此会话发送追问…' && document.getElementById('btn-composer-send').title==='继续'"));
+  assert(await evaluate("document.getElementById('detail-stream').textContent.includes('用时 3 分 07 秒') && document.getElementById('detail-stream').textContent.includes('已停止') && !document.querySelector('#detail-stream .live-elapsed')"));
   await evaluate("document.getElementById('btn-switcher').click()");
   assert(await evaluate("!document.querySelector('.switcher-opt[data-id=v8-desktop-master] .switcher-opt-sub').textContent.includes('→')"));
-  await evaluate("document.getElementById('btn-switcher').click();window.__replyCalls=[];window.__replyFetch=window.fetch;window.fetch=(url,options)=>{if(url==='/api/reply'){window.__replyCalls.push(JSON.parse(options.body));return Promise.resolve(new Response(JSON.stringify({ok:true}),{headers:{'Content-Type':'application/json'}}));}return window.__replyFetch(url,options);};const input=document.getElementById('composer-input');input.value='检查脚本';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()");
+  await evaluate("document.getElementById('btn-switcher').click();window.__replyCalls=[];window.__replyFetch=window.fetch;window.fetch=(url,options)=>{if(url==='/api/sessions/command'&&JSON.parse(options.body).type==='send')window.__replyCalls.push(JSON.parse(options.body));return window.__replyFetch(url,options);};const input=document.getElementById('composer-input');input.value='检查脚本';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()");
   await cdp("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r"});
   await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
-  await waitFor("window.__replyCalls.length===1 && !document.getElementById('btn-composer-send').disabled");
+  await waitFor("window.__replyCalls.length===1 && document.getElementById('detail-status-pill').textContent==='已完成'");
   assert.equal(await evaluate("document.getElementById('btn-composer-send').title"),"发送");
   await evaluate("window.fetch=window.__replyFetch");
   const desktopCapture=await cdp("Page.captureScreenshot",{format:"png"});
@@ -457,8 +460,8 @@ try {
   store.upsertSessionMeta(desktopId,{status:"running",activeTurnId:"chat-3",turnStartedAtMs:liveStarted,updatedAtMs:Date.now()});
   store.appendEvent(desktopId,{type:"turn_start",turnId:"chat-3",prompt:"继续检查",ts:liveStarted,runId:"chat-v8-live"});
   assert(store.writeLiveState(desktopId,{...store.readLiveState(desktopId),status:"running",turnId:"chat-3",pid:desktopWorker.pid,turnStartedAtMs:liveStarted,updatedAtMs:Date.now(),completedAtMs:null,currentStep:{kind:"thinking",label:"思考中",startedAtMs:Date.now()}},{allowNewTurn:true}));
-  await waitFor("document.querySelectorAll('#detail-stream .live-elapsed').length===1 && document.getElementById('detail-stream').textContent.includes('思考中')");
-  assert(await evaluate("!document.querySelector('.live-status-row .live-elapsed') && document.querySelectorAll('#detail-content .live-elapsed').length===1"));
+  await waitFor("document.querySelectorAll('#detail-stream .live-elapsed').length===1 && document.getElementById('detail-stream').textContent.includes('正在思考')");
+  assert(await evaluate("!!document.querySelector('.live-status-row .live-elapsed') && document.querySelectorAll('#detail-content .live-elapsed').length===1"));
   const runningCapture=await cdp("Page.captureScreenshot",{format:"png"});
   writeFileSync(join(fixtureRoot,"screenshots/ui-v8-desktop-running.png"),Buffer.from(runningCapture.data,"base64"));
   await evaluate("document.getElementById('btn-new-session').click()");

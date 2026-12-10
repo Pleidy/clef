@@ -81,7 +81,7 @@ try {
     if (profile.protocol === "anthropic") { assert.equal(invocation.headers["x-api-key"], key); assert.equal(invocation.body.max_tokens, 4096); assert.equal(invocation.body.output_config.effort, "low"); }
     else { assert.equal(invocation.headers.authorization, `Bearer ${key}`); assert.equal(profile.protocol === "openai-chat" ? invocation.body.reasoning_effort : invocation.body.reasoning.effort, "low"); }
     const meta = store.getSessionMeta(id);
-    assert.equal(meta.nativeSessionId, null); assert.equal(meta.cwd, ""); assert.equal(meta.permissionMode, "chat"); assert(!meta.dispatchAllowed);
+    assert.equal(meta.nativeSessionId, null); assert(meta.noProject && meta.cwd.startsWith(join(process.env.CLEF_HOME, "scratch") + "/")); assert.equal(meta.permissionMode, "chat"); assert(!meta.dispatchAllowed);
     assert.equal(meta.usage.total, 25); assert.equal(meta.usage.input, 20); assert.equal(meta.usage.output, 5); assert.equal(meta.usage.cacheRead, 3);
     assert.equal(meta.usage.reasoning, profile.protocol === "anthropic" ? null : 2);
     assert.equal(statSync(direct.directHistoryPath(id)).mode & 0o777, 0o600);
@@ -100,7 +100,7 @@ try {
   const profile = profiles[2];
   const start = async (prompt) => { const r = await post("/api/start", { customProviderId: profile.id, prompt, model: "fixture-model" }); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.sessionId; };
   const held = await start("hold"); await until(() => Boolean(store.readLiveState(held)?.stream));
-  assert(!store.readLiveState(held).pid); assert(!store.canQueueSession(store.getSessionMeta(held)));
+  assert(!store.readLiveState(held).pid); assert(store.canQueueSession(store.getSessionMeta(held)));
   assert.equal((await post(`/api/interrupt?id=${held}`, {})).status, 200); await complete(held); await until(() => aborted);
   assert.equal(store.readLiveState(held).status, "interrupted");
   assert.equal((await post("/api/reply", { id: held, prompt: "after stop" })).status, 200); await complete(held);

@@ -78,7 +78,9 @@ try {
   assert.equal(statSync(store.workspaceLedgerPath(runner.resolveWorktreeRoot(fifoDir))).mode & 0o777, 0o600);
   assert(second.waitCommand.includes(`${second.sessionId}:${second.turnId}`)); assert(runner.isTurnActive(store.readLiveState(second.sessionId)).active);
   assert.equal(store.deleteBridgeSession(second.sessionId), false);
-  assert.equal((await post("/api/reply", { id: second.sessionId, prompt: "duplicate" })).status, 409);
+  const queuedReply = await post("/api/reply", { id: second.sessionId, prompt: "queued follow-up" });
+  assert.equal(queuedReply.status, 200); assert.equal(queuedReply.data.queued, true);
+  assert.equal((await post("/api/queue/remove", { sessionId: second.sessionId, id: queuedReply.data.item.id })).status, 200);
   assert.equal((await post(`/api/delete?id=${second.sessionId}`, {})).status, 409);
   await post("/api/clear-history", {}); assert(store.getSessionMeta(second.sessionId));
   const detail = await buildSingleDetail(second.sessionId); assert.equal(detail.session.currentStep.label, "排队等待工作区释放");

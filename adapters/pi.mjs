@@ -98,12 +98,13 @@ const integration = {
   },
 };
 export const descriptor = {
+  residentTransport: "rpc",
   install: CLI_INSTALL.pi, resolveBin: resolvePiBin,
   id: "pi", order: 50, aliases: [], label: "pi", color: "#be4b83", binEnv: "CLEF_PI_BIN", binName: "pi", experimental: true,
   catalog: { models: [""], efforts: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
-  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "token", permissionModes: PERMISSION_MODES },
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "token", permissionModes: PERMISSION_MODES },
   successRule: "resultEvent", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
   takeoverCommand, terminalArgs: (spec) => spec.args.slice(3), loginCommand: () => quoteShell(resolvePiBin()), loginTitle: "pi 登录（进入后使用 /login）", authProbe, listModels, integration,

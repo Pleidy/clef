@@ -20,21 +20,29 @@ import {
   resolveWaitingSession,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS, normalizeProvider } from "../adapters/index.mjs";
-import { readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
+import { renameSession, readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
 import { viewSession } from "../core/view.mjs";
 import { waitForTargets, waitProgressMessage } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
 import { loginShellEnv } from "../core/shell.mjs";
+import { readLease } from "../core/session-runtime.mjs";
 
 void loginShellEnv().catch(() => {});
 const CALLER = process.env.AGENT_BRIDGE_CALLER || "cli";
 const PINNED_MASTER_SESSION =
   process.env.AGENT_BRIDGE_ROLE === "master" ? String(process.env.AGENT_BRIDGE_MASTER_SESSION || "").trim() : "";
 const ACTOR_ID = process.env.CLEF_SESSION_ID || "";
-const ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
-const ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
+let ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
+let ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
   turnId: process.env.CLEF_TURN_ID || ACTOR_META?.activeTurnId } : null;
-const READ_ONLY = process.env.CLEF_READ_ONLY === "1" || Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
+let READ_ONLY = process.env.CLEF_READ_ONLY === "1" || Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
+function refreshHostActor() {
+  if (process.env.CLEF_SESSION_HOST !== "1" || !ACTOR_ID) return;
+  const lease = readLease(ACTOR_ID);
+  ACTOR_META = getSessionMeta(ACTOR_ID);
+  ACTOR = { sessionId: ACTOR_ID, rootSessionId: ACTOR_META?.rootSessionId, turnId: ACTOR_META?.activeTurnId };
+  READ_ONLY = !lease || lease.owner !== "chat" || String(lease.generation) !== process.env.CLEF_HOST_GENERATION || ACTOR_META?.permissionMode === "read-only";
+}
 let externalMasterSessionId = "";
 const resolveMasterSessionId = (raw) => ACTOR_META?.masterSessionId || ACTOR?.sessionId || PINNED_MASTER_SESSION || raw || "";
 
@@ -670,7 +678,7 @@ async function callTool(id, name, a = {}, meta = {}) {
       if (ownErr) return textResult(id, ownErr, true);
       const meta = getSessionMeta(a.session_id) || findSessionByNativeId(a.session_id);
       if (!meta) return textResult(id, `找不到会话：${a.session_id}`, true);
-      upsertSessionMeta(meta.sessionId, { title: String(a.title).trim() });
+      renameSession(meta.sessionId, String(a.title));
       return textResult(id, `已重命名会话 ${meta.sessionId} → ${String(a.title).trim()}`);
     }
 
@@ -720,6 +728,7 @@ async function callTool(id, name, a = {}, meta = {}) {
 }
 
 async function handle(msg) {
+  refreshHostActor();
   const { id, method, params } = msg;
   if (id === undefined) return;
   switch (method) {

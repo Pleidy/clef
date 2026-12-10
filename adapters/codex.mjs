@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
  */
 
 import {
-  chmodSync, writeFileSync,
+  chmodSync, writeFileSync, copyFileSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -22,7 +22,7 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { APP_ROOT, normalizeProviderBaseUrl, configWritePath } from "../core/store-base.mjs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
@@ -30,6 +30,7 @@ import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
 const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
 export const BRIDGE_CODEX_HOME = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
+export const API_KEY_CODEX_HOME = join(BRIDGE_CODEX_HOME, "api-key");
 export function tomlString(value) {
   return JSON.stringify(String(value)).replace(/\u007f/g, "\\u007f").replace(//g, "\\u007f");
 }
@@ -71,6 +72,41 @@ export function ensureBridgeCodexHome() {
   return BRIDGE_CODEX_HOME;
 }
 
+/** API providers inherit portable configuration, MCPs and skills, never ChatGPT
+ * credentials or the account's connector cache. Keep the official home intact. */
+export function ensureApiKeyCodexHome(nativeSessionId = "") {
+  mkdirSync(API_KEY_CODEX_HOME, { recursive: true, mode: 0o700 });
+  const source = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => existsSync(join(home, "config.toml")));
+  const config = source ? readFileSync(join(source, "config.toml"), "utf8") : "";
+  // Set the flag inside its table; a top-level dotted key would conflict with
+  // an existing [features] table. Other features and all user MCPs are retained.
+  let inFeatures = false, foundFeatures = false;
+  const lines = config.split("\n").filter((line) => {
+    if (/^\s*\[/.test(line)) { inFeatures = /^\s*\[features\]\s*(?:#.*)?$/.test(line); foundFeatures ||= inFeatures; }
+    return !(inFeatures && /^\s*apps\s*=/.test(line)) && !/^\s*features\.apps\s*=/.test(line);
+  });
+  if (foundFeatures) lines.splice(lines.findIndex((line) => /^\s*\[features\]\s*(?:#.*)?$/.test(line)) + 1, 0, "apps = false");
+  else lines.push("", "[features]", "apps = false");
+  const target = join(API_KEY_CODEX_HOME, "config.toml"), text = lines.join("\n");
+  if (!existsSync(target) || readFileSync(target, "utf8") !== text) writeFileSync(target, text, { mode: 0o600 });
+  for (const name of ["AGENTS.md", "skills", "rules", "plugins"]) {
+    const from = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].map((home) => join(home, name)).find(existsSync);
+    if (from && !existsSync(join(API_KEY_CODEX_HOME, name))) symlinkSync(from, join(API_KEY_CODEX_HOME, name));
+  }
+  // Existing proxy threads were created in the shared official home. Copy only
+  // this thread's rollout on first use; never copy its account cache/database.
+  const rollout = findCodexRolloutPath(nativeSessionId);
+  if (rollout && !rollout.startsWith(API_KEY_CODEX_HOME + "/")) {
+    const fromHome = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => rollout.startsWith(home + "/"));
+    for (const file of fromHome ? findCodexRolloutPaths(nativeSessionId, rollout) : []) {
+      const destination = join(API_KEY_CODEX_HOME, relative(fromHome, file));
+      if (!existsSync(destination)) { mkdirSync(dirname(destination), { recursive: true }); copyFileSync(file, destination); }
+    }
+    rolloutPathCache.delete(nativeSessionId);
+  }
+  return API_KEY_CODEX_HOME;
+}
+
 export const resolveCodexBin = (context) => resolveCliBin("codex", "CLEF_CODEX_BIN", context);
 
 export function isCodexInternalHook(cmdText) {
@@ -98,7 +134,7 @@ export function buildCommand({
   const usedModel = model;
   const usedEffort = effort;
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
-  const codexHome = ensureBridgeCodexHome();
+  const codexHome = customProvider ? ensureApiKeyCodexHome(nativeSessionId) : ensureBridgeCodexHome();
 
   void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
   const isMaster = allowMasterOrchestration && role === "master" && permission !== "read-only";
@@ -131,7 +167,7 @@ export function buildCommand({
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',
       ...(sb === "workspace-write" ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
     ]),
-    ...(customProvider ? customProviderConfig(customProvider) : []),
+    ...(customProvider ? ["-c", "features.apps=false", ...customProviderConfig(customProvider)] : []),
     ...(usedModel ? ["-m", usedModel] : []),
     ...(usedEffort ? ["-c", `model_reasoning_effort=${tomlString(usedEffort)}`] : []),
   ];
@@ -201,6 +237,7 @@ export function parseStreamLine(raw, ctx) {
     if (it.type === "command_execution") {
       const cmd = String(it.command || "");
       if (isCodexInternalHook(cmd)) return out;
+      const denied = it.status === "declined" || it.status === "denied";
       out.push({
         type: "action",
         id: it.id,
@@ -209,7 +246,9 @@ export function parseStreamLine(raw, ctx) {
         detail: cmd,
         output: truncateText(it.aggregated_output || "", 1500),
         exitCode: it.exit_code ?? null,
-        status: it.exit_code && it.exit_code !== 0 ? "error" : "completed",
+        denied,
+        durationMs: it.durationMs,
+        status: denied ? "denied" : it.status === "failed" || it.exit_code && it.exit_code !== 0 ? "error" : "completed",
       });
     } else if (it.type === "file_change") {
       const changes = Array.isArray(it.changes) ? it.changes : [];
@@ -284,7 +323,8 @@ export function parseStreamLine(raw, ctx) {
 
 export function takeoverCommand(nativeSessionId, cwd, legacy = false, { desktop = false } = {}) {
   if (!nativeSessionId) return "";
-  const home = desktop ? join(BRIDGE_ROOT, "codex-home") : BRIDGE_CODEX_HOME;
+  const rollout = findCodexRolloutPath(nativeSessionId);
+  const home = rollout?.startsWith(API_KEY_CODEX_HOME + "/") ? API_KEY_CODEX_HOME : desktop ? join(BRIDGE_ROOT, "codex-home") : BRIDGE_CODEX_HOME;
   const cmd = `${legacy ? "" : `CODEX_HOME=${quoteShell(home)} `}codex resume ${quoteShell(nativeSessionId)}`;
   return cwd ? `cd ${quoteShell(cwd)} && ${cmd}` : cmd;
 }
@@ -304,6 +344,8 @@ export function findCodexRolloutPath(nativeSessionId) {
   if (cached && existsSync(cached)) return cached;
 
   const stack = [
+    join(API_KEY_CODEX_HOME, "sessions"),
+    join(API_KEY_CODEX_HOME, "archived_sessions"),
     join(BRIDGE_CODEX_HOME, "sessions"),
     join(BRIDGE_CODEX_HOME, "archived_sessions"),
     join(USER_CODEX_HOME, "sessions"),
@@ -468,6 +510,7 @@ function applyRolloutRecord(entry, rec) {
           : null;
 
       if (item.type === "UserMessage" || item.type === "userMessage") {
+        if (!t.clientUserMessageId) t.clientUserMessageId = item.client_id || item.clientId;
         const text = extractContentText(item.content);
         const imgs = extractContentImages(item.content);
         for (const im of imgs) {
@@ -813,7 +856,8 @@ export const descriptor = {
     efforts: ["", "low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: DEFAULT_CODEX_MODEL, defaultEffort: DEFAULT_CODEX_EFFORT },
   defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
   customProtocols: ["openai-responses"],
-  capabilities: { fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
+  residentTransport: "app-server",
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
     permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
   liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
   preflight, prepareEnv,
