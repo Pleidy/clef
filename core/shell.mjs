@@ -67,8 +67,9 @@ export function cliExecutionEnv(parent = process.env) {
       env.PATH = [...new Set([...(env.PATH || "").split(":"), ...originalEnv.PATH.split(":")].filter(Boolean))].join(":");
     }
   }
-  // Wrappers using /usr/bin/env need the same runtime directories as discovery.
-  env.PATH = cliSearchDirs({ env, home: env.HOME || homedir() }).join(":");
+  // Give user CLI wrappers their runtime directories. A caller supplying a
+  // self-contained environment without HOME owns its entire search path.
+  if (env.HOME || parent === process.env) env.PATH = cliSearchDirs({ env, home: env.HOME || homedir() }).join(":");
   return { ...withEnvProxy(env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 }
 
