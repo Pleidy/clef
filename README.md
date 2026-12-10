@@ -24,7 +24,9 @@ A local orchestrator, MCP server and macOS app that lets one AI session dispatch
 
 | | |
 | --- | --- |
-| **Six executors, one interface** | Codex, Claude Code, Antigravity (`agy`), OpenCode, pi and dsh share one session model, permission modes and MCP tools. |
+| **Six executors, one interface** | Codex, Claude Code, Antigravity (`agy`), OpenCode, pi and dsh share one session model, permission levels and MCP tools. |
+| **Resident chats** | Each chat keeps one CLI process on its native protocol, so you can steer mid-turn, approve in place and undo any turn. |
+| **Delegate by asking** | Say *「让 opencode 写…」* or type `@opencode` in a chat; the work goes to a sub-session with your words unchanged. |
 | **Zero-token waiting** | Workers run detached; the master blocks on one `agent_wait` call and wakes when results are ready. |
 | **Live collaboration board** | Every round becomes a flow graph: who is doing what, for how long, at what cost, and what needs your decision. |
 | **Bring your own models** | Drive a local CLI with an Anthropic, OpenAI Responses or OpenAI Chat compatible API, or chat with it directly. |
@@ -41,6 +43,9 @@ curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh
 2. In **Settings → 多端 MCP 接入**, add Clef to the CLI that will act as master.
 3. Start from **新聊天**, or ask your agent to delegate:
    > *Use Clef to have Codex implement the order state machine while Claude Code reviews the payment design.*
+
+   In a Clef chat, plain requests such as *让 codex 修复登录测试* start a sub-session directly, and `@<cli>` does
+   so without a main-chat turn.
 
 Requires macOS 13+ on Apple Silicon (Intel from source) and Node.js 22.13+. If Node is missing, Clef offers a
 one-click download and never upgrades it silently.
@@ -63,16 +68,27 @@ Each master session has three views: **主会话** (chat), **中控版面** (boa
 draws one round per requirement: the master's main line, one card per child turn with its CLI, state, duration and
 tokens, and pending questions you can answer in one click. It fits any pane width.
 
+In a chat you can:
+
+- **Interact with a running turn:** queue or steer messages, stop and continue, and answer approval and question
+  cards. A sub-session's approvals also appear in the main chat.
+- **Review changes:** each turn's changes appear as a diff that can be undone.
+- **See images and thinking:** images appear as thumbnails under the reply, and thinking collapses to one line
+  with its duration.
+- **Chat without a project** (无项目), then turn the chat into a project later.
+
 ## Executors and API providers
 
-| Executor | Fork | Takeover | Streaming | Notes |
-| --- | :---: | --- | --- | --- |
-| Codex | ✓ | TUI | Blocks | Fast mode |
-| Claude Code | — | TUI | Tokens | Fast mode |
-| Antigravity (`agy`) | — | Headless | Tokens | |
-| OpenCode | ✓ | TUI | Blocks | |
-| pi | ✓ | TUI | Tokens | |
-| dsh · preview | — | Headless | Blocks | Node.js 24.9+ |
+| Executor | Chat protocol | Fork | Takeover | Streaming | Notes |
+| --- | --- | :---: | --- | --- | --- |
+| Codex | app-server | ✓ | TUI | Blocks | Fast mode |
+| Claude Code | stream-json | — | TUI | Tokens | Fast mode |
+| Antigravity (`agy`) | ACP | — | Headless | Tokens | |
+| OpenCode | ACP | ✓ | TUI | Blocks | |
+| pi | RPC | ✓ | TUI | Tokens | |
+| dsh · preview | ACP | — | Headless | Blocks | Node.js 24.9+ |
+
+When a protocol is unavailable, Clef falls back to one process per turn.
 
 **API providers (服务商代理端)** add your own endpoint and key. In **CLI** mode a compatible executor runs your
 models with its full toolset; in **direct** mode Clef holds a text-only chat.
@@ -89,10 +105,21 @@ are rejected, and errors list what is available.
 ## Profiles and permissions
 
 - **Model profiles.** Each executor and provider has a 默认 profile plus named ones (for example 深度), fixing model,
-  effort, fast mode, permission mode and first-turn guardrails. Masters pick one with `model_profile`.
+  effort, fast mode, permission level and guardrails (行为约束, added to a sub-session's first turn). Masters pick
+  one with `model_profile`.
 - **Fast mode** exists only for the official Codex and Claude Code, never for API providers.
-- **Permission modes:** Read-only, Accept edits, **Auto** (default; a shared deny table blocks irreversible commands
-  such as `git reset --hard`, force pushes and `sudo`) and Turbo (fully open). Clef adds no hidden sandbox or limits.
+- **Permission levels** for the sessions Clef starts:
+
+  | Level | Runs without asking | Asks first |
+  | --- | --- | --- |
+  | **请求批准** (default) | Reads, edits and commands in the working folder | Edits outside it, any network use, risky actions |
+  | **帮我批准** | Everything above, plus outside edits and network | Risky actions only |
+  | **完全访问权限** | Everything | Nothing |
+
+  Risky actions include `git reset --hard`, force pushes, `sudo`, recursive deletes outside the project, writes to
+  credential or system paths and `curl … | sh`. They show a red card instead of being refused outright.
+- **Delegation** works at every level. Sub-sessions use the level set for their executor, and asking for a higher one
+  shows an allow/deny card. Read-only remains available as a one-off option for reviews (`read_only`).
 
 ## Parallel work, safely
 
@@ -117,7 +144,8 @@ are rejected, and errors list what is available.
 | `agent_merge_worktree` / `agent_discard_worktree` | Merge or discard a worktree after confirmation. |
 | `agent_name_session` / `agent_check_update` | Rename a session; check for updates. |
 
-Keep one `run_id` per requirement so its dispatch, review, fixes and acceptance appear as one round. To register
+`permission_mode` takes `ask`, `auto-review` or `full-access` and defaults to the executor's setting. Keep one
+`run_id` per requirement so its dispatch, review, fixes and acceptance appear as one round. To register
 Clef by hand, run `node /path/to/clef/mcp/server.mjs` as an MCP server.
 
 The same engine works without MCP:
