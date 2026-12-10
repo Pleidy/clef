@@ -56,6 +56,10 @@ try {
   const claims = await Promise.all([manage("notification-claim", { targetId: attention.turnId }), manage("notification-claim", { targetId: attention.turnId })]); assert.equal(claims.filter((c) => c.claimed).length, 1);
   await manage("session-read"); assert(store.getSessionMeta(id).readAtMs >= attention.atMs); assert.equal(store.readSettings().notificationsEnabled, true); store.writeSettings({ notificationsEnabled: false }); assert.equal(store.readSettings().notificationsEnabled, false);
   console.log("PASS attention events and persisted notification claims deduplicate; read marker and default-on setting");
+  await until(() => {
+    const records = readFileSync(store.eventsPath(id), "utf8").trim().split("\n").map(JSON.parse);
+    return records.some(event => event.type === "host.finish_timing" && event.turnId === second.turnId);
+  }, "host finished draining the previous turn");
   const queuedId = crypto.randomUUID(); store.appendEvent(id, { type: "command.accepted", clientMessageId: queuedId, commandType: "send", content: { prompt: "queued draft", queued: true } });
   execFileSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("../monitor/server.mjs", import.meta.url).href)});process.exit(0)`], { env: process.env, stdio: "pipe" });
   assert(store.readSessionCommands(id).queuePaused); assert.equal(store.readQueuedMessages(id)[0].prompt, "queued draft"); await manage("queue-edit", { targetId: queuedId, prompt: "edited queue" }); assert.equal(store.readQueuedMessages(id)[0].prompt, "edited queue"); await manage("queue-remove", { targetId: queuedId });

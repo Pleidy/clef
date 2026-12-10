@@ -20,7 +20,7 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
   if (effort) args.push("--thinking", effort);
   if (permission !== "full-access" || readOnly) args.push("-e", join(APP_ROOT, "adapters/pi/clef-guard.ts"));
   if (!allowMasterOrchestration) args.push("--no-mcp");
-  else args.push("-e", "builtin:mcp", "-e", join(APP_ROOT, "adapters/pi/clef-mcp.js"));
+  else args.push("-e", "builtin:mcp", "-e", join(APP_ROOT, "adapters/pi/clef-mcp.ts"));
   return { bin: resolvePiBin(), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
     env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly === true ? "1" : "0" } };
 }

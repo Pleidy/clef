@@ -77,6 +77,8 @@ try {
     process.env.CLEF_FIXTURE_PROBE_DELAY_MS = "2000";
     const intervals = [];
     for (let i = 0; i < 4; i++) {
+      const previousTurn = store.readLiveState(id).turnId;
+      await until(() => events(id).some(e => e.type === "host.finish_timing" && e.turnId === previousTurn), "resident host ready for a warm reply");
       cliAuth.clearCache(provider);
       const cid = await reply(id, `warm reply ${i}`), log = events(id), accepted = log.find((event) => event.type === "command.accepted" && event.clientMessageId === cid), started = log.find((event) => event.type === "turn_start" && event.clientMessageId === cid);
       intervals.push(started.ts - accepted.ts);

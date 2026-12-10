@@ -80,9 +80,12 @@ try {
       await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false });
       await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
       await evaluate("document.fonts.ready.then(()=>true)");
-      await pause(60);
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
       assert(await evaluate("document.documentElement.scrollWidth<=innerWidth"), name + " overflow");
-      if (name.includes("mention")) assert(await evaluate("(()=>{const r=document.getElementById('delegation-mention-menu').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight})()"), "picker inside viewport");
+      if (name.includes("mention")) {
+        const box = await evaluate("document.getElementById('delegation-mention-menu').getBoundingClientRect().toJSON()");
+        assert(box.left >= 0 && box.right <= width && box.top >= 0 && box.bottom <= 900, `picker inside ${width}×900 viewport: ${JSON.stringify(box)}`);
+      }
       const png = await cdp("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       const file = `${name}-${width === 390 ? "narrow" : theme}.png`;
       writeFileSync(join(out, file), Buffer.from(png.data, "base64"));

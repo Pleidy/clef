@@ -3053,8 +3053,10 @@
     const html = targets.map((t,i) => `<button type="button" role="option" id="mention-option-${i}" data-mention-index="${i}" aria-selected="${i === state.mention.index}" title="${esc(t.name)}${t.customProviderId ? ` · ${esc(t.customProviderId)}` : ""}">${providerMark(t.provider, "", Boolean(t.customProviderId), "tiny")}<span><strong>${esc(t.name)}</strong><small>${esc(t.customProviderId ? `代理端 · ${providerInfo(t.provider)?.label || t.provider} 驱动` : "本机执行端")}</small></span>${i === state.mention.index ? '<i>↵</i>' : ""}</button>`).join("") || '<p class="mention-empty">没有匹配的已启用执行端</p>';
     if (menu.innerHTML !== html) menu.innerHTML = html;
     menu.classList.remove("hidden");
-    const rect = input.getBoundingClientRect(), width = Math.min(320, innerWidth-24), height = Math.min(menu.scrollHeight,260);
-    menu.style.width = width + "px"; menu.style.left = Math.max(12,Math.min(rect.left,innerWidth-width-12)) + "px";
+    const rect = input.getBoundingClientRect(), width = Math.min(320, innerWidth-24);
+    menu.style.width = width + "px";
+    const height = menu.getBoundingClientRect().height;
+    menu.style.left = Math.max(12,Math.min(rect.left,innerWidth-width-12)) + "px";
     const top = inputId === "new-prompt" ? rect.top+30 : rect.top-height-8;
     menu.style.top = Math.max(8,Math.min(top,innerHeight-height-8)) + "px";
     input.setAttribute("aria-controls",menu.id);
