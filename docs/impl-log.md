@@ -1128,3 +1128,95 @@ tests/workspace-selftest.mjs
 - 全量额外修复：宿主未监听迟到的 Codex idle 帧，finish 后可能永久 unknown、阻止 LRU。现按真实 state 事件对账，相同状态不重复写，不新增 RPC；假 CLI 用 idle-release 门强制 completed→unknown→idle，并验证容量回收。恢复文件自测等待夹具真正启动及文件恢复；严格停止/宿主时序测试和既有计时测试串行运行，原阈值、业务断言保留。早期失败结果保留在截图目录 initial/intermediate full JSON 中。
 - 真机最终 input **15958**、transport **app-server**；通过界面原地转为「我的测试会话」，目录为隔离 CLEF_HOME 下的 `scratch/我的测试会话`，Git 初始化、标题和项目列表正确。另以 0 次模型提交验证旧原生历史在 API home 可读取。启动前断言 cwd/目标都在隔离目录；真实配置哈希不变，事件/日志及导出记录无 API Key，隔离目录已删除。
 - 最终按约定 Chrome 环境变量连续两次全量均 **48/48、282 PASS、0 失败、0 阻塞**：`clef-all-5vBOcc`、`clef-all-A7ubbk`，不是定向结果拼接。tools/list <12000、嵌套派发终止等原断言均通过。截图/测量/稳定性/全量索引在 `docs/design/chat-experience/README.md` 与 `acceptance-*.json`。未 commit/push、未重启 43917、零新依赖/真实安装，保护文件与原有改动保留。
+
+### 2026-12-10 — 委派 P1：接住执行端交互请求
+
+- 范围仅 `docs/delegation-stall-plan.md` 的 P1。新增 `core/session-interactions.mjs` 统一分类/规范 MCP 工具名、解析简单表单、构造按协议合法的取消响应与秘密回答脱敏。Codex `mcpServer/elicitation/request` 空表单工具审批进入现有 host 审批；Clef 自家工具在四个现有档位直接接受，仅写一条 automatic 的 approval.resolved。第三方 MCP 按现有 auto/turbo/其他档位规则允许或询问；本会话允许按工具持久记忆，只有请求支持 session persistence 时才回 `_meta.persist: session`，重启宿主后继续生效。Claude can_use_tool、ACP（OpenCode/agy/dsh）、pi 共用相同自家工具识别；普通工具权限规则未扩展。
+- `core/session-host.mjs`、`session-protocols{,-extra}.mjs`、`session-commands.mjs`、store/runner：原生提问与字符串/布尔/枚举表单保持活动轮次并投影 waiting_input，用现有命令入口新增 respond，精确回传 answers 或 form content；停止、执行端取消、轮次结束均收起卡片。URL、无法渲染字段自动 cancel，并保留可见 interaction.notice；其他未知请求优先返回该方法的合法取消，没有合法形态才返回协议错误，同时记录方法/原因，不再静默失败。adapter 只读时关闭 Clef MCP、MCP server 只读兜底、现有权限档位定义均按要求留给 P3。
+- monitor app/server/styles 复用审批卡片与 SSE：选择及自由输入、密码输入、布尔/枚举表单、URL/兜底系统说明；SSE patch 保留输入中字段，处理后收起且刷新一致；原生等待输入不再出现旧二次确认控件，普通聊天发送退为排队。isSecret 回答只经现有 0600 私有控制 inbox 发给 CLI，command/approval 事件记录掩码；CLI 回显的人类内容也脱敏，短回答不会破坏 UUID/状态/数字，不写 localStorage。未增加网络通道或依赖。
+- 新增 `session-interaction-selftest`（6 组）和 `session-interaction-ui-selftest`（3 组），扩展假 CLI 并新增显式合成请求夹具：六个执行端 × 四档自家工具、第三方 auto/turbo/硬拒绝/只读卡片、session persist 与宿主回收恢复、decline、秘密回答与回显、问题/表单取消及停止、URL/未知方法说明、刷新/对账。既有功能断言未放宽；宿主、地基、嵌套派发与 ui-v9 定向测试通过。
+- 真机只用原始 ocgo / deepseek-v4.1-flash / high / auto，真实 HOME、隔离 CLEF_HOME 与独立端口，启动前逐次断言 cwd 为隔离 Git 仓库；仅复制 ocgo 设置条目。成功时间线：10:08:05.172 接受发送 → 10:08:13.642 首个 MCP 审批 → 10:08:20.776 agent_start 创建子会话（15.604s）→ 10:08:40.901 OpenCode 子会话完成 hello.txt → 10:08:47.196 Codex 主会话完成。agent_list_sessions/agent_start/agent_wait 审批分别 2/4/3ms，均 accept；transport 为 app-server/acp。保留 144 帧 `native-protocol/codex-0.173-p1-ocgo.json`，用户名/主机/installationId/凭据/真实 HOME 与隔离路径脱敏，来源写入该目录 README。两个预备主会话已通过 MCP 审批，但 OpenCode 插件写只读 HOME 状态失败；最终将 XDG 与兼容 Claude transcripts 状态重定向到隔离区后通过。验证脚本曾错误要求不存在的 stderr 日志，改为离线核实保存帧、完成记录、文件与配置哈希，未为该检查再发模型请求。全部三个隔离目录及配置副本、所属进程已清理，真实配置哈希不变。
+- 按约定 Chrome 环境连续两次完整 `node tests/run-regressions.mjs all` 均 **50/50、291 PASS、0 失败、0 阻塞**：`clef-all-3G8DJT`、`clef-all-v3NCqv`，不是定向拼接。MCP tools/list 11888 字符，嵌套派发终止断言通过。浅色/深色/390px 窄屏共 12 张截图逐张检查，无新卡片溢出/截断或 JS 异常；截图、完整改动清单、真机与两次全量结果索引在 `docs/design/delegation-p1/README.md`。
+- 未 commit/push、未重启 43917、零真实安装/新依赖、未写真实 ~/.clef 或用户设置，保护的 README/截图脚本与用户原有文件保留。本轮在 P1 停止，三档权限、委派规则、图片与思考改造留后续验收派发。
+
+### 2026-12-10 — P1 验收修复：MCP 环境与暖续轮延迟
+
+- `core/store-base.mjs` 集中定义 MCP 所需的非密钥环境清单，包含 CLEF_HOME、端口、调用者/主子会话身份、host generation、工作树及显式 CLI/状态目录，只转发现有非空值。`core/launch-context.mjs` 将过滤后的环境交给 adapter；Codex master/worker 与 app-server 统一生成 env_vars，Claude 共享配置仅保留稳定路由、常驻配置按会话写完整环境，OpenCode exec/ACP、Antigravity ACP/继承环境、pi 扩展、dsh patch/ACP 同步覆盖。dsh 固定自身 caller，避免继承 Codex 父进程的 caller。共享配置不固化会话身份，未改变 P3 范围内的只读禁用规则。
+- `mcp/server.mjs` 找不到 lease、owner 交接或 generation 失效时，输出有原因的 stderr，并复用 interaction.notice 写入会话事件；若命名空间本身错误、元数据不存在，由宿主读取结构化 stderr 记到正确会话，不在错误 HOME 创建孤立记录。新增 `tests/mcp-environment-selftest.mjs`（4 组）：只含实际 env_vars 加 HOME/PATH 拉起真实 MCP server，六执行端 × master/worker 均 tools/list 非空且 agent_list_sessions 可调用，覆盖 exec/native 环境、遗漏 CLEF_HOME 的诊断、非空值/无密钥及租约缓存失效。
+- 在临时本地克隆的 detached HEAD worktree 对比 e0c39fd 与未提交 P1，未写主仓库只读 .git。三执行端各 16 次暖续轮，accepted→turn_start 中位数/最大值（ms）：OpenCode ACP **90/132 → 94/150 → 48/90**；pi RPC **83/103 → 104/256 → 50/61**；Codex app-server **96/109 → 108/273 → 52/66**（HEAD → P1 → 最终）。P1 的空秘密集合递归由约 64µs/次降为 20µs/次，但长尾主要是同步 ps（157–190ms）；仅正向缓存身份后全量仍出现首次 ps 188ms、总间隔 273ms。
+- `core/session-runtime.mjs` / runner 的暖投递改用实时 lease 与 resident 登记的 owner/pid/generation、一致状态及进程存活核对，避免邮箱投递前的阻塞 ps；信号操作仍验证进程命令，generation 写入围栏不变。正向身份缓存随 owner/generation/时间变化失效。原 host.dispatch_timing 补 prepareMs/registerMs/publishMs，最终注册最大 3ms、发布最大 2ms；未移动 turn_start、不放宽 200ms 或检查点 100ms 阈值。`chat-coverage-finishing-selftest` 增加 Codex，最终连续 **10/10** 原脚本通过，120 次暖续轮最大值为 OpenCode **107ms**、pi **130ms**、Codex **71ms**。
+- 补齐旧环境断言及受影响 argv/env 快照；pi 的 master 测试夹具由手工裁剪 TypeScript 改为实际模块导入。嵌套测试的 live 完成与索引落盘、交互测试 stdout 完成与 stderr 诊断分别存在异步先后，现等待所断言的具体状态，不改原业务断言/超时。新增交互自测退出前等待 detached 宿主关闭，避免干扰后续计时。`tests/fixtures/native-protocol/sanitize.mjs` 集中脱敏流程，先规范 macOS 编号主机别名与旧 `<USER>-3.local`，再替换用户名/路径/凭据，保留用户修正的原始录制夹具。
+- 真机使用真实 HOME，原样复制唯一 ocgo 条目，deepseek-v4.1-flash / high / auto；隔离 CLEF_HOME、CLI 状态、独立端口和 TMPDIR。每次 CLI 启动断言 cwd 为隔离 Git 仓库，明确 noProject=false；预加载只做录制/PID 与绕路监测，不补传 CLEF_HOME、端口或会话身份。成功时间线：**11:05:09.455** 接受发送 → **11:05:12.285** 列出 14 个 Clef 工具 → **11:05:21.618** agent_start 审批 → **11:05:23.021** 子会话接受（**13.566s**）→ **11:05:52.080** OpenCode 完成 hello.txt → **11:06:03.990** Codex 主会话完成。工具审批即时 accept，transport 为 app-server/acp，无 shell CLI 绕路，真实 sessions index 无测试记录。初次模型把 provider 设为 ocgo，选中了其默认 Codex 驱动，已中断；重测明确 provider=opencode/custom_provider_id=ocgo，未提前修改后续委派规则。
+- 成功复测期间源配置未变；预备阶段检测到真实 settings 中 ocgo.residentSession 从省略默认开启变为显式 true，mtime 早于成功环境创建，其他 ocgo 字段及运行语义相同，未回写或尝试还原真实设置。此原始哈希差异保留在 real-checks.json。两次真机隔离目录、配置副本、所属进程、临时 HEAD worktree 和性能目录已清理；持久化帧与日志检查无真实 API Key。新增 123 帧脱敏复测证据位于忽略目录，未覆盖用户改好的旧夹具。
+- 指定 Chrome 环境变量下，最终连续两次完整全量均 **51/51、295 PASS、0 失败、0 阻塞**：`clef-all-k9GoPa`、`clef-all-UD0yc4`，不是定向结果拼接。MCP tools/list **11888** 字符、嵌套派发终止及原断言均通过。逐次稳定性、HEAD/P1/最终计时、六端环境核对、真机/清理记录和两次全量 JSON 在 `docs/design/delegation-p1/acceptance/README.md`。早期失败证据保留，最终通过结果独立列出。
+- 仅修 P1 验收问题，未开始 P3；未 commit/push、未重启 43917、零新增依赖/真实安装。用户原有方案、README/截图脚本等工作区内容保留。
+
+### 2026-12-10 — P3：Clef 三档权限与子会话审批
+
+- `core/permissions.mjs` 统一 ask / auto-review / full-access、中文标签、说明、别名和原生映射；`core/policy.mjs` 共用网络、外部写入及风险检测。ask 允许读取、工作区编辑/普通命令，联网/越界询问；auto-review 仅风险询问；full-access 不经 Clef 风险拦截。旧硬拒绝改为红色人工审批，继续使用允许一次/本会话允许/拒绝/完全访问四按钮；本轮提权不污染会话档位。真实 OpenCode 的小写 filepath 也纳入范围判断。
+- `core/store.mjs` 设置与会话规范化为 permissionVersion=3，turbo→full-access，其余旧档→ask，新安装默认 ask；旧值仍接受，队列参数快照也规范化，不改旧事件日志。readOnly 保留为单次任务选项，Codex 只读沙箱、Claude plan，独立于用户档位。
+- 六个 adapters、`session-protocols{,-extra}`、worker/terminal、exec hook 按新规则映射。Codex 0.173 本地 schema 与真实帧核实 on-request / approvalsReviewer=user / workspaceWrite / networkAccess=false|true，完全访问 dangerFullAccess + granular 仅 mcp_elicitations=true；Claude 前两档 default + Clef can_use_tool，完全访问 bypassPermissions。ACP/pi 由同一规则处理，不使用执行端原生审核模型。exec 的拒绝保留可见说明及单轮完全访问重试。
+- `core/delegation-permissions.mjs` 复用 approval 日志/approve 命令；默认子档按设置，只有显式请求高于主档才确认，主会话停止即取消待确认。runner/host/worker/adapters/MCP 去掉旧只读档的委派关闭，MCP 仅保留 lease/owner/generation 与既有归属检查。子审批在主会话可操作，标注实际档位及「设置默认/本次指定」。设置三档单选、输入框菜单、既有会话徽标和红色风险卡由 monitor app/server/styles 一并更新，沿用 SSE。
+- 新增 permissions-selftest（6 组）与 permissions-ui-selftest（4 组）：27 类操作、324 次跨协议比较、16 类风险、迁移/别名/只读任务、六 CLI 参数、原生宿主与委派批准/拒绝/会话允许；旧四档/禁止只读派发/风险自动拒绝断言和 argv/env 快照按新语义更新。保留用户 ENOENT 等待修正，并保留其后的卡片展开断言。发现旧队列 UI 测试在磁盘保存先于页面退出编辑态时点击移除，改为等同一 queue id 的按钮出现，不放宽业务断言或性能阈值。
+- 真机只用 ocgo/deepseek-v4.1-flash/high、真实 HOME、隔离 CLEF_HOME/Git cwd，启动前断言隔离路径。ask 仅联网/外部文件出卡（37.497s）；auto-review 仅对隔离本地裸仓库强推出红卡（43.036s）；full-access 零卡（25.481s）；默认 ask 子任务、显式 full-access 提升确认和子网络审批均通过（61.696s）。另用真实浏览器在 Codex 主会话允许 OpenCode 子审批，卡片收起、文件写入、agent_wait 返回 done=1/failed=0；transport 始终 app-server/acp，无 shell CLI 绕路。
+- 真实录制 446 帧权限场景及 94 帧浏览器委派场景保存于 `tests/fixtures/native-protocol/codex-0.173-p3-{ocgo,delegation-ocgo}.json`，来源注明在文件元数据；共享脱敏包含主机别名、账号、路径和凭据。凭据仅内存提供给临时验证，不写隔离 settings；24,588 文件扫描零真实密钥。六个真实隔离目录、临时 schema 和所属进程已清理，真实设置哈希不变。浅/深色与 390px 共 18 张截图逐张检查，证据索引在 `docs/design/delegation-p3/implementation.md`。其他执行端使用既有协议帧和假 CLI 验证，未用官方账号对话。
+- 仅实施 P3，未开始 P2；不提交、不推送、不重启 43917、零新增依赖/真实安装，未写用户真实设置或外部 CLI 配置，未改受保护 README/docs/images。MCP tools/list 为 11840 字符。最终连续两次全量结果在下行记录。
+- 全量第二轮暴露暖续轮 322ms（prepare 212ms）：稳定工作目录仍每次同步执行 git rev-parse。runner 现在按真实 cwd、最近 .git 边界及配置身份复用解析结果，git init、嵌套仓库和 core.worktree 修改即失效，显式 GIT_DIR/GIT_WORK_TREE 保留原路径；增加 workspaceMs 计时。workspace 自测验证热路径不启动 Git 子进程及三种失效场景，保留原 <200ms 断言，继续做 10 次稳定性及最终两次全量。
+- 暖续轮最终连续 10/10、120 样本：OpenCode 中位/最大 35.5/107ms，pi 30/190ms，Codex 31.5/64ms，工作区解析最大 2ms。提速后另暴露假 ps 登记空窗：Worker 运行后约 1.8 秒才被假 CLI 注册，超过 fake-ps 的 1 秒等待，使并发 drain 误判退出。新增纯测试入口 register-bridge-process.mjs，在真实 Worker/host 脚本启动时登记；在 FIFO 用例强制延迟 CLI 登记 1.5 秒仍通过，产品锁/存活判断不放宽。新增权限自测退出时同时清理自有 supervisor。
+- 原 Claude 多结果 UI 回放只等「停止」按钮就发插话；该按钮在启动中已经显示，能力握手尚未完成时正确按 queue 处理，夹具却等第二个注入结果。现等真实 FIRST 帧及 inject 按钮再点击，仍断言同轮两条回复与旧元数据终态对账；定向通过。初期/中间全量失败、源码冻结后两次通过记录分别留在截图证据目录，不拼接测试结果。
+- 最终使用约定 Chrome 环境变量连续两次完整全量均 **53/53、306 PASS、0 失败、0 阻塞**：`clef-all-uLWWVe`、`clef-all-of0cJc`。原暖续轮、停止、嵌套终止及 tools/list 预算断言保留，git diff --check 通过。最终报告/逐次结果/截图/真实帧来源与已知验证范围在 `docs/design/delegation-p3/implementation.md`；至此停止 P3，不开始 P2。
+
+
+### 2026-12-10 — P2 直接委派与 @（实现、离线验证；完整验收待环境解锁）
+
+- 仅实施 P2，并收尾 P3 的权限提升确认卡；未开始 P4。新增 `core/delegation-rules.mjs` 集中生成主/子会话规则及已启用执行端/代理端目标。六 CLI + ocgo 示例规则为 480 Unicode 字符，身份/模型/登录方式和启用列表动态填入。Codex 使用实际 schema 支持的 thread developerInstructions（exec 使用 developer_instructions），Claude 使用 append-system-prompt，ACP/pi/dsh 使用首条前缀；同进程续轮不重复。runner 旧子执行器前言去掉鼓励进一步转派的内容，新规则只由集中模块维护。
+- MCP agent_start 描述改为直接调用、原样转交、单次等待、不轮询及禁止 shell CLI/原生子代理绕路；不再要求 Clef 内部主会话为派发另查身份，允许同名点名。六 CLI + ocgo 的 tools/list 为 11868 字符，未添加工具或运行时依赖。
+- `session-commands.mjs` 在既有命令日志中新增 delegate，内容为去掉 @ 前缀的原文、附件及已解析目标，delivered 记录 childSessionId/childTurnId。新聊天 @ 只建立主会话元数据，不启动主模型/宿主或生成主轮次；子会话使用设置默认档位/模型，不继承输入卡的覆盖参数，也不触发模型权限提升确认。monitor/server 从同一日志投影子会话状态/摘要，纳入既有 SSE etag，无新通道；app 增加键盘可选 @ 菜单、即时卡片和结果入口，并保留未变化 DOM。修正子卡入口直接打开子会话，避免被侧栏主会话跳转规则送回父页。
+- P3 提升确认只展示「允许 / 拒绝」，后端仅接受 once/deny，不再将旧 session 允许记忆用于后续提升，普通工具审批仍保留四按钮。更新权限单测/UI 断言，并覆盖三张 delegation-p3/delegation-elevation 截图。
+- 新增 delegation-rules-selftest、delegation-selftest、delegation-render-selftest、delegation-ui-selftest。前两者分别验证规则/参数通道/工具预算/二选一确认和六种协议 × 主子会话的首续轮同 PID、子默认参数、原文/附件、幂等、空父会话首次普通发送。native stdio 数据测试只 mock monitor 健康预检；完整 HTTP/SSE 留给独立 UI 集成测试。离线页面回放直接使用真实 app/CSS、内存 HTTP GET 输出与日志投影，Chrome 使用 stdio CDP，不监听端口。viewport 截图在 resize 帧后测量，不用重试放宽布局断言；@ 菜单并入现有 resize 处理，保留 v7 禁止额外画布 redraw 的断言。
+- 当前可运行的 12 个定向脚本共 80 PASS：上述前三项，provider-equivalence、desktop-ui-selftest、ui-v3/v4/v5/v6/v7/v8、ui-v6-hub；18 个相关源码/测试语法检查及 git diff --check 通过。`docs/design/delegation-p2/` 中 12 张浅/深/390px 截图已逐张检查（1440×900 或 390×900，deviceScaleFactor 2）；明确标注为本地页面回放，不能代替服务端 SSE 集成或真实模型验收。
+- 阻塞证据：delegation-ui-selftest 在第一个独立端口 listen 时被当前工具沙箱拒绝：`listen EPERM: operation not permitted 127.0.0.1`，尚未执行 UI 业务断言。两次全量、Codex/OpenCode/Claude 直接表述、Codex 同名点名及真实 @ 的时间线均未执行/未产生，真实提交数 0，未伪造真实回放夹具。已请求切换允许独立端口及代理端网络的验证环境；结果和路径在 delegation-p2/validation.json 与 index.md 中。
+- 保留用户 chat-coverage-finishing 的 ENOENT 等待修正；未改 README/docs/images、真实 ~/.clef 设置或 CLI 外部配置，未读取/落盘真实代理密钥；未 commit/push、未重启 43917、未运行真实安装。当前停留在 P2，不能标记完整验收通过。
+
+### 2026-12-10 — P2 验收修复：代理端默认模型、工具指引与完整验证
+
+- `core/runner.mjs` 在统一 resolveSessionOptions 中补齐代理端只有模型表时的默认模型；默认配置及旧 standard/deep 的优先级不变，显式空 model 仍按原契约处理，续接沿用已有参数。新聊天 @、已有会话 @、MCP agent_start 共用此解析；代理端不继承父输入框的模型/权限覆盖。新增数据断言覆盖三种设置形态和已有会话路径，UI 断言锁定代理端实际模型与 ask 默认档位。全量发现部分旧配置根本不含 models，改为可选读取后 ui-v3 原断言通过。
+- `mcp/server.mjs` agent_start 描述恢复“高风险停下问用户”“一次 agent_wait 阻塞等待，不轮询”“agent_reply / agent_resolve_waiting 续接与结案”，保留 P2 直接转交和禁止 CLI 绕路。phase-two、question-resolve、registry、nested 的既有指引断言均未删除；nested 的 blocking=false 是描述漏字而非派发身份失效。tools/list 为 11945 字符。
+- Antigravity 桌面派发失败来自假 CLI 用 startsWith 检测原始输入、没有跳过 P2 首条前缀；识别改用已剥离规则的任务文本。桌面测试随之发现旧的“六执行端均无前缀”断言过时，改为 Codex/Claude 原文、ACP/pi/dsh 恰好一份前缀且任务原文完整；不放宽身份、父子关系、run/cwd 或真实派发断言。
+- 真实录制发现模型删掉点名前缀；集中规则增加“不得删去「让 <执行端>」前缀或只取任务部分”，示例长度锁定 503 字符。复测 Codex、OpenCode、Codex 同名点名均逐字转交完整原句，首次工具为 agent_start，其后各一次 agent_wait，派发前没有读技能/文件/环境或 shell CLI 绕路。
+- 真实验证保持 HOME，隔离 CLEF_HOME/CLI 状态/Git cwd，所有路径启动前断言属于隔离区。仅复制 ocgo 的模型/配置并只读取得其凭据，密钥只在内存；隔离的 native CLI 默认连接同一 ocgo，默认权限仍 ask，模型 DeepSeek/high，未用 auto-review/full-access 掩盖失败。Codex 请求/接受 7.987/9.146s，OpenCode 10.444/11.877s（仍超 10 秒目标），Codex 同名点名 7.403/7.848s；@opencode / @ocgo 直接接受 1.432/0.269s，零父轮次且文件成功。Claude 的 ocgo Anthropic 路径返回 DeepSeek model_not_found HTTP 404，如实保留，不用官方登录回退。未将这两个真实限制记为全部验收通过。
+- OpenCode 的 initialize 为 632ms、session/new 约 993ms，prompt 到 MCP 实收约 6974ms；pending 工具步骤为 9.235s，不拿它替代实际调用时间。首次录制插桩把 file URL 重复转换导致 MCP 启动失败，修正验证脚本后才取得有效记录；早期缺前缀与最终逐字转交记录分别留存，未挑选更快但不合要求的样本。436 帧脱敏证据、各场景时间/参数/文件内容见 `docs/design/delegation-p2/acceptance/real-{checks,frames}.json`。
+- 指定 Chrome 环境下定向最终 9/9、53 组通过，另 ui-v3 9 组通过；delegation-ui 的 HTTP/SSE、新聊天代理端、原文/默认参数、键盘、摘要和二选一确认均通过。浅/深/390px 共 12 张完整 UI 集成截图已逐张检查并覆盖原文件。保留用户 ENOENT 等待修正。早期全量 56/57（models 缺失）独立留证，最终两次完整结果随后追加。
+- 四个真实隔离目录与所属进程已清理；46,710 文件扫描无真实密钥，真实 settings/CLI 配置哈希未变。未提交/推送、未重启 43917、零新增项目依赖/真实 CLI 安装、未改受保护 README/docs/images，不实现回环方案，不开始 P4。证据索引为 `docs/design/delegation-p2/index.md`。
+- 第二轮完整全量另捕获嵌套账本覆盖：一个已排队子会话从树中丢失，另有只预留未登记的成员，祖先最终等待超时。旧 withDirLock 只凭 10 秒年龄回收，即使持有者仍存活也会驱逐；新增 owner PID，活写者不被抢锁，死进程/旧空锁继续按原阈值回收。audit 用模拟时钟分别锁定活写者超过 10 秒、死 owner、旧空目录和正常释放，未延长 nested 50 秒等待或改其断言；修复后重启连续两次全量，旧的成功/失败结果另存 pre-lock-full-*。
+- 活锁修复后源码保持不变，最终连续两次完整全量均 **57/57、324 PASS、0 失败、0 阻塞**：`clef-all-JOcNnz` / `clef-all-raWclk`，不是定向结果拼接。定向最终 11/11、79 组；MCP tools/list 11945 字符，git diff --check 通过。13 个录制 MCP PID 均已退出，四个真实隔离目录已删除。最终 validation/index 明确 OpenCode 10.444s 目标未达、Claude 404 不可验证；不将两项算为真实验收全过，停在 P2。
+
+
+### 2026-12-10 — P4 图片一等内容与 P5 思考合并
+
+- P4 根因核实：Codex 0.173 ThreadItem 的 imageGeneration 有 savedPath / result / revisedPrompt，imageView 有 path；旧适配器漏接生成条目，store 又丢弃 imagePath，图片只能躲在「用时」过程里。新增纯函数模块 `core/session-content.mjs`，统一识别与去重工具图片、图片文件改动和回复中的本地路径；不增加依赖、读取路由或存储迁移。
+- `adapters/codex.mjs` / `core/session-protocols.mjs` 接入生成状态、本地/内联结果、修订提示词和原生历史图片，修正 reasoning summary 对象被 join 成 [object Object]；`adapters/claude.mjs`、`adapters/pi.mjs` 与 `core/session-protocols-extra.mjs` 接入标准图片内容及各自的思考块标识，ACP 无标识时按连续片段处理。`core/session-host.mjs` / `core/worker-exec.mjs` 把思考片段写入现有事件日志；文本/工具边界仅结束匿名块，有标识的块等待自己的协议完成事件，整轮结束再收口，不伪造阶段。
+- `core/store.mjs` 保留图片字段与提示词；thinking 按 id 更新同一步骤，兼容乱序、重复、匿名片段及后来获得原生 id 的稳定 viewId；记录开始、完成、耗时。`monitor/server.mjs` 以 nativeTurnId 对账受管 Codex 子会话（即使没有 command.accepted），避免原生历史覆盖实时投影；图片在旧历史中仍可补全。新增普通子会话图片摘要与 @ 卡片图片字段，复用既有 SSE/etag。`core/wait.mjs`、`core/runner.mjs` 和 `mcp/server.mjs` 的文字结果列出本轮图片路径。`core/checkpoints.mjs` 标识已删除图片，避免汇总为新增结果。
+- `monitor/app.js` / `monitor/styles.css`：最终回复下方独立图片汇总，父/子同文件按绝对路径合一并用子会话身份请求；同名文件按轮次区分缓存。Markdown/普通/代码格式本地路径可预览，使用既有放大层、关闭/Esc；图片 diff 展示缩略图，纯图片不显示 +0 −0。生成中显示状态，生成结果带修订提示词。思考默认单行折叠，显示秒数和末句摘要；完成后显示耗时，展开限高，SSE 用 keyed DOM 对账保留节点/展开/滚动。删除旧 live-stream-thinking 显示与 CSS，流内思考不再和底部状态重复。
+- 保持原 `/api/image` 的 realpath、cwd/显式引用、格式、25MB 上限和来源校验；没有把普通回复路径加入外部文件授权集合。路径遍历、非授权绝对路径、symlink 越界及 SVG 均由原接口拒绝。新增 `tests/session-content-selftest.mjs`（9 组）、`tests/session-content-ui-selftest.mjs`（2 组），以及零依赖原创 PNG 编码夹具 `tests/fixtures/geometry-image.mjs`；覆盖图片汇总/去重、四协议规范化、agent_wait 路径、原生历史对账、无重复思考/乱序/连续性、匿名 id 稳定、SSE DOM/展开/滚动、预览/关闭、@ 卡片和图片差异。
+- 真实复测：真实 HOME，隔离 CLEF_HOME + 独立端口 + 新 Git cwd，启动前断言目录归属；仅 ocgo / deepseek-v4.1-flash，high、设置默认 ask。主会话发送→子会话 6.490s，至主回复与子卡片各显示一张图 120.367s；@ocgo 主模型轮次为 0，58.234s 完成并显示图。通过实际子卡片的直接入口捕获唯一思考 id、默认折叠且显示「· 1 秒」。初期验证脚本曾选回主视图而未观测到运行中秒数，已修正入口后取得真正实时截图；未用已完成的 0.0 秒代替。一次模型未指定代理参数被验证守卫在官方 turn/start 前拦住，随后明确使用 ocgo，未发官方对话。未调用官方生图或安装依赖。
+- 脱敏真实回放 `tests/fixtures/native-protocol/codex-0.173-p45-ocgo.json` 共 2,138 帧、3 个会话，来源含正常委派及 @ 子会话，脱敏包括主机名/用户名/隔离路径/installationId/密钥。凭据仅在内存与认证环境中使用；原始磁盘扫描确认未落盘（避免把内存注入后的 settings 读取误判为磁盘内容），真实 settings 哈希未变，所有真实隔离宿主/目录与临时录制脚本已清理。最终改动和本轮证据共 101 个文本文件扫描无真实密钥。
+- 截图：`docs/design/delegation-p4/` 15 张，`delegation-p5/` 9 张；均为 1440×900 或 390×900、deviceScaleFactor 2，浅/深/窄屏逐张检查无错位/溢出，另有真实 PNG/截图/JSON。各目录 index.md / validation.json / ui-checks.json 列出证据。官方 imageGeneration 未做消耗额度的真实调用，按 0.173 schema/回放验证；只有 fileId、没有可读取路径或图片数据时，保留步骤中的不可预览说明，不推测附件存储路径。
+- 开发中两次诊断全量分别发现新增子卡错误包含自身、SVG namespace 复用、原始提问标记，以及改源码导致指纹变化触发测试 monitor-restarted/队列暂停；均定位后收口，未放宽断言。最终冻结源码后连续两次完整回归均 **59/59、335 PASS、0 失败、0 阻塞**：`clef-all-EbJLAk` / `clef-all-05Lokc`。第二轮 warm accepted→turn_start 为 7–45ms、停止后 SSE 更新 33ms；200ms 断言和用户 ENOENT 等待修正保留。六种 caller 的 tools/list 实测均 11,598 字符，git diff --check 通过。
+- 未 commit/push，未重启 43917，未改 README/docs/images 或用户真实设置，停在 P4/P5，不开始其他阶段。
+
+### 2026-12-10 · P4/P5 最终验收收尾：旧桌面桥接、空摘要思考与稳定性
+
+- 保留既有 P1/P3/P2/P4/P5 及用户在 chat-coverage-finishing 中的 ENOENT 修复；没有修改 README、docs/images 或桌面应用。
+- `monitor/app.js`：旧应用拒绝未知桥接动作时，getWindowState/updateBadge/notify 等自动调用静默降级；不支持的动作仅探测一次，窗口状态用 document 焦点/可见性判断回退。用户操作显示可读的升级提示。并发状态查询合并等待，不合并不同通知和徽标更新的参数。
+- `monitor/app.js`、`monitor/styles.css`：无正文思考块只留时长文字，不再生成展开按钮/箭头/空详情；正文到达后才可展开，保留块 id 与展开状态。有正文的原有行为保留。
+- `monitor/server.mjs`、`monitor/app.js`：只有实际运行中的推理块才表示“正在思考”，使用块自身起点；不再把累计 thinkingTokens、已完成步骤或无当前步骤推断为思考。空隙为“进行中”，命令为“正在执行”，详情与实时卡片共用状态渲染。
+- `tests/chat-coverage-acceptance-ui-selftest.mjs`：修正静态按钮早于 app.js 注册、导航旧文档、首条追问测试改文件早于检查点完成、Git 撤销重写文件间隙 ENOENT。严格保留即时气泡、diff、SSE 空闲零 GET/零 DOM 变更与恢复内容断言。
+- `core/session-host.mjs`、`core/worker-exec.mjs`：检查点在原生握手/配置或 exec 准备成功后才开始，失败握手不提前消耗扫描预算或停用追踪。`core/git.mjs`、`core/checkpoints.mjs` 使用已安装的实际 Git 可执行文件，避开 macOS 启动器逐命令开销，预算与延迟断言未放宽；shell-env 单测覆盖定位与缓存。
+- 按最新要求，只运行相关脚本，最终 **10/10、66 组通过**：chat-coverage-acceptance-ui、desktop-ui-selftest、desktop-ui-smoke、session-content 两项、checkpoint、shell-env、clean-mac、mcp-environment、新 desktop-bridge。新增截图夹具的轮次/时间线问题及旧 smoke 的错误思考预期定向修正后仅补跑失败项；最终桥接并发复核只追加其新单测，没有重跑通过脚本、全量或稳定性连跑。
+- 反馈截图 `docs/design/delegation-final/feedback/`：浅/深/390px 共 9 张，已逐张检查；保留连续空块与命令的原有顺序，没有擅自合并。
+- 同一最终隔离实例（端口 58358，真实 HOME、隔离 CLEF_HOME/原生状态目录、隔离 Git cwd）完成真实测试 1–8。ocgo / deepseek-v4.1-flash，effort high；原生 OpenCode 配置保留真实插件形态并去凭据，所有模型请求经仅内存持钥网关发往 ocgo，子会话默认 ask 未改为宽松档位。
+- 真实验收表 `docs/design/delegation-final/acceptance.md`：12 行中 8 通过。@opencode、@ocgo 均为主模型 0 轮；三档权限、审批冒泡、原创 PNG 在主回复与子卡片显示、思考 id 去重与实时秒数通过。未通过：Codex/OpenCode 发送到 agent_start 分别 13.693s/22.039s（首次调用成功、原文转交正确，超过 10s）；Claude 经 ocgo 返回过 401，60s 未完成；提升审批事件已写入但 UI 未出现卡片，未放行，作为遗留问题记录。未用官方账号或官方生图，没有 shell CLI/安装绕路命中。
+- 录制脚本曾因上游取消流错误和对同步 interruptSession 返回值误用 .catch 中断，均已修复并清理；较早录制保留单独证据，不冒充最终完整实例或用较快样本替代最终延迟。
+- MCP tools/list 实测最大 **11795** 字符。最终隔离宿主 0、目录已删；真实设置 SHA-256 与开始一致，原生配置校验一致，密钥扫描 0 命中。清理了遗留隔离测试监视器与已记录的临时回归目录，测试日志保存在设计目录。没有对 43917 执行启停；检查期间其监听者从 Antigravity PID 19093 变为 Node PID 47044，后者继续监听。没有构建/替换 /Applications/Clef.app，仓库没有提交或推送。
+- 补充实测观察：原创图片已在两处直接显示，但同一图片的路径/内联来源产生重复缩略图（每处 2 张）；验收表保留该观察，未在本轮扩展图片去重实现。权限提升卡缺失目前尚未区分 SSE/页面状态与录制选择器原因，不将其宣称为已修复。

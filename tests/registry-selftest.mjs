@@ -56,7 +56,7 @@ assert.equal(registry.normalizeProvider(" FAUX "), "fake");
 assert.equal(registry.PROVIDER_CATALOG.fake.label, "Fixture Driver");
 assert(registry.driversForProtocol("anthropic").includes("fake"));
 const store = await moduleAt("core/store.mjs");
-assert.equal(store.readSettings().providers.fake.modelProfiles[0].permissionMode, "auto");
+assert.equal(store.readSettings().providers.fake.modelProfiles[0].permissionMode, "ask");
 store.writeSettings({ providers: { fake: { enabled: true, deep: { model: "another" } } } });
 assert.equal(store.readSettings().providers.fake.modelProfiles.find((p) => p.id === "deep").model, "another");
 const runner = await moduleAt("core/runner.mjs");

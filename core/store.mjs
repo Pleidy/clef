@@ -5,10 +5,11 @@
  */
 
 import { execGit } from "./git.mjs";
+import { collectTurnImages, finishThinking, projectThinking } from "./session-content.mjs";
 import { addUsage } from "./usage-math.mjs";
 import { deleteCheckpoints } from "./checkpoints.mjs";
 import { randomUUID } from "node:crypto";
-import { resolvePermissionMode } from "./permissions.mjs";
+import { normalizeSessionPermissions, resolvePermissionMode } from "./permissions.mjs";
 import { EventEmitter } from "node:events";
 export const sessionChanges = new EventEmitter();
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
@@ -26,6 +27,7 @@ import {
 export * from "./store-base.mjs";
 
 export const DEFAULT_SETTINGS = {
+  permissionVersion: 3,
   workspaceConflictPolicy: "queue",
   dispatch: { ...DISPATCH_DEFAULTS },
   customProviders: [],
@@ -40,7 +42,7 @@ export const DEFAULT_SETTINGS = {
     return [key, {
       enabled: false,
       modelProfiles: [{ id: "default", alias: "默认", model: catalog.defaultModel, effort: catalog.defaultEffort,
-        fast: false, guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode }],
+        fast: false, guardrails: structuredClone(defaults.guardrails), permissionMode: resolvePermissionMode({ permissionMode: defaults.permissionMode }) }],
       allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
     }];
   })),
@@ -71,7 +73,7 @@ export const CALLER_PREFIX = {
 export function readSettings(settingsPath = SETTINGS_FILE) {
   const raw = readJsonSafe(settingsPath, null);
   const settings = normalizeSettings(raw);
-  if (raw && !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled"))) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
+  if (raw && (raw.permissionVersion !== 3 || !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled")))) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
   return settings;
 }
 
@@ -121,7 +123,7 @@ export function normalizeSettings(raw) {
   };
   const residentSessions = { enabled: raw?.residentSessions?.enabled !== false, idleMinutes: Number(raw?.residentSessions?.idleMinutes) > 0 ? Number(raw.residentSessions.idleMinutes) : 10,
     maxSessions: Number.isInteger(raw?.residentSessions?.maxSessions) && raw.residentSessions.maxSessions > 0 ? raw.residentSessions.maxSessions : 8 };
-  const settings = { workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
+  const settings = { permissionVersion: 3, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
   return settings;
 }
 
@@ -294,7 +296,7 @@ export function formatSessionTitle({ caller = "cli", cwd = "", masterTitle = "",
 
 export function readSessionsIndex() {
   const index = readJsonSafe(SESSIONS_FILE, { sessions: {} });
-  return { ...index, sessions: Object.fromEntries(Object.entries(index.sessions || {}).map(([id, session]) => [id, migrateLineage(session, index.sessions)])) };
+  return { ...index, permissionVersion: 3, sessions: Object.fromEntries(Object.entries(index.sessions || {}).map(([id, session]) => [id, normalizeSessionPermissions(migrateLineage(session, index.sessions))])) };
 }
 
 export function getSessionMeta(sessionId) {
@@ -320,7 +322,7 @@ export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
     if (expectedTurnId && ((prev.activeTurnId && prev.activeTurnId !== expectedTurnId) ||
         (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== expectedTurnId))) return prev;
     const live = readLiveState(sessionId);
-    const next = { ...prev, ...patch, sessionId, updatedAtMs: Date.now() };
+    const next = normalizeSessionPermissions({ ...prev, ...patch, permissionVersion: 3, sessionId, updatedAtMs: Date.now() });
     if (expectedTurnId && live?.turnId === expectedTurnId && live.status === "interrupting" && ["starting", "running"].includes(next.status)) next.status = "interrupting";
     if (next.manualTitle) next.title = next.manualTitle;
     else if (next.autoTitle) next.title = next.autoTitle;
@@ -356,13 +358,13 @@ export function batchPath(batchId) {
 }
 
 export function readLiveState(sessionId) {
-  return readJsonSafe(livePath(sessionId), null);
+  return normalizeSessionPermissions(readJsonSafe(livePath(sessionId), null));
 }
 
 export function isTurnActive(live, meta) {
   if (live?.status === "queued") return { active: true, status: "queued", pid: null };
   const now = Date.now();
-  if (["starting", "running", "interrupting"].includes(live?.status)) {
+  if (["starting", "running", "interrupting"].includes(live?.status) || live?.status === "waiting_input" && live.questionInfo?.nativeInteraction) {
     const active = live.runMode === "direct" ? true : live.pid ? isWorkerAlive(live.pid, live.sessionId || meta?.sessionId) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
     return { active, status: live.status, pid: live.pid || null };
   }
@@ -442,7 +444,7 @@ export function appendEvent(sessionId, evt) {
   if (evt.type?.startsWith("command.")) commandJournals.add(file);
   const record = { ts: Date.now(), ...evt };
   const attention = evt.type === "turn_complete" && ["completed", "waiting_input"].includes(evt.status) || evt.type === "approval.requested" && !evt.automatic;
-  const records = attention ? [record, { ts: record.ts, type: "session.attention", turnId: evt.turnId, reason: evt.type === "approval.requested" ? "approval" : evt.status }] : [record];
+  const records = attention ? [record, { ts: record.ts, type: "session.attention", turnId: evt.turnId, reason: evt.type === "approval.requested" ? evt.interaction ? "waiting_input" : "approval" : evt.status }] : [record];
   appendRotating(file, records.map((item) => JSON.stringify(sanitizeTerminalValue(item))).join("\n") + "\n", { events: true });
   sessionChanges.emit("change", sessionId);
 }
@@ -827,6 +829,7 @@ function applyBridgeEvent(entry, ev) {
   }
 
   if (ev.type === "turn_start") {
+    ev = { ...ev, permissionMode: resolvePermissionMode({ permissionMode: ev.permissionMode === "chat" ? undefined : ev.permissionMode }) };
     if (ev.clientMessageId) {
       const pending = entry.turns.find((turn) => turn.clientMessageId === ev.clientMessageId);
       if (pending && pending.turnId !== turnId) { entry.turnById.delete(pending.turnId); pending.turnId = turnId; entry.turnById.set(turnId, pending); }
@@ -860,28 +863,24 @@ function applyBridgeEvent(entry, ev) {
   if (ev.type === "approval.requested") {
     t.approvals ||= [];
     if (!t.approvals.some((a) => a.approvalId === ev.approvalId)) t.approvals.push({ ...ev, status: "pending" });
+    if (["question", "form"].includes(ev.interaction?.kind)) { t.status = "waiting_input"; t.questionInfo = { nativeInteraction: true, riskLevel: "normal", question: ev.interaction.message }; }
     return;
   }
   if (ev.type === "approval.resolved") {
-    const approval = t.approvals?.find((a) => a.approvalId === ev.approvalId);
-    if (approval) Object.assign(approval, { status: "resolved", decision: ev.decision, reason: ev.reason || approval.reason });
+    t.approvals ||= [];
+    const approval = t.approvals.find((a) => a.approvalId === ev.approvalId);
+    if (approval) Object.assign(approval, { status: "resolved", decision: ev.decision, answers: ev.answers, reason: ev.reason || approval.reason });
+    else if (ev.automatic) t.approvals.push({ ...ev, status: "resolved" });
+    if (t.questionInfo?.nativeInteraction && !t.approvals.some((a) => a.status === "pending" && ["question", "form"].includes(a.interaction?.kind))) { t.status = "running"; t.questionInfo = null; }
     return;
   }
+  if (ev.type === "interaction.notice") { (t.interactionNotices ||= []).push({ method: ev.method, reason: ev.reason, url: ev.url || "" }); return; }
 
   if (ev.type === "process.started") { t.status = "running"; t.processStartedAtMs = ts; return; }
 
-  if (ev.type === "thinking") {
-    const txt = truncateText(ev.text || "", 1500);
-    t.steps.push({
-      id: ev.id || `r-${t.steps.length}`,
-      kind: "reasoning",
-      label: "思考分析",
-      detail: txt,
-      completedAtMs: ts,
-      status: ev.status || "completed",
-    });
-    return;
-  }
+  if (ev.type === "thinking.end") { finishThinking(t, ts); return; }
+  if (ev.type === "thinking") { projectThinking(t, ev, ts); return; }
+  if (["action", "action.updated", "message", "error", "turn_complete"].includes(ev.type)) finishThinking(t, ts, ev.type === "turn_complete");
 
   if (ev.type === "action" || ev.type === "action.updated") {
     const id = ev.id || `a-${t.steps.length}`;
@@ -890,6 +889,10 @@ function applyBridgeEvent(entry, ev) {
     try { const parsed = JSON.parse(ev.detail); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) toolInput = parsed; } catch {}
     const stepData = {
       toolInput,
+      imagePath: ev.imagePath || existing?.imagePath,
+      image: ev.image || existing?.image,
+      images: ev.images || existing?.images,
+      revisedPrompt: ev.revisedPrompt || existing?.revisedPrompt,
       id,
       kind: ev.kind || "toolCall",
       label: ev.label || ev.kind || "执行动作",
@@ -1007,7 +1010,11 @@ export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns
 
   let entry = eventsCache.get(filePath);
   // Queue intents must not evict the active turn from the recent-history window.
-  const projectedTurns = () => allTurns ? entry.turns : [...entry.turns.filter((t) => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter((t) => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
+  const projectedTurns = () => {
+    const turns = allTurns ? entry.turns : [...entry.turns.filter(t => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter(t => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
+    for (const turn of turns) turn.images = collectTurnImages(turn);
+    return turns;
+  };
   if (entry && entry.ino === st.ino && entry.offset === st.size && entry.mtimeMs === st.mtimeMs && (!provider || entry.provider === provider)) {
     return {
       commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,

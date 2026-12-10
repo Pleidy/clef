@@ -12,7 +12,7 @@ const master = { sessionId: "v8-master", masterSessionId: "v8-master", sessionRo
 const choose = (session) => { fixture.setRows([session]); Object.assign(ui.state, { snapshot: { sessions: [session] }, selectedId: session.sessionId, detailSession: session, viewMode: "single", canvas: "detail" }); ui.renderDetailView(session); };
 choose(master);
 assert.equal($("composer-input").placeholder, "向此会话发送追问…"); assert.equal($("btn-composer-send").title, "发送");
-assert(!$("composer-hint").innerHTML.includes("直连子会话")); assert($("composer-hint").innerHTML.includes("自动")); assert($("composer-hint").querySelector('[data-composer-menu="model"]'));
+assert(!$("composer-hint").innerHTML.includes("直连子会话")); assert($("composer-hint").innerHTML.includes("请求批准")); assert($("composer-hint").querySelector('[data-composer-menu="model"]'));
 assert.equal($("detail-meta").innerHTML, ""); assert($("detail-provider-mark").innerHTML.includes("provider-mark-codex")); assert(!$("detail-meta").innerHTML.includes("→"));
 $("btn-switcher").listeners.click({ stopPropagation() {} }); await settle(); assert(!$("switcher-options").innerHTML.includes("→"));
 $("composer-input").value = "用户下一句话";
@@ -25,7 +25,7 @@ $("composer-input").value = "子会话续接"; const previous = requests.filter(
 await $("composer-form").emit("submit"); await settle(); assert.equal(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length, previous + 1); assert(!$("btn-composer-send").classList.contains("confirming"));
 console.log("PASS UI v8 composer: master header/dropdown route, original prompt, one-send action and stable send label; worker hint and immediate sending");
 
-const running = { ...master, status: "running", turnStartedAtMs: now - 42000, currentStep: { kind: "thinking", label: "思考中", startedAtMs: now - 1000 } };
+const running = { ...master, status: "running", turnStartedAtMs: now - 42000, currentStep: { kind: "thinking", label: "思考中", status: "running", startedAtMs: now - 1000 } };
 const active = ui.buildActiveTurnDescriptor(running, { turnId: "live", status: "running", userMessage: "Hi，你能为我做什么", steps: [] });
 assert.equal((active.renderHead().match(/class="live-elapsed"/g) || []).length, 0); assert(active.renderStatus().includes("live-elapsed")); assert(active.renderStatus().includes("正在思考"));
 assert(!active.statusSig.includes(String(running.currentStep.startedAtMs))); assert(!active.statusShapeSig.includes(String(running.currentStep.startedAtMs)));

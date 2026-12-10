@@ -71,6 +71,20 @@ finally{Object.assign(fs,{accessSync:original.accessSync,statSync:original.statS
 console.log('PASS Git candidates: Apple placeholder skipped for Homebrew; stable symlink survives Cellar upgrade');
 `);
 
+await check("git-native", `process.env.PATH='/usr/bin:/bin';` + String.raw`
+Object.defineProperty(process,'platform',{value:'darwin'});
+const original={accessSync:fs.accessSync,statSync:fs.statSync,realpathSync:fs.realpathSync,execFileSync:cp.execFileSync};
+const developer='/fixture/Xcode With Spaces.app/Contents/Developer',native=developer+'/usr/bin/git',known=new Set(['/usr/bin/git',native]);const calls=[];
+fs.accessSync=(file,...args)=>{if(String(file).endsWith('/git')){if(!known.has(file))throw Error('missing');return;}return original.accessSync(file,...args)};
+fs.statSync=(file,...args)=>known.has(file)?{isFile:()=>true}:original.statSync(file,...args);
+fs.realpathSync=(file,...args)=>known.has(file)?file:original.realpathSync(file,...args);
+cp.execFileSync=(bin,args)=>{calls.push(bin);if(bin==='/usr/bin/xcode-select'){assert.deepEqual(args,['-p']);return developer+'\n';}assert.equal(bin,native);return 'native-git';};syncBuiltinESMExports();
+` + `const {gitExecutable,execGit}=await import(${JSON.stringify(gitURL)});` + String.raw`
+try{assert.equal(gitExecutable(),native);assert.equal(execGit(['--version']),'native-git');assert.equal(gitExecutable(),native);assert.deepEqual(calls,['/usr/bin/xcode-select',native]);}
+finally{Object.assign(fs,{accessSync:original.accessSync,statSync:original.statSync,realpathSync:original.realpathSync});cp.execFileSync=original.execFileSync;syncBuiltinESMExports();}
+console.log('PASS native Git: one CLT lookup selects the real executable, preserves spaces, caches it and bypasses the Apple launcher');
+`);
+
 await check("mcp-paths", `const {mcpPathsExist,withEnvProxy}=await import(${JSON.stringify(shellURL)});` + String.raw`
 process.chdir(home);const script=join(home,'server.mjs');fs.writeFileSync(script,'// fixture');fs.mkdirSync('node');
 const access=fs.accessSync;fs.accessSync=(file,...args)=>{if(String(file).endsWith('/node'))throw Error('missing node');return access(file,...args)};syncBuiltinESMExports();

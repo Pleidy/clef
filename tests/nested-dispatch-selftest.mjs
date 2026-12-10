@@ -213,6 +213,12 @@ try {
   store.writeSettings({ dispatch: { budget: 16, maxDepth: 8 } });
   const recursive = await start('NESTED_FIXTURE {"path":"root"}', { masterSessionId: "recursive-master" });
   await until(() => store.readLiveState(recursive)?.status === "completed", "binary fake CLI completes at quota");
+  // Each worker publishes live completion before its sessions index update.
+  // The parent's wait can therefore finish while a child still holds that lock.
+  await until(() => {
+    const members = Object.values(store.readSessionsIndex().sessions).filter((s) => s.rootSessionId === recursive);
+    return members.length === 17 && members.every((s) => s.status === "completed");
+  }, "all binary descendants publish completion");
   const ledger = tree.readDispatchTree(recursive), members = Object.values(store.readSessionsIndex().sessions).filter((s) => s.rootSessionId === recursive);
   assert.equal(ledger.used, 16); assert.equal(members.length, 17); assert.equal(ledger.limit, 16);
   assert.equal(members.filter((s) => s.depth >= 2).length, 16);
@@ -314,20 +320,18 @@ try {
     if (provider === "claude") assert(providerRecords.every((r) => r.timeout === "43200000"));
   }
   for (const provider of ["codex", "antigravity"]) {
-    const readonly = await runner.startWorkerSession({ provider, cwd: root, prompt: "FIXTURE_GATE readonly", permissionMode: "read-only" }); assert(readonly.ok); started.push(readonly.sessionId);
+    const readonly = await runner.startWorkerSession({ provider, cwd: root, prompt: "FIXTURE_GATE readonly", permissionMode: "ask", readOnly: true }); assert(readonly.ok); started.push(readonly.sessionId);
     await until(() => store.readLiveState(readonly.sessionId)?.status === "running", "readonly running");
     const client = clientFor(readonly.sessionId, provider), before = Object.keys(store.readSessionsIndex().sessions).sort(), title = store.getSessionMeta(readonly.sessionId).title;
-    assert(!Object.hasOwn(await client.request("initialize"), "instructions"));
-    assert.deepEqual((await client.request("tools/list")).tools, []);
-    for (const [name, args] of [["agent_start", { provider: "codex", cwd: root, prompt: "must not write", permission_mode: "auto" }],
-      ["agent_name_session", { session_id: readonly.sessionId, title: "must not rename" }]]) {
-      const denied = await client.call(name, args); assert(denied.isError); assert.match(toolText(denied), /只读/);
-    }
-    assert.deepEqual(Object.keys(store.readSessionsIndex().sessions).sort(), before);
-    assert.equal(store.getSessionMeta(readonly.sessionId).title, title);
+    assert(Object.hasOwn(await client.request("initialize"), "instructions"));
+    assert((await client.request("tools/list")).tools.some(t=>t.name==="agent_start"));
+    const delegated=await client.call("agent_start",{provider:"codex",cwd:root,prompt:"original distinct readonly child",task_intent:"analysis"});assert(!delegated.isError,toolText(delegated));
+    const childId=toolText(delegated).match(/^session_id: (\S+)/m)[1];started.push(childId);await until(()=>store.readLiveState(childId)?.status==="completed","readonly task child complete");assert.equal(store.getSessionMeta(childId).permissionMode,"ask");assert(!store.getSessionMeta(childId).readOnly);
+    assert(!(await client.call("agent_name_session",{session_id:childId,title:"readonly task delegates"})).isError);
+    assert.equal(store.getSessionMeta(childId).title,"readonly task delegates");
     release(readonly.sessionId); await until(() => store.readLiveState(readonly.sessionId)?.status === "completed", "readonly completed");
   }
-  console.log("PASS nested adapter roles: all three fake CLIs dispatch with identity; readonly Codex/agy MCP lists no tools and rejects all calls without modifying sessions");
+  console.log("PASS nested adapter roles: all three fake CLIs dispatch with identity; single-task readonly Codex/agy retain tools, settings-default delegation and naming");
 } finally {
   for (const client of clients) client.close();
   for (const id of started) if (["queued", "starting", "running", "interrupting"].includes(store.readLiveState(id)?.status)) runner.interruptSession(id);

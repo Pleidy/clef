@@ -30,7 +30,7 @@ export async function executeSessionFeature(meta, command) {
     const native = meta.nativeSessionId && (meta.provider === "codex" && meta.capabilities.transport === "app-server" && selected.nativeTurnId || meta.provider === "claude" && selected.nativeMessageId || index === turns.length - 1 && ["acp", "rpc"].includes(meta.capabilities.transport));
     upsertSessionMeta(forkId, { provider: meta.provider, customProviderId: meta.customProviderId || "", customProviderName: meta.customProviderName, cwd: meta.cwd, project: meta.project,
       title: `${meta.title || "会话"} · 分叉`, sessionRole: "master", rootSessionId: forkId, masterSessionId: forkId, masterCaller: "desktop", depth: 0, runMode: "cli", status: "completed",
-      model: selected.model || meta.model, effort: selected.effort || meta.effort, permissionMode: meta.sessionPermissionMode || "auto", sessionPermissionMode: meta.sessionPermissionMode || "auto", fast: meta.fast,
+      model: selected.model || meta.model, effort: selected.effort || meta.effort, permissionMode: meta.sessionPermissionMode || "ask", sessionPermissionMode: meta.sessionPermissionMode || "ask", fast: meta.fast,
       modelProfileId: meta.modelProfileId, modelProfileAlias: meta.modelProfileAlias, capabilities: meta.capabilities, residentTransport: meta.residentTransport,
       forkedFromSessionId: sessionId, forkedFromTurnId: targetTurnId, forkedFromTitle: meta.title, forkPending: true, nativeSessionId: native ? meta.nativeSessionId : null,
       forkNativeTurnId: selected.nativeTurnId, forkNativeMessageId: selected.nativeMessageId, pendingHistoryReplay: native ? "" : historyText(retained), resetNative: !native, createdAtMs: Date.now() });

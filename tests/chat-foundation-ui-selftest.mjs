@@ -156,10 +156,10 @@ try {
   const retryState = await evaluate("({retry:document.querySelector('#detail-stream .retry-label')?.textContent,access:document.querySelector('#detail-stream .turn-access-label')?.textContent,command:window.__commands.at(-1)?.type})");
   assert(retryState.retry?.includes('以完全访问重试') && retryState.access === '本轮完全访问' && retryState.command === 'send', JSON.stringify(retryState)); await assertNotes();
   await evaluate("window.__holdSend=false;window.__releaseSend()");
-  await until(() => journal(early).turns.at(-1).permissionMode === "turbo" && journal(early).turns.at(-1).status === "completed", "one-turn escalation");
-  assert.equal(store.getSessionMeta(early).sessionPermissionMode, "auto");
-  await waitFor("document.querySelector('[data-composer-menu=permission]').textContent.includes('自动')");
-  await waitFor("document.querySelector('#detail-meta .meta-perm-chip').textContent==='自动权限' && document.querySelector('#detail-stream .turn-access-label')");
+  await until(() => journal(early).turns.at(-1).permissionMode === "full-access" && journal(early).turns.at(-1).status === "completed", "one-turn escalation");
+  assert.equal(store.getSessionMeta(early).sessionPermissionMode, "ask");
+  await waitFor("document.querySelector('[data-composer-menu=permission]').textContent.includes('请求批准')");
+  await waitFor("document.querySelector('#detail-meta .meta-perm-chip').textContent==='请求批准' && document.querySelector('#detail-stream .turn-access-label')");
   assert.equal(await evaluate("document.querySelectorAll('#detail-stream .msg-user').length"), bubblesBeforeRetry, "completed escalation keeps one original user bubble");
   assert.equal(await evaluate("document.querySelectorAll('#detail-stream .retry-label').length"), 1);
   assert.equal(await evaluate("document.querySelectorAll('#detail-stream .turn-access-label').length"), 1); await assertNotes();

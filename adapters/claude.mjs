@@ -1,3 +1,4 @@
+import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { open, readFile, readdir, stat } from "node:fs/promises";
 /**
@@ -14,16 +15,16 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
+import { APP_ROOT, STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
 import { execGit } from "../core/git.mjs";
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
-import { resolvePermissionMode } from "../core/permissions.mjs";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseClaudeQuota } from "../core/quota-events.mjs";
 
-import { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
-export { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
+import { CLAUDE_READONLY_ALLOWED_TOOLS } from "../core/policy.mjs";
+export { CLAUDE_READONLY_ALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
   apiKeyHelper: "",
@@ -76,12 +77,13 @@ export function buildCommand({
   effort = "", fast = false, allowMasterOrchestration = true,
   role = "worker",
   isolation = null,
+  clefInstructions = "",
 }) {
   ensureDirs();
   const bin = resolveClaudeBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly });
-  const isMaster = allowMasterOrchestration && role === "master" && permission !== "read-only";
-  const isWorkerMcp = allowMasterOrchestration && role === "worker" && permission !== "read-only";
+  const isMaster = allowMasterOrchestration && role === "master";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker";
   const mcpConfigPath = isMaster ? ensureMasterMcpFile() : mergedWorkerMcpFile(cwd || process.cwd(), isWorkerMcp, isolation?.repoCwd);
   const args = [
     "-p",
@@ -102,15 +104,10 @@ export function buildCommand({
     args.push("-n", title);
   }
 
-  const cliMode = { "read-only": "plan", "accept-edits": "acceptEdits", auto: "auto", turbo: "bypassPermissions" }[permission];
+  const cliMode = readOnly === true ? "plan" : permission === "full-access" ? "bypassPermissions" : "default";
   args.push("--permission-mode", cliMode);
-  if (permission === "read-only") {
-    args.push("--allowed-tools", CLAUDE_READONLY_ALLOWED_TOOLS.join(","));
-  } else if (permission === "accept-edits") {
-    const allowed = [...CLAUDE_WORKER_ALLOWED_TOOLS, ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])];
-    args.push("--allowed-tools", allowed.join(","));
-  } else if (permission === "auto" && (isMaster || isWorkerMcp)) args.push("--allowed-tools", "mcp__clef__*");
-  if (["accept-edits", "auto"].includes(permission)) args.push("--disallowed-tools", CLAUDE_WORKER_DISALLOWED_TOOLS.join(","));
+  if (clefInstructions) args.push("--append-system-prompt", clefInstructions);
+  if (isMaster || isWorkerMcp || readOnly) args.push("--allowed-tools", [...(readOnly ? CLAUDE_READONLY_ALLOWED_TOOLS : []), ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])].join(","));
   if (customProvider) {
     // Keep credentials in childEnv. A fixed helper reads the key from that environment;
     // high-priority empty values override stale user-level API credentials.
@@ -127,6 +124,7 @@ export function buildCommand({
   const settingsIndex = args.indexOf("--settings");
   const settings = settingsIndex < 0 ? {} : JSON.parse(args[settingsIndex + 1]);
   settings.fastMode = fast;
+  if (permission !== "full-access" || readOnly) settings.hooks = { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/exec-permission-hook.mjs"))}` }] }] };
   if (settingsIndex < 0) args.push("--settings", JSON.stringify(settings));
   else args[settingsIndex + 1] = JSON.stringify(settings);
 
@@ -140,7 +138,8 @@ export function buildCommand({
     stdinText: String(prompt || ""),
     model: model || null,
     effort: effort || null,
-    sandbox: permission === "read-only" ? "read-only" : cliMode,
+    sandbox: readOnly === true ? "read-only" : cliMode,
+    env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly ? "1" : "0" },
   };
 }
 
@@ -172,10 +171,12 @@ export function parseStreamLine(raw, ctx) {
     if (raw.parent_tool_use_id != null) return out;
     const ev = raw.event;
     if (ev.type === "message_start") {
+      ctx.thinkingMessageId = ev.message?.id || `claude-${(ctx.thinkingSequence = (ctx.thinkingSequence || 0) + 1)}`;
       out.push({ type: "stream_delta", reset: ["text", "thinking", "thinkingTokens", "activeTool"] });
       return out;
     }
     if (ev.type === "content_block_start" && ev.content_block) {
+      if (ev.content_block.type === "thinking") ctx.thinkingBlockId = `${ctx.thinkingMessageId}:${ev.index}`;
       const cb = ev.content_block;
       if (cb.type === "tool_use") {
         out.push({ type: "stream_delta", activeTool: String(cb.name || "tool"), reset: ["thinking", "thinkingTokens"] });
@@ -191,7 +192,7 @@ export function parseStreamLine(raw, ctx) {
       if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
         out.push({ type: "stream_delta", textDelta: d.text });
       } else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking) {
-        out.push({ type: "stream_delta", thinkingDelta: d.thinking });
+        out.push({ type: "stream_delta", thinkingDelta: d.thinking, thinkingId: ctx.thinkingBlockId });
       }
       return out;
     }
@@ -199,11 +200,11 @@ export function parseStreamLine(raw, ctx) {
   }
 
   if (raw.type === "assistant" && Array.isArray(raw.message?.content)) {
-    for (const block of raw.message.content) {
+    for (const [index, block] of raw.message.content.entries()) {
       if (block.type === "thinking") {
         out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens"] });
         if (block.thinking) {
-          out.push({ type: "thinking", text: block.thinking, status: "completed" });
+          out.push({ type: "thinking", id: raw.message.id ? `${raw.message.id}:${index}` : ctx.thinkingBlockId, text: block.thinking, status: "completed" });
         }
       } else if (block.type === "text") {
         out.push({ type: "stream_delta", reset: ["text"] });
@@ -273,6 +274,7 @@ export function parseStreamLine(raw, ctx) {
           kind: isDenied ? "deniedAction" : prev?.kind || "toolCall",
           label: isDenied ? `被拒绝的操作: ${prev?.detail || prev?.label || "tool"}` : prev?.label || "工具完成",
           detail: prev?.detail || "",
+          images: contentImages(Array.isArray(block.content) ? block.content : []),
           output: truncateText(content, 1500),
           denied: isDenied,
           status: isDenied ? "denied" : block.is_error ? "error" : "completed",
@@ -647,12 +649,12 @@ export const descriptor = {
   install: CLI_INSTALL.claude, resolveBin: resolveClaudeBin,
   id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#c66d40", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
   catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
     extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
   customProtocols: ["anthropic"],
   residentTransport: "stream-json",
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+    permissionModes: PERMISSION_MODES },
   normalizeProfile: (src, defaults) => {
     const guard = src.proxyGuard || {};
     return { authMode: src.authMode === "oauth" ? "oauth" : "native_env", proxyGuard: {

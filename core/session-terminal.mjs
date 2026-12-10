@@ -18,7 +18,7 @@ try {
   if (meta.provider === "codex") {
     const config = [];
     for (let i = 0; i < cmdSpec.args.length - 1; i++) if (cmdSpec.args[i] === "-c") config.push("-c", cmdSpec.args[++i]);
-    args = ["resume", meta.nativeSessionId, ...config, ...(job.permissionMode === "turbo" ? ["--dangerously-bypass-approvals-and-sandbox"] : [])];
+    args = ["resume", meta.nativeSessionId, ...config, ...(job.permissionMode === "full-access" && !job.readOnly ? ["--dangerously-bypass-approvals-and-sandbox"] : [])];
   } else if (meta.provider === "opencode" || meta.provider === "pi") {
     args = getAdapter(meta.provider).descriptor.terminalArgs(cmdSpec);
   } else {

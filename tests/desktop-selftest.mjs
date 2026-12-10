@@ -336,10 +336,12 @@ assert(codexWorker.args.includes("mcp_servers.clef.enabled=true"));
 assert(codexWorker.args.includes("mcp_servers.clef.tool_timeout_sec=43200"));
 const codexMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(!codexMaster.args.includes("mcp_servers.clef.enabled=false"));
-assert(codexMaster.args.includes('mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]'));
+const masterMcpEnvVars = JSON.parse(codexMaster.args.find((value) => value.startsWith("mcp_servers.clef.env_vars=")).split("=", 2)[1]);
+assert(masterMcpEnvVars.includes("CLEF_HOME") && masterMcpEnvVars.includes("AGENT_BRIDGE_ROLE"));
+for (const key of ["AGENT_BRIDGE_PORT", "AGENT_BRIDGE_MASTER_SESSION", "CLEF_SESSION_ID", "CLEF_ROOT_ID", "CLEF_TURN_ID"]) assert.equal(masterMcpEnvVars.includes(key), Boolean(process.env[key]));
 const codexReadOnlyMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
 assert(codexReadOnlyMaster.sandbox === "read-only");
-assert(!codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
+assert(codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
 const claudeWorker = buildClaudeCmd({ prompt: "hi", cwd, role: "worker", readOnly: false });
 assert(claudeWorker.args.some((a) => /worker-claude-[a-f0-9]{12}-mcp\.json$/.test(a)));
 assert(claudeWorker.args.some((a) => a.includes("mcp__clef__*")));
@@ -347,7 +349,7 @@ const claudeMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnl
 assert(claudeMaster.args.some((a) => a.endsWith("master-mcp.json")));
 assert(claudeMaster.args.some((a) => a.includes("mcp__clef__*")));
 const claudeRoMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
-assert(!JSON.parse(readFileSync(claudeRoMaster.args[claudeRoMaster.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.clef);
+assert(JSON.parse(readFileSync(claudeRoMaster.args[claudeRoMaster.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.clef);
 
 assert.deepEqual(
   validateStartRequest({ provider: "codex", cwd, prompt: " task ", readOnly: true }, defSettings),

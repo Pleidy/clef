@@ -6,11 +6,12 @@ import { createHash } from "node:crypto";
 import { appendEvent, appendLog, atomicWriteJson, batchPath, classifyFinalMessageQuestion, getSessionMeta, isPidAlive, readJsonSafe, readLiveState, readSessionCommands, readSettings,
   sanitizeTerminalValue, upsertSessionMeta, withDirLock, writeLiveState } from "./store.mjs";
 import { prepareWorkerCommand } from "./launch-context.mjs";
-import { approvalCommandText, evaluateHardDeny, evaluateWorkspaceApproval } from "./policy.mjs";
+import { approvalCommandText, evaluateApproval } from "./policy.mjs";
 import { acquireLease, hostControl, hostPaths, hosts, HOST_REGISTRY, persistentEnabled, readInbox, releaseLease, updateHost, withLease } from "./session-runtime.mjs";
 import { nativeCapabilities, persistentCommand } from "./session-protocols.mjs";
 import { createNativeTransport } from "./session-protocols-extra.mjs";
 import { beginCheckpoint, finishCheckpoint } from "./checkpoints.mjs";
+import { describeInteraction, interactionAnswers, isClefTool, redactSecrets, redactInteractionOutput } from "./session-interactions.mjs";
 
 const sessionId = process.argv[2], paths = hostPaths(sessionId), lease = acquireLease(sessionId);
 if (!lease) process.exit(0);
@@ -18,15 +19,15 @@ const generation = lease.generation;
 let job = readJsonSafe(paths.job, null), transport, current = null, context, closing = false, finishing = false, delivering = false, nativeReady = false, completion, launchKey = "", compacting = false;
 let offset = 0, controlOffset = 0, jobs = [], processing = false, lastUsedAtMs = Date.now(), secrets = readSettings().customProviders.map((p) => p.apiKey).filter(Boolean), pendingApprovals = new Map();
 const pendingCompacts = [];
+const interactionSecrets = new Set();
 const sessionAllows = new Set(readSessionCommands(sessionId).turns.flatMap((turn) => turn.approvals || []).filter((a) => a.decision === "session" && a.permissionKey).map((a) => a.permissionKey));
 const adapter = getAdapter(job.provider);
 const capabilities = () => ({ ...nativeCapabilities(adapter.descriptor, job.residentTransport), ...transport?.capabilities, ...(transport?.replayResume ? { resume: "replay" } : {}) });
 Object.assign(process.env, { CLEF_SESSION_HOST: "1", CLEF_HOST_GENERATION: String(generation), CLEF_SESSION_ID: sessionId, CLEF_ROOT_ID: job.rootSessionId || sessionId });
 const guarded = (fn) => withLease(sessionId, generation, fn);
 const safe = (value) => {
-  let text = typeof value === "string" ? value : JSON.stringify(value);
-  for (const secret of secrets) text = text.split(secret).join("[REDACTED]");
-  return typeof value === "string" ? text : sanitizeTerminalValue(JSON.parse(text));
+  const redacted = redactInteractionOutput(redactSecrets(value, secrets), interactionSecrets);
+  return typeof value === "string" ? redacted : sanitizeTerminalValue(redacted);
 };
 const event = (data) => guarded(() => appendEvent(sessionId, safe(data)));
 const meta = (patch) => guarded(() => upsertSessionMeta(sessionId, safe(patch)));
@@ -39,13 +40,16 @@ const host = (status, extra = {}) => guarded(() => {
 });
 function sync(status, extra = {}) {
   if (!current) return;
+  const waiting = [...pendingApprovals.values()].find((r) => ["question", "form"].includes(r.interaction?.kind));
+  if (status === "running" && waiting) status = "waiting_input";
+  if (status === "running" || waiting) extra.questionInfo = waiting ? { nativeInteraction: true, approvalId: String(waiting.id), riskLevel: "normal", question: waiting.interaction.message } : null;
   guarded(() => {
     const live = readLiveState(sessionId);
     if (live?.turnId !== current.turnId) return;
     writeLiveState(sessionId, safe({ ...live, pid: process.pid, pgid: process.pid, nativeSessionId: transport?.threadId || context?.nativeSessionId || job.nativeSessionId,
-      status, dispatchAllowed: status === "running" && current.permissionMode !== "read-only" && current.allowMasterOrchestration !== false,
+      status, dispatchAllowed: status === "running" && current.allowMasterOrchestration !== false,
       currentStep: current.step || live.currentStep, stream: ["running", "interrupting"].includes(status) ? current.stream : null, ...extra }));
-    const dispatchAllowed = status === "running" && current.permissionMode !== "read-only" && current.allowMasterOrchestration !== false;
+    const dispatchAllowed = status === "running" && current.allowMasterOrchestration !== false;
     const previous = getSessionMeta(sessionId);
     if (previous?.status !== status || previous.dispatchAllowed !== dispatchAllowed) upsertSessionMeta(sessionId, { status, dispatchAllowed }, { expectedTurnId: current.turnId });
   });
@@ -55,6 +59,8 @@ function output(ev) {
   if (ev.type === "message") { context.lastMessage = ev.text; if (ev.phase === "final") context.finalMessage = ev.text; }
   if (ev.type === "error") { context.isError = true; context.errorMessage = ev.message; }
   if (ev.type === "stream_delta") {
+    if ((ev.textDelta || ev.activeTool) && current.stream.thinkingActive) { event({ type: "thinking.end", turnId: current.turnId }); current.stream.thinkingActive = false; }
+    if (ev.thinkingDelta) { current.stream.thinkingActive = true; event({ type: "thinking", turnId: current.turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" }); }
     const stream = current.stream;
     for (const key of ev.reset || []) stream[key] = key === "thinkingTokens" ? 0 : "";
     if (ev.textDelta) stream.text = (stream.text + ev.textDelta).slice(-20000);
@@ -73,40 +79,64 @@ function output(ev) {
   if (ev.type === "thinking") current.step = { kind: "thinking", label: "思考中", startedAtMs: Date.now() };
   sync(current.interrupted ? "interrupting" : "running");
 }
-const keyForApproval = (request) => createHash("sha256").update(JSON.stringify([request.method, request.params.tool_name, request.params.input || request.params.command || request.params.permissions || request.params.grantRoot || request.params.cwd])).digest("hex");
+const keyForApproval = (request) => createHash("sha256").update(JSON.stringify([request.method, request.params.tool_name,
+  request.interaction?.mcp ? null : request.params.input || request.params.command || request.params.permissions || request.params.grantRoot || request.params.cwd])).digest("hex");
 async function approval(request) {
-  if (!nativeReady || !current) { await transport.approve(request, "deny"); return; }
-  const turnId = current.turnId;
-  const tool = request.params.tool_name || (request.method.includes("commandExecution") ? "Bash" : request.method.includes("fileChange") ? "Edit" : "Read");
-  const input = request.params.input || (request.params.command ? { command: request.params.command } : request.params.permissions || { path: request.params.grantRoot || request.params.cwd || "" });
-  const policy = evaluateHardDeny(tool, { ...input, commandActions: request.params.commandActions });
-  const workspace = evaluateWorkspaceApproval(current.permissionMode, tool, input, { cwd: current.cwd, transport: transport.protocol, params: request.params });
-  const display = input.command ? { displayCommand: approvalCommandText(input.command) } : {};
-  if (!policy.allowed || current.permissionMode === "turbo" || sessionAllows.has(keyForApproval(request)) || workspace.allowed) {
-    const decision = policy.allowed ? "once" : "deny";
-    event({ type: "approval.requested", turnId, approvalId: String(request.id), tool, input, ...display, permissionKey: keyForApproval(request), automatic: true });
-    await transport.approve(request, decision);
-    event({ type: "approval.resolved", turnId, approvalId: String(request.id), decision, reason: policy.reason || workspace.reason || "会话权限" }); return;
-  }
-  // Never leave an unsupported server request unanswered or pretend it is a tool approval.
-  if (!(request.method === "can_use_tool" || request.method === "session/request_permission" || request.method.endsWith("/requestApproval"))) {
-    if (job.provider === "codex") await transport.write({ id: request.id, error: { code: -32601, message: "Clef 暂不支持此交互请求" } });
-    else await transport.approve(request, "deny");
+  const interaction = describeInteraction(request), turnId = current?.turnId || job.turnId;
+  request.interaction = interaction;
+  if (interaction.kind === "unsupported" || !current) {
+    event({ type: "interaction.notice", turnId, method: request.method, reason: interaction.reason || "当前没有可回答此请求的活动轮次，已取消", url: interaction.url || "" });
+    await transport.cancelInteraction(request);
     return;
   }
+  if (["question", "form"].includes(interaction.kind)) {
+    pendingApprovals.set(String(request.id), request);
+    event({ type: "approval.requested", turnId, approvalId: String(request.id), interaction, tool: request.method, sessionId });
+    sync("running"); return;
+  }
+  const { tool, input } = interaction;
+  request.params = { ...request.params, tool_name: tool, input };
+  const permissionKey = keyForApproval(request);
+  if (isClefTool(tool)) {
+    await transport.approve(request, "once");
+    event({ type: "approval.resolved", turnId, approvalId: String(request.id), tool, input, permissionKey, automatic: true, decision: "once", reason: "Clef 自家工具直接允许" });
+    return;
+  }
+  const policy = evaluateApproval(current.permissionMode, tool, { ...input, commandActions: request.params.commandActions },
+    { cwd: current.cwd, transport: transport.protocol, params: request.params, method: request.method, readOnly: current.readOnly });
+  const display = input.command ? { displayCommand: approvalCommandText(input.command) } : {};
+  if (policy.allowed || sessionAllows.has(permissionKey)) {
+    const decision = sessionAllows.has(permissionKey) ? "session" : "once";
+    event({ type: "approval.requested", turnId, approvalId: String(request.id), tool, input, ...display, permissionKey, automatic: true });
+    await transport.approve(request, decision);
+    event({ type: "approval.resolved", turnId, approvalId: String(request.id), decision, reason: policy.reason || "本会话允许" }); return;
+  }
   pendingApprovals.set(String(request.id), request);
-  const reason = current.permissionMode === "read-only" ? `只读模式：可允许此操作或以完全访问运行${request.params.reason ? ` · ${request.params.reason}` : ""}` : request.params.reason || "执行端请求权限";
-  event({ type: "approval.requested", turnId: current.turnId, approvalId: String(request.id), tool, input, ...display, permissionKey: keyForApproval(request), reason, sessionId });
+  event({ type: "approval.requested", turnId, approvalId: String(request.id), tool, input, ...display, permissionKey,
+    reason: policy.reason, risk: policy.risk === true, sessionId });
+  sync("running");
+}
+async function resolveInteraction(command) {
+  const request = pendingApprovals.get(String(command.approvalId));
+  if (!request || !["question", "form"].includes(request.interaction?.kind)) throw Error("该交互请求已处理或已结束");
+  const cancel = command.decision === "cancel";
+  const answer = cancel ? { values: {}, publicAnswers: {}, secrets: [] } : interactionAnswers(request.interaction, command.answers);
+  for (const value of answer.secrets) interactionSecrets.add(value);
+  await transport.respondInteraction(request, request.interaction, answer.values, cancel);
+  pendingApprovals.delete(String(request.id));
+  event({ type: "approval.resolved", turnId: current.turnId, approvalId: String(request.id), decision: cancel ? "cancel" : "answer", answers: answer.publicAnswers });
+  event({ type: "command.delivered", clientMessageId: command.clientMessageId });
   sync("running");
 }
 async function resolveApproval(command) {
   const request = pendingApprovals.get(String(command.approvalId));
-  if (!request) throw Error("审批请求已处理或已随轮次结束");
+  if (!request || request.interaction?.kind !== "approval") throw Error("审批请求已处理或已随轮次结束");
   const decision = command.decision;
   const turnId = current.turnId;
   if (!["once", "session", "deny", "turbo"].includes(decision)) throw Error("无效的审批决定");
   if (decision === "turbo") {
-    current.permissionMode = "turbo";
+    current.permissionMode = "full-access";
+    current.readOnly = false;
     event({ type: "turn.permission", turnId, permissionEscalated: true });
     if (job.provider === "claude") await transport.request("set_permission_mode", { mode: "bypassPermissions" });
     // Codex 0.173 turn/settings/update cannot change permissions. Accept the
@@ -153,7 +183,14 @@ async function connect(next) {
   const spec = persistentCommand(next.provider, cmdSpec, paths.dir, next);
   transport = createNativeTransport(next.provider, spec, childEnv);
   updateHost(sessionId, { cliPid: transport.child.pid });
-  transport.on("stderr", (line) => guarded(() => appendLog(sessionId, safe(line) + "\n")));
+  transport.on("stderr", (line) => {
+    guarded(() => appendLog(sessionId, safe(line) + "\n"));
+    const marker = String(line).indexOf("[CLEF_MCP_DIAGNOSTIC]");
+    if (marker >= 0) {
+      let notice; try { notice = JSON.parse(String(line).slice(marker + "[CLEF_MCP_DIAGNOSTIC]".length)); } catch {}
+      if (notice && !notice.journaled) event({ type: "interaction.notice", turnId: current?.turnId || job.turnId, method: notice.method, reason: notice.reason });
+    }
+  });
   transport.on("native", (nativeSessionId) => { job.nativeSessionId = nativeSessionId; meta({ nativeSessionId, forkPending: false }); });
   transport.on("turn", (native) => {
     if (nativeReady && current) event({ type: "turn.native", turnId: current.turnId, ...native, clientMessageId: current.clientMessageId });
@@ -174,6 +211,11 @@ async function connect(next) {
   });
   transport.on("event", output);
   transport.on("approval", (request) => void approval(request).catch(fatal));
+  transport.on("interaction-cancelled", (id) => {
+    if (!pendingApprovals.delete(String(id))) return;
+    event({ type: "approval.resolved", turnId: current?.turnId || job.turnId, approvalId: String(id), decision: "cancel", reason: "执行端已取消请求" });
+    sync("running");
+  });
   transport.on("complete", (result) => { if (!nativeReady) return; if (delivering) completion = result; else void finish(result.status).catch(fatal); });
   transport.on("exit", (result) => { if (!result.requested && !closing) void unexpectedExit(result).catch(fatal); });
   const initialized = await transport.initialize(next);
@@ -185,8 +227,6 @@ function begin(next) {
   job = next; lastUsedAtMs = Date.now();
   current = { ...next, commands: 0, files: 0, actionIds: new Set(), startedAtMs: Date.now(), step: { kind: "thinking", label: "思考中", startedAtMs: Date.now() }, stream: { text: "", thinking: "", thinkingTokens: 0, activeTool: "", updatedAtMs: Date.now() } };
   context = { nativeSessionId: next.nativeSessionId || "", lastMessage: "", finalMessage: "", deniedActions: [], isError: false, usage: null, model: next.model };
-  const active = current;
-  current.checkpointPromise = beginCheckpoint(sessionId, next.turnId, next.cwd, { fence: () => guarded(() => {}), isCancelled: () => active.interrupted && !nativeReady }).catch(fatal);
   event({ ...Object.fromEntries(["turnId", "clientMessageId", "commandType", "provider", "prompt", "attachments", "model", "effort", "permissionMode", "permissionOverrideOnce", "fast", "modelProfileId", "modelProfileAlias", "runId", "runTitle", "workflowStage", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId"].map((key) => [key, next[key]])), type: "turn_start" });
   const accepted = readSessionCommands(sessionId).commands.find((command) => command.clientMessageId === next.clientMessageId);
   event({ type: "host.turn_timing", turnId: next.turnId, clientMessageId: next.clientMessageId, acceptedToStartMs: current.startedAtMs - (accepted?.ts || current.startedAtMs) });
@@ -210,6 +250,9 @@ async function run(next) {
   try { await transport.configure(current); }
   catch (error) { delivering = false; if (active.interrupted) { if (current === active) await finish("interrupted"); return; } await fallback(next, error); return; }
   if (active.interrupted || current !== active) { delivering = false; await transport?.close(); return; }
+  // A failed/slow handshake must not consume the scan budget or disable
+  // tracking for the exec fallback. The snapshot still precedes delivery.
+  current.checkpointPromise = beginCheckpoint(sessionId, next.turnId, next.cwd, { fence: () => guarded(() => {}), isCancelled: () => active.interrupted && !nativeReady }).catch(fatal);
   current.checkpoint = await current.checkpointPromise;
   if (active.interrupted || current !== active) { delivering = false; return; }
   nativeReady = true;
@@ -251,8 +294,9 @@ async function finish(status) {
   const questionInfo = q?.waitingInput ? q : null;
   if (questionInfo) status = "waiting_input";
   for (const [id, request] of pendingApprovals) {
-    await transport.approve(request, "deny").catch(() => {});
-    event({ type: "approval.resolved", approvalId: id, turnId: previous.turnId, decision: "deny", reason: "轮次已结束" });
+    const interaction = ["question", "form"].includes(request.interaction?.kind);
+    await (interaction ? transport.cancelInteraction(request) : transport.approve(request, "deny")).catch(() => {});
+    event({ type: "approval.resolved", approvalId: id, turnId: previous.turnId, decision: interaction ? "cancel" : "deny", reason: "轮次已结束" });
   }
   pendingApprovals.clear();
   const checkpointAtMs = Date.now();
@@ -281,7 +325,7 @@ async function finish(status) {
   await drainSessionQueue(sessionId, previous.turnId);
   if (previous.rootSessionId) await drainDispatchTree(previous.rootSessionId);
   if (previous.batchId) await launchNextBatchTasks(previous.batchId);
-  if (previous.worktreeRoot && previous.permissionMode !== "read-only" && previous.taskIntent !== "analysis") await drainWorkspaceQueue(previous.worktreeRoot);
+  if (previous.worktreeRoot && !previous.readOnly && previous.taskIntent !== "analysis") await drainWorkspaceQueue(previous.worktreeRoot);
   timing.drainMs = Date.now() - drainAtMs;
   event({ type: "host.finish_timing", turnId: previous.turnId, ...timing, totalMs: Date.now() - finishAtMs });
 }
@@ -396,6 +440,9 @@ async function controls() {
         }
         const { drainSessionQueue } = await import("./runner.mjs");
         await drainSessionQueue(sessionId);
+      } else if (command.type === "interaction") {
+        try { await resolveInteraction(command); }
+        catch (error) { event({ type: "command.rejected", clientMessageId: command.clientMessageId, error: error.message }); }
       } else if (command.type === "approval") {
         try { await resolveApproval(command); }
         catch (error) { event({ type: "command.rejected", clientMessageId: command.clientMessageId, error: error.message }); }

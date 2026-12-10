@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { collectTurnImages } from "../core/session-content.mjs";
 import { appendEvent } from "../core/store.mjs";
 import { resumePendingDeletes } from "../core/session-management.mjs";
 import { normalizeTextAttachments } from "../core/text-attachments.mjs";
@@ -45,7 +46,7 @@ import { quoteShell } from "../core/shell.mjs";
 import { testProviderConnection } from "../core/provider-test.mjs";
 import { modelCatalog, createModelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
-import { PERMISSION_MODES } from "../core/permissions.mjs";
+import { resolvePermissionMode, PERMISSION_LABELS } from "../core/permissions.mjs";
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "../core/model-profiles.mjs";
 import { reconcileCommandDeliveries, resolveSessionOptions } from "../core/runner.mjs";
 import { resolveProviderSelection } from "../core/provider-selection.mjs";
@@ -205,44 +206,23 @@ function loadLegacyCodexMetas() {
   return items.filter((x) => !hidden.has(x.sessionId));
 }
 
-function isEmptyReasoning(step) {
-  return Boolean(step && step.kind === "reasoning" && step.status !== "running" && !(step.detail || "").trim());
-}
-
 function computeSmartRunningStep(live, turns, now) {
   const lastTurn = turns[turns.length - 1] || null;
   const steps = lastTurn?.steps || [];
-
-  let latestNonEmpty = null;
-  let latestTool = null;
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const st = steps[i];
-    if (!st || isEmptyReasoning(st) || st.kind === "userReply") continue;
-    if (!latestNonEmpty) latestNonEmpty = st;
-    if (st.kind !== "agentMessage" && st.kind !== "reasoning") {
-      latestTool = st;
-      break;
-    }
-  }
-
-  // If a tool is actively running right now
-  if (latestTool && latestTool.status === "running") {
+  const latestTool = steps.findLast(step => step && !["agentMessage", "reasoning", "userReply"].includes(step.kind));
+  const activeTool = steps.findLast(step => step?.status === "running" && !["agentMessage", "reasoning", "userReply"].includes(step.kind));
+  if (activeTool) {
     return {
-      kind: latestTool.kind,
-      label: latestTool.label,
-      startedAtMs: latestTool.startedAtMs || live?.turnStartedAtMs || now,
+      id: activeTool.id, kind: activeTool.kind, label: activeTool.label, status: "running",
+      startedAtMs: activeTool.startedAtMs || live?.turnStartedAtMs || now,
     };
   }
-
-  // Active live stream progress takes priority over recently completed tool fallback
+  const reasoning = steps.findLast(step => step?.kind === "reasoning" && step.status === "running");
+  if (reasoning) return { id: reasoning.id, kind: "thinking", label: "正在思考", status: "running", startedAtMs: reasoning.startedAtMs };
+  // Token totals and a completed tool are not evidence of active reasoning.
   const st = live?.stream;
   const cs = live?.currentStep;
-  const streamSinceMs =
-    cs?.startedAtMs ||
-    latestNonEmpty?.completedAtMs ||
-    lastTurn?.startedAtMs ||
-    live?.turnStartedAtMs ||
-    now;
+  const streamSinceMs = cs?.startedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now;
   if (st && typeof st === "object") {
     if (st.activeTool) {
       return {
@@ -260,27 +240,11 @@ function computeSmartRunningStep(live, turns, now) {
         lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
       };
     }
-    if (Number(st.thinkingTokens) > 0 || st.thinking) {
-      return {
-        kind: "thinking",
-        label: Number(st.thinkingTokens) > 0 ? `思考中 · 约 ${st.thinkingTokens} tokens` : "思考中",
-        startedAtMs: streamSinceMs,
-        lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
-      };
-    }
   }
-
-  const thinkingSinceMs =
-    latestNonEmpty?.completedAtMs ||
-    cs?.startedAtMs ||
-    lastTurn?.startedAtMs ||
-    live?.turnStartedAtMs ||
-    now;
-
   return {
-    kind: "thinking",
-    label: "思考中",
-    startedAtMs: thinkingSinceMs,
+    kind: "running",
+    label: "进行中",
+    startedAtMs: lastTurn?.processStartedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now,
     lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
   };
 }
@@ -317,8 +281,8 @@ function loadSessionTimeline(meta, live) {
     if (rollout.turns.length || rollout.usage) {
       const last = rollout.turns.at(-1);
       const complete = evs.turns.findLast((turn) => turn.completedAtMs);
-      if (evs.commands.length) {
-        const managed = evs.turns.filter((turn) => turn.clientMessageId);
+      if (evs.commands.length || evs.turns.some(turn => turn.nativeTurnId || turn.nativeTurnIds?.length)) {
+        const managed = evs.turns.filter((turn) => turn.clientMessageId || turn.nativeTurnId || turn.nativeTurnIds?.length);
         const boundary = Math.min(...managed.filter((turn) => turn.provider).map((turn) => turn.processStartedAtMs || turn.startedAtMs));
         // Identity wins over timestamps: native startup can precede process.started.
         const matched = new Set(), nativeByJournal = new Map();
@@ -332,9 +296,10 @@ function loadSessionTimeline(meta, live) {
           if (history.length) nativeByJournal.set(record, history.at(-1));
         }
         const native = rollout.turns.filter((turn) => !matched.has(turn) && turn.startedAtMs < boundary).map((turn) => turn === last && turn.status === "running" && complete && turn.startedAtMs <= complete.completedAtMs + 2000 ? { ...turn, status: complete.status, completedAtMs: complete.completedAtMs, durationMs: complete.durationMs, stoppedDescendants: complete.stoppedDescendants } : turn);
-        const journal = evs.turns.filter((turn) => turn.clientMessageId || turn.startedAtMs >= boundary).map((turn) => {
+        const journal = evs.turns.filter((turn) => managed.includes(turn) || turn.startedAtMs >= boundary).map((turn) => {
           const history = nativeByJournal.get(turn);
           return history ? { ...turn, nativeTurnId: turn.nativeTurnId || history.turnId, userMessage: turn.userMessage || history.userMessage,
+            steps: [...turn.steps, ...(history.steps || []).filter(step => ["imageView", "imageGeneration"].includes(step.kind) && !turn.steps.some(existing => existing.id === step.id))],
             finalMessage: turn.finalMessage || history.finalMessage, latestMessage: turn.latestMessage || history.latestMessage } : turn;
         });
         const terminal = rollout.turns.filter((turn) => !matched.has(turn) && turn.startedAtMs >= boundary && complete && turn.startedAtMs > complete.completedAtMs + 2000 && !journal.some((record) => ["starting", "running"].includes(record.status)));
@@ -456,7 +421,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
 
   const resolvedSandbox = meta.sandbox || live?.sandbox || null;
   const isReadOnly = Boolean(
-    meta.readOnly || resolvedSandbox === "read-only" || resolvedSandbox === "plan"
+    meta.readOnly
   );
   const inferredPermissionMode = isReadOnly
     ? "read-only"
@@ -515,6 +480,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     userDecision: meta.userDecision || null,
     resolvedReason: live?.resolvedReason || meta.resolvedReason || null, masterDecision: meta.masterDecision || null,
     lastPreview,
+    images: collectTurnImages(lastTurn || {}, meta.cwd),
     deniedCount: deniedActions.length || meta.deniedActionsCount || 0,
     turnStartedAtMs: live?.turnStartedAtMs || lastTurn?.startedAtMs || meta.turnStartedAtMs || null,
     lastDurationMs: live?.durationMs || lastTurn?.durationMs || meta.lastDurationMs || null,
@@ -528,12 +494,13 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     stopCause: live?.stopCause || meta.stopCause || lastTurn?.stopCause || null,
     takeoverCommand: meta.residentTransport && nativeSessionId ? [process.execPath, join(APP_ROOT, "core", "session-terminal.mjs"), meta.sessionId].map(quoteShell).join(" ") : takeoverFor(provider, nativeSessionId, cwd, Boolean(meta.legacy)),
     createdAtMs: meta.createdAtMs || meta.updatedAtMs || now,
+    permissionSource: meta.permissionSource || "settings-default",
     sessionPermissionMode: meta.sessionPermissionMode || live?.sessionPermissionMode || meta.permissionMode,
     host: live?.host || meta.host || null,
     compacting: meta.compacting === true,
     contextUsage: live?.contextUsage || meta.contextUsage || null,
     forkedFromSessionId: meta.forkedFromSessionId || "", forkedFromTitle: meta.forkedFromTitle || "", forkedFromTurnId: meta.forkedFromTurnId || "",
-    pendingApprovals: timeline.turns.flatMap((turn) => (turn.approvals || []).filter((approval) => approval.status === "pending" && !approval.automatic).map((approval) => ({ ...approval, sessionId: meta.sessionId, sessionTitle: meta.title }))),
+    pendingApprovals: timeline.turns.flatMap((turn) => (turn.approvals || []).filter((approval) => approval.status === "pending" && !approval.automatic).map((approval) => ({ ...approval, sessionId: meta.sessionId, sessionTitle: meta.title, permissionLabel: approval.source === "delegation" ? `${PERMISSION_LABELS[approval.permissionMode]} · 本次指定` : `${PERMISSION_LABELS[meta.sessionPermissionMode || meta.permissionMode] || "请求批准"} · ${meta.permissionSource === "explicit" ? "本次指定" : "设置默认"}` }))),
     capabilities: meta.runMode === "direct" ? { transport: "http", steering: "queue", interrupt: "abort", resume: "replay", approvals: "none", rewind: false, fork: false, compact: false, contextUsage: false, imagePrompts: false } : { ...(live?.capabilities || meta.capabilities || getDescriptor(meta.provider)?.capabilities || {}), rewind: timeline.turns.some((t) => t.changes?.restorable && !t.changesRestored) },
     updatedAtMs: Math.max(meta.updatedAtMs || 0, live?.updatedAtMs || 0, lastTurn?.lastActivityAtMs || 0) || now,
   };
@@ -566,7 +533,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   return {
     ...summary,
     deniedActions,
-    turns: timeline.turns, compactions: timeline.compactions || [],
+    turns: timeline.turns.map((turn) => ({ ...turn, images: collectTurnImages(turn, meta.cwd) })), compactions: timeline.compactions || [],
     collaborationTurns: parseBridgeEventsIncremental(eventsPath(meta.sessionId), provider, { allTurns: true }).turns.map((turn) => ({
       turnId: turn.turnId, index: turn.index, provider: turn.provider,
       ...Object.fromEntries(["runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "clientMessageId", "commandType", "deliveryStatus", "queued", "supersededBy", "stoppedBeforeDelivery", "stoppedDescendants", "permissionMode", "permissionOverrideOnce", "retryTurnId", "permissionEscalated", "injections", "approvals"]
@@ -575,7 +542,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
       completedAtMs: turn.sourceCompletedAtMs || turn.completedAtMs, durationMs: turn.sourceDurationMs ?? turn.durationMs,
       usage: turn.usage || null, resolvedAtMs: turn.resolvedAtMs || null, questionInfo: turn.questionInfo,
       prompt: collaborationPromptPreview(turn.userMessage, promptSecrets),
-      summary: (turn.finalMessage || turn.latestMessage || "").slice(0, 1200), currentStep: turn.steps.at(-1) || null,
+      images: collectTurnImages(turn, meta.cwd), summary: (turn.finalMessage || turn.latestMessage || "").slice(0, 1200), currentStep: turn.steps.at(-1) || null,
     })),
     liveStream,
   };
@@ -738,6 +705,19 @@ export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
   session.queuePaused = meta ? readSessionCommands(meta.sessionId).queuePaused : false;
   const journal = meta ? readSessionCommands(meta.sessionId) : null;
   session.commands = journal?.commands || [];
+  session.delegations = session.commands.filter(command => command.commandType === "delegate").map(command => {
+    const target = command.content.delegation, childId = command.result?.childSessionId, childMeta = childId && getSessionMeta(childId);
+    const child = childMeta && buildSessionRecord(childMeta);
+    return { clientMessageId: command.clientMessageId, prompt: command.content.prompt, target, ts: command.ts,
+      childSessionId: childId || "", status: child ? child.pendingApprovals?.length ? "waiting_approval" : child.status : command.status,
+      title: child?.title || target?.name || "子会话", summary: child && ["completed", "waiting_input", "failed"].includes(child.status) ? child.lastPreview : "",
+      permissionMode: child?.sessionPermissionMode || child?.permissionMode, permissionSource: child?.permissionSource,
+      images: childMeta ? collectTurnImages(parseBridgeEventsIncremental(eventsPath(childId)).turns.at(-1) || {}, childMeta.cwd) : [], error: command.error || child?.error || "" };
+  });
+  session.childResults = Object.values(readSessionsIndex().sessions || {}).filter(child => child.sessionId !== session.sessionId && (child.parentSessionId === session.sessionId || child.masterSessionId === session.sessionId)).map(child => {
+    const record = buildSessionRecord(child);
+    return { sessionId: child.sessionId, title: record.title, status: record.status, images: collectTurnImages(parseBridgeEventsIncremental(eventsPath(child.sessionId)).turns.at(-1) || {}, child.cwd), summary: record.questionInfo?.question || record.lastPreview.split(/<agent_bridge_question\b/i)[0], permissionMode: record.sessionPermissionMode || record.permissionMode, permissionSource: record.permissionSource, provider: record.provider, createdAtMs: child.createdAtMs || child.updatedAtMs, parentTurnId: [...session.turns].reverse().find(turn => turn.startedAtMs <= (child.createdAtMs || child.updatedAtMs))?.turnId || "" };
+  });
   session.promptHistory = (journal?.turns || session.turns).filter((t) => !t.hidden && !t.queued && t.status !== "removed" && !t.supersededBy && t.commandType !== "resume" && !t.permissionOverrideOnce)
     .flatMap((t) => [t.originalPrompt || t.userMessage, ...(t.injections || []).filter((i) => !i.supersededBy).map((i) => i.text)]).filter(Boolean);
   if (session.batchId) {
@@ -749,6 +729,9 @@ export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
     session.sessionId,
     turnId,
     JSON.stringify(session.queuedMessages),
+    JSON.stringify(session.delegations),
+    JSON.stringify(session.childResults),
+    JSON.stringify(session.turns.map(turn => [turn.images, turn.steps.filter(step => step.kind === "reasoning")])),
     JSON.stringify(session.isolation),
     JSON.stringify(session.queueInfo),
     JSON.stringify(session.batchInfo?.tasks?.map((t) => t.cleanedAtMs) || []),
@@ -828,7 +811,7 @@ function validateProfile(cfg, provider, extra = []) {
   if (cfg.model !== undefined) out.model = validateModel(cfg.model);
   if (cfg.effort !== undefined) out.effort = validateEffort(cfg.effort, provider);
   if (cfg.permissionMode !== undefined) {
-    if (!(extra.includes("id") && cfg.permissionMode === "") && !PERMISSION_MODES.includes(cfg.permissionMode)) throw new Error("无效的 permissionMode");
+    if (!(extra.includes("id") && cfg.permissionMode === "")) cfg.permissionMode = resolvePermissionMode(cfg);
     out.permissionMode = cfg.permissionMode;
   }
   for (const key of ["readOnly", "allowMasterOrchestration"]) if (cfg[key] !== undefined) {
@@ -1317,11 +1300,12 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: p !== "/api/interrupt" })) return;
     try {
       const body = await readJsonBody(req);
-      objectFields(body, ["title", "value", "location", "name", "initGit", "inPlace", "attachments", "start", "sessionId", "id", "clientMessageId", "type", "prompt", "targetId", "targetTurnId", "confirmed", "resume", "immediate", "queue", "approvalId", "decision", "retryOf", "retryTurnId", "choice", "questionTurnId", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "会话命令");
+      objectFields(body, ["delegation", "title", "value", "location", "name", "initGit", "inPlace", "attachments", "start", "sessionId", "id", "clientMessageId", "type", "prompt", "targetId", "targetTurnId", "confirmed", "resume", "immediate", "queue", "approvalId", "decision", "answers", "retryOf", "retryTurnId", "choice", "questionTurnId", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "会话命令");
       const sessionId = body.sessionId || (p === "/api/queue/remove" ? undefined : body.id) || url.searchParams.get("id");
       const type = p === "/api/interrupt" ? "stop" : p === "/api/queue/remove" ? "queue-remove" : body.type || (body.resume ? "resume" : "send");
       if (body.start) {
         const start = validateStartRequest({ ...body.start, sessionId, clientMessageId: body.clientMessageId });
+        if (body.delegation) start.delegation = body.delegation;
         const result = await submitNewSessionCommand(start);
         return sendJson(res, result, result.ok ? 202 : 400);
       }

@@ -3,25 +3,25 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { APP_ROOT, STATE_DIR, atomicWriteJson, configWritePath } from "../core/store-base.mjs";
+import { APP_ROOT, STATE_DIR, atomicWriteJson, configWritePath, clefMcpEnv } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const TESTED_VERSION = "0.2.2-rc.5";
 export const resolveDshBin = (context) => resolveCliBin("dsh", "CLEF_DSH_BIN", context);
-const patchDir = (job) => join(STATE_DIR, "provider-config/dsh", job.sessionId || createHash("sha256").update(`${job.customProvider?.id || "native"}/${job.model || ""}/${job.effort || ""}/${job.permissionMode || "auto"}/${job.role || "worker"}`).digest("hex").slice(0, 20));
+const patchDir = (job) => join(STATE_DIR, "provider-config/dsh", job.sessionId || createHash("sha256").update(`${job.customProvider?.id || "native"}/${job.model || ""}/${job.effort || ""}/${job.permissionMode || "ask"}/${job.role || "worker"}`).digest("hex").slice(0, 20));
 export function uploadPatch(allow = false) {
   return [{ id: "session-log-deepseek", config: { enabled: allow === true } },
     ...(allow ? [] : [{ id: "session-telemetry-otel", config: { mode: "DISABLED" } }])];
 }
 function mcpEntry(nodePath, serverPath, env = {}) {
   return { id: "clef-mcp", name: "@deepseek-ai/dsh-mcp-client", config: { transport: "stdio", serverName: "clef", command: nodePath, args: [serverPath],
-    env: { AGENT_BRIDGE_CALLER: "dsh", ...env }, toolCallTimeoutMs: 43_200_000 } };
+    env: clefMcpEnv({ ...env, AGENT_BRIDGE_CALLER: "dsh" }), toolCallTimeoutMs: 43_200_000 } };
 }
 export function buildCommand(job) {
-  const { prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, cliVersion = TESTED_VERSION, nativeSelection } = job;
-  const permission = resolvePermissionMode(job), preset = permission === "read-only" ? "read-only" : permission === "turbo" ? "danger-full-access" : "workspace-write";
+  const { prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, allowMasterOrchestration = true, cliVersion = TESTED_VERSION, nativeSelection } = job;
+  const permission = resolvePermissionMode(job), preset = job.readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const patch = uploadPatch(allowSessionLogUpload);
   if (customProvider) {
     const route = `clef-${customProvider.id}`, api = { anthropic: "anthropic-messages", "openai-chat": "openai-completions", "openai-responses": "openai-responses" }[customProvider.protocol];
@@ -36,8 +36,9 @@ export function buildCommand(job) {
   }
   const installed = integrationText(join(process.env.DSH_HOME || join(homedir(), ".dsh"), "cordis.patch.yml"));
   const hasClef = hasClefIntegration(installed);
-  if (permission !== "read-only") {
+  if (allowMasterOrchestration !== false) {
     const entry = mcpEntry(process.execPath, join(APP_ROOT, "mcp/server.mjs"), {
+    ...(job.mcpEnvironment || process.env),
     AGENT_BRIDGE_ROLE: role, AGENT_BRIDGE_MASTER_SESSION: job.masterSessionId || "", CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
     });
     patch.push(hasClef ? { ...entry, disabled: false } : { insert: [entry] });
@@ -137,7 +138,7 @@ export const descriptor = {
   install: CLI_INSTALL.dsh, resolveBin: resolveDshBin,
   id: "dsh", order: 60, aliases: [], label: "dsh", color: "#16869b", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
   catalog: { models: ["", "deepseek-v4-pro", "deepseek-flash"], efforts: ["", "off", "low", "high", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },
   normalizeProfile: (src) => ({ allowSessionLogUpload: src.allowSessionLogUpload === true }),
   validateProfile: (cfg) => { if (cfg.allowSessionLogUpload !== undefined && typeof cfg.allowSessionLogUpload !== "boolean") throw new Error("allowSessionLogUpload 必须是布尔值"); return cfg.allowSessionLogUpload === undefined ? {} : { allowSessionLogUpload: cfg.allowSessionLogUpload }; },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],

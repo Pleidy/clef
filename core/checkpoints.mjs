@@ -1,3 +1,5 @@
+import { gitExecutable } from "./git.mjs";
+import { isImagePath } from "./session-content.mjs";
 /** Bounded shadow Git snapshots. Never write the project's index or object database. */
 import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
@@ -30,8 +32,10 @@ function budgetError() { return Object.assign(Error("checkpoint budget exceeded"
 function run(bin, args, { deadline, env = shadowEnv(), input, maxFiles, fence = () => {}, isCancelled = () => false, allowExit1 = false } = {}) {
   fence();
   return new Promise((resolve, reject) => {
+    const executable = bin === "git" ? gitExecutable() : bin;
+    if (!executable) { reject(Error("未检测到 Git")); return; }
     const remaining = deadline - performance.now(); if (remaining <= 0) { reject(budgetError()); return; }
-    const child = spawn(bin, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     const chunks = []; let bytes = 0, count = 0, error, stderr = "";
     const stop = (e) => { error ||= e; child.kill("SIGKILL"); };
     const timer = setTimeout(() => stop(budgetError()), remaining);
@@ -164,7 +168,7 @@ export async function finishCheckpoint(cp) {
     const records = raw.toString().split("\0").filter(Boolean), files = [];
     for (const row of records) {
       const match = row.match(/^([^\t]+)\t([^\t]+)\t([\s\S]+)$/); if (!match) continue;
-      files.push({ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, binary: match[1] === "-" });
+      files.push({ ...(isImagePath(match[3]) && !existsSync(join(cp.cwd, match[3])) ? { deleted: true } : {}), path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, binary: match[1] === "-" });
     }
     for (let i = files.length - 1; i >= 0; i--) if (ignoredPaths.has(files[i].path)) files.splice(i, 1);
     const manifest = { ...readCheckpoint(cp.sessionId, cp.turnId), afterCommit: commit, ready: true, complete: true, completedAtMs: Date.now(), files };

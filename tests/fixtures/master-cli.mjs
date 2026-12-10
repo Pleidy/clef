@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { mcpClient, toolText } from "./mcp-client.mjs";
 
 export async function runMasterFixture({ provider, args, finish }) {
@@ -18,8 +17,7 @@ export async function runMasterFixture({ provider, args, finish }) {
     identity = entry.config.env;
   } else if (provider === "pi") {
     const pluginUrl = new URL("../../adapters/pi/clef-mcp.ts", import.meta.url);
-    const source = readFileSync(pluginUrl, "utf8").replace(/^import[^\n]+\n/, "").replace("export default ", "").replace("pi: any", "pi").replaceAll("import.meta.url", JSON.stringify(pluginUrl.href));
-    const plugin = new Function("process", "fileURLToPath", `${source}; return clefMcp;`)(process, fileURLToPath);
+    const { default: plugin } = await import(pluginUrl.href);
     plugin({ registerMcpServer(name, config) { assert.equal(name, "clef"); identity = config.env; } });
   }
   const client = mcpClient({ ...Object.fromEntries(identityKeys.map((key) => [key, ""])), ...identity, AGENT_BRIDGE_CALLER: provider });

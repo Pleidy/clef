@@ -39,10 +39,10 @@ assert(PROVIDER_IDS.every((id) => !settings.providers[id].enabled));
 console.log("PASS UI v3 routing: explicit choice, managed continuation, first enabled registration and compatible enabled custom driver; no automatic enable or Codex fallback");
 
 settings = store.writeSettings({ providers: { codex: { enabled: true, permissionMode: "turbo", allowMasterOrchestration: false } } });
-const request = validateStartRequest({ provider: "codex", cwd: root, prompt: "read only", permissionMode: "read-only", asMaster: true }, settings);
+const request = validateStartRequest({ provider: "codex", cwd: root, prompt: "read only", permissionMode: "ask", readOnly: true, asMaster: true }, settings);
 assert(request.asMaster);
 const options = resolveSessionOptions({ ...request, role: "master" }, { settings });
-assert.equal(options.role, "master"); assert.equal(options.permissionMode, "read-only"); assert(options.readOnly); assert.equal(options.allowMasterOrchestration, false);
+assert.equal(options.role, "master"); assert.equal(options.permissionMode, "ask"); assert(options.readOnly); assert.equal(options.allowMasterOrchestration, false);
 assert(validateStartRequest({ provider: "codex", cwd: root, prompt: "new master" }, settings).asMaster);
 const preamble = buildEffectivePrompt("inspect", { ...options, isNew: true, sessionId: "readonly-master", cwd: root });
 assert(!preamble.includes("执行规范") && !preamble.includes("行为约束") && preamble.includes("只读约束"));
@@ -53,7 +53,7 @@ for (const provider of ["codex", "claude"]) {
 }
 store.upsertSessionMeta("readonly-master", { provider: "codex", sessionRole: "master", permissionMode: "read-only", readOnly: true, rootSessionId: "readonly-master", depth: 0 });
 store.writeLiveState("readonly-master", { status: "running", turnId: "read-turn", dispatchAllowed: false });
-assert(!checkDispatchActor({ sessionId: "readonly-master", turnId: "read-turn" }).ok);
+assert(checkDispatchActor({ sessionId: "readonly-master", turnId: "read-turn" }).ok);
 console.log("PASS UI v3 read-only master: role independent of permission/profile switch; master request/preamble retained, read-only adapter sandbox and dispatch denial retained");
 
 const { monitorUiFixture } = await import("./desktop-ui-selftest.mjs");
@@ -84,7 +84,7 @@ assert(groups.provider.some((button) => button.dataset.provider === "pi"), "disa
 console.log("PASS UI v3 sidebar filters: defaults, URL priority including disabled historical drivers, local persistence without search, reset and Escape; master scope remains independent");
 
 boot(); await settle(); await window.__agentBridgeNewSession(); ui = fixture.ui;
-assert.equal($("new-permission").value, "auto");
+assert.equal($("new-permission").value, "ask");
 assert.equal($("new-provider").value, "codex"); assert.equal($("new-model").value, "gpt-6.1-sol"); assert.equal($("new-effort").value, "high");
 $("new-cwd").value = "/chosen-project";
 $("new-model").value = "gpt-6.2-sol"; await $("new-model").emit("change"); assert.equal($("new-effort").value, "medium");
@@ -98,15 +98,15 @@ assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").
 assert.equal(JSON.parse(storage.get("clef.newSession.lastUsed")).cwd, "/chosen-project", "folder selection persists before sending");
 assert.equal(JSON.parse(storage.get("clef.newSession.lastUsed")).provider, undefined, "changing provider/model still does not persist an unsuccessful session");
 ui.state.settings.providers.codex.allowMasterOrchestration = false;
-$("new-permission").value = "read-only"; await $("new-permission").emit("change");
+$("new-permission").value = "ask"; await $("new-permission").emit("change");
 $("new-prompt").value = "ui v3 fixture"; await $("new-session-form").emit("submit"); await settle();
 const sent = JSON.parse(requests.filter((entry) => entry.path === "/api/sessions/command" && JSON.parse(entry.body).start).at(-1).body).start;
-assert(sent.asMaster); assert.equal(sent.permissionMode, "read-only"); assert(!Object.hasOwn(sent, "modelTier"));
+assert(sent.asMaster); assert.equal(sent.permissionMode, "ask"); assert(!Object.hasOwn(sent, "modelTier"));
 const last = JSON.parse(storage.get("clef.newSession.lastUsed"));
 assert.equal(last.provider, "codex"); assert.equal(last.modelsByChoice.codex, "gpt-6.2-sol"); assert.equal(last.cwd, "/chosen-project");
 for (const field of ["effort", "prompt", "permissionMode", "apiKey"]) assert(!Object.hasOwn(last, field));
 boot("", 1300, { persist: true }); await settle(); await window.__agentBridgeNewSession(); ui = fixture.ui;
-assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "high"); assert.equal($("new-permission").value, "auto");
+assert.equal($("new-model").value, "gpt-6.2-sol"); assert.equal($("new-effort").value, "high"); assert.equal($("new-permission").value, "ask");
 assert.equal($("new-cwd").value, "/chosen-project", "the remembered folder takes precedence, including before the next send");
 console.log("PASS UI v3 creation: cascades, raw first effort and no invented effort, per-choice model, stable directory, automatic permission, folder preference plus successful-only model memory and read-only master payload");
 

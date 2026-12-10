@@ -7,7 +7,7 @@ export default function clefGuard(pi: any) {
       if (!decision || decision === "拒绝") return { block: true, reason: "[CLEF_DENIED] 用户拒绝此操作" };
       return;
     }
-    const result = evaluateToolCall(process.env.CLEF_PERMISSION_MODE || "auto", event.toolName, event.input);
+    const result = evaluateToolCall(process.env.CLEF_PERMISSION_MODE || "ask", event.toolName, event.input, { cwd: ctx.cwd || process.cwd(), readOnly: process.env.CLEF_TASK_READ_ONLY === "1" });
     if (!result.allowed) return { block: true, reason: result.reason };
   });
 }

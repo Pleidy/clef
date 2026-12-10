@@ -3,8 +3,8 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-export function mcpClient(env = {}, { command = process.execPath, args = [fileURLToPath(new URL("../../mcp/server.mjs", import.meta.url))] } = {}) {
-  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+export function mcpClient(env = {}, { command = process.execPath, args = [fileURLToPath(new URL("../../mcp/server.mjs", import.meta.url))], inheritEnv = true } = {}) {
+  const child = spawn(command, args, { env: { ...(inheritEnv ? process.env : {}), ...env }, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map(); let nextId = 0, errors = "";
   child.stderr.on("data", (chunk) => { errors += chunk; });
   createInterface({ input: child.stdout }).on("line", (line) => {
@@ -24,7 +24,7 @@ export function mcpClient(env = {}, { command = process.execPath, args = [fileUR
     pending.set(id, { resolve, reject, timer });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   });
-  return { child, request, call: (name, args) => request("tools/call", { name, arguments: args }),
+  return { child, request, stderr: () => errors, call: (name, args) => request("tools/call", { name, arguments: args }),
     close: () => { child.stdin.end(); if (child.exitCode === null) child.kill("SIGTERM"); } };
 }
 export const toolText = (result) => (result.content || []).map((part) => part.text || "").join("\n");

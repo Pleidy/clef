@@ -116,7 +116,7 @@ try {
   await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
   assert.equal(await evaluate("document.querySelector('[data-composer-menu=model]').textContent.trim()"), `${v9Models[1].label} ⌄`);
   await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="high"]'); await click('[data-composer-fast]');
-  assert.equal(await evaluate("document.querySelector('[data-composer-menu=permission]').textContent.trim()"), "自动 ⌄");
+  assert.equal(await evaluate("document.querySelector('[data-composer-menu=permission]').textContent.trim()"), "请求批准 ⌄");
   await click('[data-composer-menu="model"]');
   assert(await evaluate("!document.querySelector('.composer-pending') && document.querySelector('[data-composer-fast]').getAttribute('aria-pressed')==='true'"));
   await snapshot("02-composer-pickers"); await click('[data-composer-menu="model"]');
@@ -226,7 +226,7 @@ try {
   assert.equal(await evaluate("document.getElementById('new-model').value"), v9Profiles[0].model);
   assert.equal(await evaluate("document.getElementById('new-effort').value"), v9Profiles[0].effort);
   await click("#new-provider-button"); await click('[data-new-option="provider"][data-value="claude"]');
-  assert.equal(await evaluate("document.getElementById('new-permission').value"), "accept-edits"); assert.equal(await evaluate("document.getElementById('new-effort').value"), "medium");
+  assert.equal(await evaluate("document.getElementById('new-permission').value"), "ask"); assert.equal(await evaluate("document.getElementById('new-effort').value"), "medium");
   assert(await evaluate("document.getElementById('new-fast').getClientRects().length>0"));
   await click("#new-provider-button");
   const proxyOption = `#new-provider-menu [data-new-option="provider"][data-value="custom:${proxyId}:codex"]`;
@@ -283,7 +283,7 @@ try {
   await setInput("#composer-input", "立即重发消息"); await evaluate("document.getElementById('composer-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true,bubbles:true}))");
   await waitFor("window.__v9Requests.some(r=>r.path==='/api/sessions/command' && r.body.type==='send' && r.body.immediate)");
   const payloads = await evaluate("window.__v9Requests.filter(r=>r.path==='/api/sessions/command'&&r.body.type==='send'&&!r.body.start).slice(-3).map(r=>r.body)");
-  assert(payloads.every((p) => p.model === "gpt-6.2-astra" && p.effort === "high" && p.fast === true && p.permissionMode === "auto" && !Object.hasOwn(p, "modelProfile")));
+  assert(payloads.every((p) => p.model === "gpt-6.2-astra" && p.effort === "high" && p.fast === true && p.permissionMode === "ask" && !Object.hasOwn(p, "modelProfile")));
   await evaluate("window.__v9ForceRunning=''"); await select(masterId);
   await click('[data-composer-menu="model"]'); await click('[data-composer-option="model"][data-value="gpt-6.2-astra"]');
   await click('[data-composer-menu="effort"]'); await click('[data-composer-option="effort"][data-value="max"]');

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
@@ -54,6 +55,30 @@ const seedWaiting = ({ masterSessionId = "", riskLevel = "normal", deliveredAtMs
   return sessionId;
 };
 try {
+  const originalExec = childProcess.execFileSync;
+  let rootProbes = 0;
+  childProcess.execFileSync = function (bin, args, ...rest) {
+    if (args?.includes("rev-parse") && args.includes("--show-toplevel")) rootProbes++;
+    return originalExec.call(this, bin, args, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    const project = dir("root-cache"), sub = dir("root-cache/sub");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    for (let i = 0; i < 10; i++) assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    assert.equal(rootProbes, 1, "warm roots do not spawn synchronous git");
+    git(project, "init", "-q");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(project));
+    assert.equal(rootProbes, 2, "git init invalidates the non-Git cache");
+    git(sub, "init", "-q");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    assert.equal(rootProbes, 3, "a nested repository changes the boundary");
+    const relocated = dir("root-cache-relocated");
+    git(sub, "config", "core.worktree", relocated);
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(relocated));
+    assert.equal(rootProbes, 4, "core.worktree changes invalidate the cached root");
+  } finally { childProcess.execFileSync = originalExec; syncBuiltinESMExports(); }
+  console.log("PASS workspace root cache: warm paths skip Git; git init, nested repositories and worktree config invalidate");
   const kill = process.kill;
   try { process.kill = () => { const error = new Error("sandbox"); error.code = "EPERM"; throw error; }; assert.equal(store.isPidAlive(12345), true); }
   finally { process.kill = kill; }
@@ -69,6 +94,7 @@ try {
   assert.equal(runner.resolveSessionOptions({}, { existing: { provider: "codex", modelTier: "deep", requestedModel: "", requestedEffort: "" } }).modelTier, "deep");
   console.log("PASS workspace settings/prompt: EPERM; legacy tiers; saved empty guardrails; custom defaults; first-turn/analysis injection");
 
+  process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS = "1500";
   const fifoDir = dir("fifo"), first = await start(fifoDir); await running(first.sessionId);
   assert.equal(store.JOBS_DIR, join(store.STATE_DIR, "jobs"));
   assert(existsSync(store.JOBS_DIR));
@@ -94,6 +120,7 @@ try {
   await until(() => invocations().filter((entry) => entry.session === second.sessionId).length === 1);
   assert.equal(invocations().filter((entry) => entry.session === second.sessionId).length, 1);
   release(second.sessionId); await completed(second.sessionId); await running(third.sessionId); release(third.sessionId); await completed(third.sessionId);
+  delete process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS;
   console.log("PASS workspace FIFO: atomic reservation; exact IDs; 0600; active queued HTTP guards; concurrent drain claims once; terminal auto-drain");
 
   const waitingDir = dir("waiting"), waiting = await start(waitingDir, "FIXTURE_QUESTION");

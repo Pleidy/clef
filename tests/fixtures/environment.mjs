@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 export function installFakeClis(root) {
+  const registration = new URL("./register-bridge-process.mjs", import.meta.url).href;
+  if (!process.env.NODE_OPTIONS?.includes(registration)) process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--import=${registration}`].filter(Boolean).join(" ");
   const state = join(root, ".clef", "state");
   mkdirSync(state, { recursive: true });
   if (!existsSync(join(state, "settings.json"))) writeFileSync(join(state, "settings.json"), JSON.stringify({ providers: Object.fromEntries(["codex", "claude", "antigravity", "opencode", "pi", "dsh"].map((id, i) => [id, { enabled: i < 3 }])) }));

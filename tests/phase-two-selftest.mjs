@@ -48,8 +48,8 @@ try {
       assert.equal(result.status, 0, result.stderr);
       const args = readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find((row) => row.session === session).args;
       assert(args.includes('mcp_servers.agent-bridge.command="node"') && args.includes("mcp_servers.agent-bridge.enabled=false"));
-      assert.equal(args.includes("mcp_servers.clef.enabled=false"), permissionMode === "read-only");
-      if (permissionMode === "read-only") assert(args.includes('mcp_servers.clef.command="node"'));
+      assert.equal(args.includes("mcp_servers.clef.enabled=false"), false);
+      assert(args.some(a=>a.startsWith("mcp_servers.clef.command=")));
     }
   }
   put(join(root, ".codex/config.toml"), '[mcp_servers.clef]\ncommand="user-command"\nargs=["user"]\n[mcp_servers.clef.env]\nAGENT_BRIDGE_ROLE="master"\nSTALE="value"\n[mcp_servers.other]\ncommand="keep"\n');
@@ -61,7 +61,7 @@ try {
     const command = codex.buildCommand({ cwd: project, prompt: "MCP fixture", permissionMode, allowMcp: ["clef"] });
     assert(!command.args.includes("plugins") && !command.args.some((arg) => arg.includes("other.enabled=false")));
     assert(command.args.includes("mcp_servers.agent-bridge.enabled=false"));
-    assert.equal(command.args.includes("mcp_servers.clef.enabled=false"), permissionMode === "read-only");
+    assert.equal(command.args.includes("mcp_servers.clef.enabled=false"), false);
     if (permissionMode === "auto") {
       assert(command.args.includes(`mcp_servers.clef.command=${JSON.stringify(process.execPath)}`));
       assert(command.args.some((arg) => arg.startsWith("mcp_servers.clef.args=[")));
@@ -73,8 +73,8 @@ try {
     const config = JSON.parse(readFileSync(cc.args[cc.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers;
     for (const key of ["global", "local", "file"]) assert(config[key]);
     assert.equal(config.overlap.command, "file-wins");
-    assert.equal(Boolean(config.clef), permissionMode !== "read-only");
-    if (config.clef) assert.deepEqual(config.clef.env, { AGENT_BRIDGE_CALLER: "claude", AGENT_BRIDGE_ROLE: "worker" });
+    assert.equal(Boolean(config.clef), true);
+    if (config.clef) assert.deepEqual(config.clef.env, { CLEF_HOME: process.env.CLEF_HOME, AGENT_BRIDGE_PORT: process.env.AGENT_BRIDGE_PORT, AGENT_BRIDGE_CALLER: "claude", AGENT_BRIDGE_ROLE: "worker" });
   }
   const refreshed = claude.buildCommand({ cwd: project, prompt: "refresh", permissionMode: "auto" });
   json(join(project, ".mcp.json"), { mcpServers: { added: { command: "new" } } });
@@ -112,7 +112,7 @@ try {
   }
   const edits = agy.buildCommand({ cwd: root, prompt: "policy", permissionMode: "accept-edits", capabilities: {} });
   const editRules = JSON.parse(edits.args[edits.args.indexOf("--settings") + 1]).permissions;
-  assert(!editRules.allow.includes("command(*)")); assert(editRules.allow.includes("command(npm *)"));
+  assert(editRules.allow.includes("command(*)"));
   assert.deepEqual(editRules.deny, permissions.deny);
   for (const shell of ["rm tmp.txt", "rmdir empty", "bash build.sh", "sh build.sh", "sed -i x file", "awk '{print}' file", "swift build", "git merge topic"]) {
     assert(evaluateToolCall("auto", "bash", { command: shell }).allowed, shell);

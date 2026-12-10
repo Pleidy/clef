@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Actual new-chat + exec fallback, SSE, stable diff DOM and in-app confirmation. */
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
@@ -19,6 +19,12 @@ store.writeSettings({ providers: { opencode: { enabled: true } }, customProvider
 const { server } = await import("../monitor/server.mjs");
 await new Promise((r) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", r));
 const requests = []; server.on("request", (req) => { if (req.method === "GET") requests.push(new URL(req.url, "http://fixture").pathname); });
+// git restore may unlink before rewriting. Absence is an intermediate state,
+// not a failed assertion; still require the exact restored content.
+const fileEquals = (path, expected) => {
+  try { return readFileSync(path, "utf8") === expected; }
+  catch (error) { if (error.code === "ENOENT") return false; throw error; }
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, label) => { const end = Date.now() + 30000; while (Date.now() < end) { if (await fn()) return; await sleep(30); } throw Error(label); };
 let browser, id;
@@ -26,22 +32,46 @@ try {
   process.env.CLEF_C_BAD_HANDSHAKE = "1";
   browser = await startTestChrome(); const { cdp, evaluate, waitFor } = browser;
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__frames=[];window.__streams=[];const NativeStream=window.EventSource;window.EventSource=class extends NativeStream{constructor(url){super(url);window.__streams.push(this);this.addEventListener('projection',e=>{const d=JSON.parse(e.data);window.__frames.push({id:d.sessionId,title:d.patch.title,status:d.patch.status,turns:d.turnOrder.length})})}};window.confirm=()=>{throw Error('native confirm forbidden')}` });
+  const navigate = async (url) => {
+    await evaluate("window.__previousAcceptanceDocument=true");
+    await cdp("Page.navigate", { url });
+    // Server HTML contains buttons before app.js registers their handlers.
+    // A navigation may also briefly leave the previous document queryable.
+    await waitFor("!window.__previousAcceptanceDocument&&typeof window.__agentBridgeSelect==='function'");
+  };
+  await cdp("Network.enable");
+  await cdp("Network.setBlockedURLs", { urls: ["*/app.js"] });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
   await waitFor("document.getElementById('btn-new-session')");
+  assert(await evaluate("typeof window.__agentBridgeSelect==='undefined'"), "static button existence is not application readiness");
+  await cdp("Network.setBlockedURLs", { urls: [] });
+  await navigate(`http://127.0.0.1:${server.address().port}/`);
+  console.log("PASS UI readiness: static HTML before app.js is not clickable app state; navigation waits for the new initialized document");
   await evaluate("document.getElementById('btn-new-session').click()");
   await waitFor("document.querySelector('#new-provider-menu [data-value=\"custom:ocgo-ui:opencode\"]')");
   await evaluate(`document.getElementById('new-provider-button').click();document.querySelector('[data-new-option=provider][data-value="custom:ocgo-ui:opencode"]').click();document.getElementById('new-cwd').value=${JSON.stringify(work)};document.getElementById('new-prompt').value='initial exec fallback';document.getElementById('new-prompt').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('new-session-form').requestSubmit()`);
   await until(() => { id = Object.keys(store.readSessionsIndex().sessions)[0]; return id && store.readLiveState(id)?.status === "completed"; }, "new-chat fallback complete");
   assert.equal(store.getSessionMeta(id).capabilities.transport, "exec");
+  const starts = readFileSync(store.eventsPath(id), "utf8").trim().split("\n").map(JSON.parse).filter(event => event.type === "turn_start");
+  const shadowHead = join(store.STATE_DIR, "sessions", id, "checkpoints", "shadow.git", "HEAD");
+  assert(starts.length >= 2 && statSync(shadowHead).birthtimeMs >= starts[1].ts, "a failed native handshake must not create a checkpoint before the exec worker is ready");
+  assert.equal(store.parseBridgeEventsIncremental(store.eventsPath(id)).turns[0].changes?.restorable, true, "fallback retains file tracking");
+
   await waitFor("document.querySelectorAll('#detail-stream .msg-user').length===1&&document.getElementById('detail-status-pill').textContent.includes('已完成')");
   // An unscoped page selects its first session after the initial list arrives.
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+  await navigate(`http://127.0.0.1:${server.address().port}/`);
   await waitFor("document.querySelectorAll('#detail-stream .msg-user').length===1");
   await waitFor(`window.__streams.at(-1)?.readyState===1&&new URL(window.__streams.at(-1).url).searchParams.get('sessionIds').split(',').includes('${id}')`);
   const result = await evaluate(`(()=>{const e=document.getElementById('composer-input');e.value='FIXTURE_GATE first follow-up';e.dispatchEvent(new Event('input',{bubbles:true}));const t=performance.now();document.getElementById('composer-form').requestSubmit();return {ms:performance.now()-t,visible:document.getElementById('detail-stream').textContent.includes('FIXTURE_GATE first follow-up')}})()`);
   assert(result.visible && result.ms < 100, JSON.stringify(result));
   await until(() => store.readLiveState(id)?.status === "running", "exec follow-up running");
   await waitFor("document.getElementById('detail-status-pill').textContent.includes('运行')&&document.querySelectorAll('#detail-stream .msg-user').length===2");
+  // running precedes the exec checkpoint and spawn. The invocation is emitted
+  // only after beginCheckpoint completes, so it fences the before-image.
+  await until(() => existsSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl")) && readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").trim().split("\n").some(line => {
+    const invocation = JSON.parse(line);
+    return invocation.session === id && invocation.prompt.includes("FIXTURE_GATE first follow-up");
+  }), "first follow-up CLI ready after checkpoint");
   writeFileSync(join(work, "notes.txt"), "after\n"); writeFileSync(join(process.env.CLEF_FIXTURE_DIR, `${id}.release`), "1");
   await until(() => store.readLiveState(id)?.status === "completed", "exec follow-up complete");
   await waitFor("document.querySelectorAll('#detail-stream .msg-user').length===2&&document.querySelector('.turn-diff')");
@@ -79,7 +109,7 @@ try {
   await evaluate("document.getElementById('restore-confirm-cancel').click()"); assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "after\n");
   await evaluate("document.querySelector('.diff-undo').click()"); await waitFor("document.getElementById('restore-confirm-dialog').open");
   await evaluate("document.getElementById('restore-confirm-dialog').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
-  await until(() => readFileSync(join(work, "notes.txt"), "utf8") === "before\n", "in-app undo restores actual file");
+  await until(() => fileEquals(join(work, "notes.txt"), "before\n"), "in-app undo restores actual file");
   await waitFor("document.querySelector('.turn-diff').textContent.includes('已撤销')");
   assert.equal(await evaluate("document.querySelectorAll('.context-usage').length"), 0, "exec OpenCode has no native context limit; no invented ring");
   assert.deepEqual(browser.exceptions, []);
@@ -99,11 +129,11 @@ try {
   writeFileSync(join(offWork, "off.txt"), "changed\n"); writeFileSync(join(process.env.CLEF_FIXTURE_DIR, `${off.sessionId}.release`), "1");
   await until(() => store.readLiveState(off.sessionId)?.status === "completed", "resident-off files complete");
   assert.equal(store.getSessionMeta(off.sessionId).capabilities.transport, "exec"); assert(!readFileSync(store.eventsPath(off.sessionId), "utf8").includes('"type":"host.fallback"'));
-  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?sessionId=${off.sessionId}` });
+  await navigate(`http://127.0.0.1:${server.address().port}/?sessionId=${off.sessionId}`);
   await waitFor("document.querySelector('.turn-diff')"); await evaluate("document.querySelector('.turn-diff>summary').click()"); await waitFor("document.querySelector('.file-diff .diff-code')");
   assert.equal(await evaluate("document.querySelectorAll('.context-usage').length"), 0);
   await evaluate("document.querySelector('.diff-undo').click()"); await waitFor("document.getElementById('restore-confirm-dialog').open");
-  await evaluate("document.getElementById('restore-confirm-submit').click()"); await until(() => existsSync(join(offWork, "off.txt")) && readFileSync(join(offWork, "off.txt"), "utf8") === "before\n", "resident-off undo");
+  await evaluate("document.getElementById('restore-confirm-submit').click()"); await until(() => fileEquals(join(offWork, "off.txt"), "before\n"), "resident-off undo");
   console.log("PASS settings resident-off: direct exec keeps real file diff/undo; unavailable context ring stays hidden");
   writeFileSync(join(out, "ui-checks.json"), JSON.stringify({ passed: true, followUpBubbleMs: result.ms, idleMs: 8100, idleSessionRequests: 0, idleDomMutations: 0, stableDiffNodes: true, residentOffUndo: true, screenshots: ["confirm-light.png", "confirm-dark.png"] }, null, 2) + "\n");
 } finally {

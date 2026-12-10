@@ -1,3 +1,4 @@
+import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -17,11 +18,11 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
   const selectedModel = customProvider ? `clef-${customProvider.id}/${model}` : model;
   if (selectedModel) args.push("--model", selectedModel);
   if (effort) args.push("--thinking", effort);
-  if (permission !== "turbo") args.push("-e", join(APP_ROOT, "adapters/pi/clef-guard.ts"));
-  if (permission === "read-only" || !allowMasterOrchestration) args.push("--no-mcp");
+  if (permission !== "full-access" || readOnly) args.push("-e", join(APP_ROOT, "adapters/pi/clef-guard.ts"));
+  if (!allowMasterOrchestration) args.push("--no-mcp");
   else args.push("-e", "builtin:mcp", "-e", join(APP_ROOT, "adapters/pi/clef-mcp.ts"));
   return { bin: resolvePiBin(), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
-    env: { CLEF_PERMISSION_MODE: permission } };
+    env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly === true ? "1" : "0" } };
 }
 export async function prepareEnv({ job, custom }) {
   if (!custom) return {};
@@ -40,15 +41,16 @@ export function normalizeUsage(raw) {
 export function parseStreamLine(raw, ctx) {
   const out = [];
   if (raw.type === "session") ctx.nativeSessionId = raw.id || raw.sessionId;
-  if (raw.type === "message_start" && raw.message?.role === "assistant") out.push({ type: "stream_delta", reset: ["text", "thinking", "activeTool"] });
+  if (raw.type === "message_start" && raw.message?.role === "assistant") { ctx.thinkingMessageId = (ctx.thinkingMessageId || 0) + 1; out.push({ type: "stream_delta", reset: ["text", "thinking", "activeTool"] }); }
   if (raw.type === "message_update") {
     const event = raw.assistantMessageEvent || {};
     if (event.type === "text_delta") out.push({ type: "stream_delta", textDelta: event.delta });
-    if (event.type === "thinking_delta") out.push({ type: "stream_delta", thinkingDelta: event.delta });
+    if (event.type === "thinking_delta") out.push({ type: "stream_delta", thinkingDelta: event.delta, thinkingId: event.contentIndex !== undefined ? `pi-${ctx.thinkingMessageId || 0}:${event.contentIndex}` : undefined });
     if (event.type === "toolcall_start") out.push({ type: "stream_delta", activeTool: event.toolCall?.name || "工具调用" });
   }
   if (raw.type === "message_end" && raw.message?.role === "assistant") {
     const message = raw.message, text = (message.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+    for (const [index, block] of (message.content || []).entries()) if (block.type === "thinking") out.push({ type: "thinking", id: `pi-${ctx.thinkingMessageId || 0}:${index}`, text: block.thinking, status: "completed" });
     if (text) { ctx.finalMessage = text; ctx.lastMessage = text; out.push({ type: "message", phase: "final", text }); }
     if (message.model) ctx.model = message.model;
     if (message.usage) {
@@ -65,7 +67,7 @@ export function parseStreamLine(raw, ctx) {
     const tool = ctx.tools?.[raw.toolCallId] || { name: raw.toolName }, text = (raw.result?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
     const denied = raw.isError && /CLEF_DENIED|permission.*denied|not allowed|blocked/i.test(text);
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: tool.name, tool_input: tool.input, reason: text });
-    out.push({ type: "action", id: raw.toolCallId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : ["edit", "write"].includes(tool.name) ? "fileChange" : "toolCall", label: tool.name, detail: JSON.stringify(tool.input), output: text, denied: Boolean(denied), status: denied ? "denied" : raw.isError ? "error" : "completed" });
+    out.push({ type: "action", id: raw.toolCallId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : ["edit", "write"].includes(tool.name) ? "fileChange" : "toolCall", label: tool.name, detail: JSON.stringify(tool.input), output: text, images: contentImages(raw.result?.content || []), denied: Boolean(denied), status: denied ? "denied" : raw.isError ? "error" : "completed" });
   }
   if (raw.type === "agent_settled") { ctx.seenResultEvent = true; ctx.turnCompleted = !ctx.isError; }
   return out;
@@ -102,7 +104,7 @@ export const descriptor = {
   install: CLI_INSTALL.pi, resolveBin: resolvePiBin,
   id: "pi", order: 50, aliases: [], label: "pi", color: "#be4b83", binEnv: "CLEF_PI_BIN", binName: "pi", experimental: true,
   catalog: { models: [""], efforts: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "token", permissionModes: PERMISSION_MODES },
   successRule: "resultEvent", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,

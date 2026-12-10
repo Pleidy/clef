@@ -78,7 +78,7 @@ try {
   await until(() => store.readLiveState(id)?.status === "completed", "native one turn permission");
   await waitFor("document.querySelector('#detail-stream .turn-access-label')");
   assert.equal(await evaluate("[...document.querySelectorAll('#detail-stream .msg-user')].filter(n=>n.textContent.includes('APPROVE one turn full access')).length"), 1);
-  assert(await evaluate("document.querySelector('#composer-hint [data-composer-menu=permission]').textContent.includes('自动')"));
+  assert(await evaluate("document.querySelector('#composer-hint [data-composer-menu=permission]').textContent.includes('请求批准')"));
   await click('[data-action="toggle-meta-more"]');
   await waitFor("document.querySelector('.meta-host-status')?.textContent==='常驻中'");
   console.log("PASS resident UI: inject/CmdEnter queue, optimistic single-turn reconciliation, native Esc, queue-only continue, four approval decisions and discreet host status");
@@ -119,7 +119,7 @@ try {
     await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?sessionId=${sessionId}` });
     await waitFor("document.getElementById('composer-input')&&!document.getElementById('detail-composer').classList.contains('hidden')");
   };
-  const codexReplay = await recorded("codex", "first"); assert(codexReplay.ok, codexReplay.error);
+  const codexReplay = await recorded("codex", "first", { readOnly: true }); assert(codexReplay.ok, codexReplay.error);
   await until(() => store.readLiveState(codexReplay.sessionId)?.status === "completed", "real Codex frame replay");
   await open(codexReplay.sessionId);
   await waitFor("document.querySelectorAll('#detail-stream .turn-group').length===1");
@@ -141,8 +141,10 @@ try {
   await snap("recorded-codex-dedup");
   const claudeReplay = await recorded("claude", "separate-results"); assert(claudeReplay.ok, claudeReplay.error);
   await open(claudeReplay.sessionId);
-  await waitFor("document.getElementById('btn-composer-send').dataset.command==='stop'");
-  await input("recorded in-flight Claude message"); await click("#btn-composer-send");
+  await waitFor("document.getElementById('detail-stream').textContent.includes('FIRST')");
+  await input("recorded in-flight Claude message");
+  await waitFor("document.getElementById('btn-composer-send').dataset.command==='inject'");
+  await click("#btn-composer-send");
   await until(() => store.readLiveState(claudeReplay.sessionId)?.status === "completed", "both Claude results rendered");
   const claudeCompleted = store.readLiveState(claudeReplay.sessionId);
   // Reproduce the interval after turn_complete but before live.json catches up.
@@ -164,10 +166,10 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('#detail-stream [data-action=retry-command], #detail-stream [data-action=restore-command]').length"), 0, "continue produces no error or duplicate retry actions");
   assert(!await evaluate(`document.getElementById('detail-stream').textContent.includes('请从中断处继续完成上一轮任务。')`), "replay remains a lightweight label");
   await snap("recorded-claude-replay");
-  const readonlyApproval = await recorded("claude", "approval-allow", { permissionMode: "read-only" }); assert(readonlyApproval.ok, readonlyApproval.error);
+  const readonlyApproval = await recorded("claude", "approval-allow", { permissionMode: "ask", readOnly: true }); assert(readonlyApproval.ok, readonlyApproval.error);
   await open(readonlyApproval.sessionId);
   await waitFor("document.querySelectorAll('#composer-approvals [data-action=resolve-approval]').length===4");
-  assert(await evaluate("document.getElementById('composer-approvals').textContent.includes('只读模式')&&document.getElementById('composer-approvals').textContent.includes('git init')"));
+  assert(await evaluate("document.getElementById('composer-approvals').textContent.includes('只读任务')&&document.getElementById('composer-approvals').textContent.includes('git init')"));
   await snap("recorded-readonly-approval");
   await click('#composer-approvals [data-decision="once"]');
   await until(() => store.readLiveState(readonlyApproval.sessionId)?.status === "completed", "readonly interactive permission accepted");

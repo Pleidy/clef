@@ -59,20 +59,28 @@ const post = async (path, body) => {
 };
 
 try {
-  let elapsed = 0, locked = true, removed = 0;
+  let elapsed = 0, locked = true, removed = 0, owner = null, ownerAlive = false, releaseAt = Infinity;
   const lockSource = source("core/store-base.mjs").split("export function withDirLock")[1].split("export function atomicWriteJson")[0];
   const lock = vm.runInNewContext(`(function withDirLock${lockSource})`, {
-    dirname, mkdirSync: (path) => { if (!path.endsWith(".lock")) return; if (locked) throw Object.assign(new Error(), { code: "EEXIST" }); locked = true; },
+    dirname, join, process: { pid: 1001 }, readJsonSafe: () => owner, isPidAlive: () => ownerAlive,
+    writeFileSync: (_, value) => { owner = Number(value); }, unlinkSync: () => { owner = null; },
+    mkdirSync: (path) => { if (!path.endsWith(".lock")) return; if (locked) throw Object.assign(new Error(), { code: "EEXIST" }); locked = true; },
     statSync: () => ({ mtimeMs: 0 }), rmdirSync: () => { locked = false; removed++; }, Date: { now: () => elapsed },
-    Int32Array, SharedArrayBuffer, Atomics: { wait: () => { elapsed += 25; } },
+    Int32Array, SharedArrayBuffer, Atomics: { wait: () => { elapsed += 25; if (elapsed >= releaseAt) { locked = false; owner = null; } } },
   });
   assert.equal(lock(join(root, "stale.json"), () => 42), 42);
   assert(elapsed > 10000 && elapsed < 12000); assert.equal(removed, 2); assert.equal(locked, false);
+  elapsed = 11000; locked = true; removed = 0; owner = 2002; ownerAlive = true; releaseAt = 11250;
+  assert.equal(lock(join(root, "live-writer.json"), () => { assert(elapsed >= releaseAt); return 42; }), 42);
+  assert.equal(removed, 1, "a live writer past 10s releases its own lock; the contender never evicts it");
+  elapsed = 11000; locked = true; removed = 0; owner = 2002; ownerAlive = false; releaseAt = Infinity;
+  assert.equal(lock(join(root, "dead-writer.json"), () => 42), 42);
+  assert.equal(removed, 2, "an abandoned owner lock is reclaimed, then normally released");
   assert(!store.isTurnActive({ status: "running", pid: 2147483647 }).active);
   assert(store.isTurnActive({ status: "starting", updatedAtMs: Date.now() - 29000 }).active);
   assert(!store.isTurnActive({ status: "starting", updatedAtMs: Date.now() - 31000 }).active);
   assert(store.isTurnActive({ status: "queued" }).active); assert.equal(runner.isTurnActive, store.isTurnActive);
-  pass("B1 lock crosses 10s stale threshold without lock contents; shared activity keeps 30s grace");
+  pass("B1 locks preserve live writers past 10s, reclaim dead/legacy owners; shared activity keeps 30s grace");
 
   const orphan = { sessionId: "orphan", rootSessionId: "root", parentSessionId: "deleted", depth: 3 };
   const migrated = tree.migrateLineage(orphan, { root: { sessionId: "root", rootSessionId: "root", depth: 1 } });
@@ -155,7 +163,7 @@ try {
   const review = await host.call("agent_review", { provider: "codex", cwd: root, prompt: "FIXTURE_QUESTION", sandbox: "read-only", allow_mcp: ["fixture-review"] });
   assert(!review.isError, toolText(review));
   const reviewId = toolText(review).match(/^session_id: (\S+)/m)[1];
-  assert.equal(store.getSessionMeta(reviewId).permissionMode, "read-only");
+  assert.equal(store.getSessionMeta(reviewId).permissionMode, "ask");
   assert.deepEqual(store.getSessionMeta(reviewId).allowMcp, ["fixture-review"]);
   assert(store.readLiveState(reviewId).questionInfo.deliveredAtMs);
   const reply = await host.call("agent_reply", { session_id: reviewId, prompt: "FIXTURE_QUESTION", background: false });
@@ -165,7 +173,7 @@ try {
   assert(!routed.isError, toolText(routed));
   const routedBatch = store.readJsonSafe(store.batchPath(toolText(routed).match(/Agent batch ([^:]+):/)[1]));
   assert.deepEqual(routedBatch.tasks.map((t) => t.allowMcp), [["batch-default"], ["batch-task"]]);
-  assert.equal(routedBatch.tasks[1].permissionMode, "read-only");
+  assert.equal(routedBatch.tasks[1].permissionMode, "ask");
   await until(() => routedBatch.tasks.every((t) => store.readLiveState(t.sessionId)?.status === "completed"));
   const denial = seed("waiting_input", { questionInfo: q, deniedActions: [{ tool_name: "bash", tool_input: { command: "pwd" } }, { tool_name: "write", reason: "permission denied" }] });
   const denialWait = await waitForTargets({ ids: [denial], timeoutSec: 1 }); assert(denialWait.text.includes("pwd; write"));
@@ -189,7 +197,10 @@ try {
   const deniedEvent = opencode.parseStreamLine({ type: "tool_use", part: { tool: "bash", state: { error: "permission denied" } } }, {})[0];
   assert.equal(deniedEvent.denied, true);
   const masterArgs = codex.buildCommand({ role: "master", selfContainedMcp: true, permissionMode: "auto", cwd: root, prompt: "audit" }).args;
-  for (const value of ["mcp_servers.clef.enabled=true", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"', "mcp_servers.clef.tool_timeout_sec=43200", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]']) assert(masterArgs.includes(value));
+  for (const value of ["mcp_servers.clef.enabled=true", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"', "mcp_servers.clef.tool_timeout_sec=43200"]) assert(masterArgs.includes(value));
+  const mcpEnvVars = JSON.parse(masterArgs.find((value) => value.startsWith("mcp_servers.clef.env_vars=")).split("=", 2)[1]);
+  assert(mcpEnvVars.includes("CLEF_HOME") && mcpEnvVars.includes("AGENT_BRIDGE_ROLE"));
+  for (const key of ["AGENT_BRIDGE_PORT", "AGENT_BRIDGE_MASTER_SESSION", "CLEF_SESSION_ID", "CLEF_ROOT_ID", "CLEF_TURN_ID"]) assert.equal(mcpEnvVars.includes(key), Boolean(process.env[key]));
   assert(masterArgs.some((v) => v.startsWith("mcp_servers.clef.command="))); assert(masterArgs.some((v) => v.startsWith("mcp_servers.clef.args=")));
   for (const [caller, prefix] of [["opencode", "oc"], ["pi", "pi"], ["dsh", "ds"]]) assert(store.formatSessionTitle({ caller }).startsWith(prefix));
   pass("B3/O1 adapter outputs retain commands; denied flags; multi-step tokens/cache/reasoning; self-contained Master MCP and caller prefixes");
@@ -232,7 +243,7 @@ try {
     const noop = () => {};
     const context = { process: { argv: ["node", "worker", "job"], env: {}, pid: 321, on: (name, handler) => { handlers[name] = handler; },
       exit: (code) => exits.push(code), stdout: { write: noop }, stderr: { write: noop } }, console: { log: noop, error: noop },
-      readFileSync: () => JSON.stringify({ provider, sessionId: "audit-worker", turnId: "turn", cwd: root, prompt: "audit", permissionMode, readOnly: false }), unlinkSync: noop,
+      readFileSync: () => JSON.stringify({ provider, sessionId: "audit-worker", turnId: "turn", cwd: root, prompt: "audit", permissionMode, readOnly: permissionMode === "read-only" }), unlinkSync: noop,
       normalizeProvider: (v) => v, getAdapter: () => ({ descriptor: registry.getDescriptor(provider), parseStreamLine: (raw, ctx) => { if (raw.done) { ctx.turnCompleted = true; ctx.seenResultEvent = true; } return []; } }),
       resolvePermissionMode, ensureDirs: noop, readLiveState: () => states.at(-1) || null, writeLiveState: (_, state) => states.push(state),
       getSessionMeta: () => meta, upsertSessionMeta: (_, patch) => { meta = { ...meta, ...patch }; },
@@ -324,9 +335,9 @@ try {
   pass("B2 custom-port PID selection never reads default listener; health fingerprint mismatch fails launch after 6s");
 
   for (const command of ['echo "$(git push --force origin main)"', "echo `git push -f origin main`", 'echo "$(printf x; echo $(git reset --hard HEAD))"', '(git clean -fd)']) assert.equal(evaluateToolCall("auto", "bash", { command }).allowed, false, command);
-  for (const command of ["echo '$(git clean -fd)'", "echo safe > output", "curl https://fixture.invalid"]) assert(evaluateToolCall("auto", "bash", { command }).allowed, command);
-  for (const command of ["cat input > output", "git status 2>errors", "find . -type f -delete", 'cat "$(git status > output)"']) assert.equal(evaluateToolCall("read-only", "bash", { command }).allowed, false, command);
-  assert(evaluateToolCall("read-only", "bash", { command: "rg 'a>b' input" }).allowed);
+  for (const command of ["echo '$(git clean -fd)'", "echo safe > output"]) assert(evaluateToolCall("auto", "bash", { command }).allowed, command);
+  for (const command of ["cat input > output", "git status 2>errors", "find . -type f -delete", 'cat "$(git status > output)"']) assert.equal(evaluateToolCall("ask", "bash", { command }, { readOnly: true }).allowed, false, command);
+  assert(evaluateToolCall("ask", "bash", { command: "rg 'a>b' input" }, { readOnly: true }).allowed);
   assert(evaluateToolCall("turbo", "bash", { command: 'echo "$(git push --force origin main)"' }).allowed);
   const now = Date.parse("2026-12-08T00:00:00Z");
   assert.equal(parseResetTime("try again in 500ms", now), null);

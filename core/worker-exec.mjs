@@ -221,7 +221,7 @@ function syncLive(status, extra = {}) {
   writeLiveState(sessionId, {
     sessionId, clientMessageId: job.clientMessageId,
     provider,
-    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && effectivePermission !== "read-only" && job.allowMasterOrchestration !== false && !interrupted,
+    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && job.allowMasterOrchestration !== false && !interrupted,
     permissionMode: effectivePermission, sessionPermissionMode: job.sessionPermissionMode,
     modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
@@ -239,7 +239,7 @@ function syncLive(status, extra = {}) {
     turnStartedAtMs: startedAtMs,
     model: ctx.model || model || null,
     effort: effort || null,
-    sandbox: extra.sandbox || sandbox || (effectivePermission === "read-only" ? "read-only" : "writable"),
+    sandbox: extra.sandbox || sandbox || (readOnly === true ? "read-only" : "writable"),
     currentStep: lastStep,
     stream: isActive ? buildLiveStreamSnapshot(redact) : null,
     deniedActions: ctx.deniedActions,
@@ -297,7 +297,7 @@ process.on("unhandledRejection", onCrash);
 
 let commandDelivery = "";
 let checkpoint;
-const checkpointPromise = Promise.resolve(beginCheckpoint(sessionId, turnId, cwd, { isCancelled: () => interrupted && !child?.pid })).catch(() => null);
+let checkpointPromise;
 function commandReceipt(status, error = "") {
   if (!job.clientMessageId || ["delivered", "rejected"].includes(commandDelivery)) return;
   commandDelivery = status;
@@ -318,7 +318,8 @@ try {
   for (const name of ["CLEF_WORKTREE_PATH", "CLEF_REPO_PATH", "CLEF_READ_ONLY"]) delete parentEnv[name];
   if (isolation?.worktree) parentEnv.CLEF_WORKTREE_PATH = isolation.worktree;
   if (isolation?.repoCwd) parentEnv.CLEF_REPO_PATH = isolation.repoCwd;
-  if (effectivePermission === "read-only") parentEnv.CLEF_READ_ONLY = "1";
+  if (readOnly === true) parentEnv.CLEF_READ_ONLY = "1";
+
   ({ cmdSpec, childEnv, secrets } = await prepareWorkerCommand(adapter, {
     ...job, permissionMode: effectivePermission, role: effectiveRole, headless: true, selfContainedMcp: true,
   }, { parentEnv: {
@@ -331,7 +332,7 @@ try {
   } }));
 } catch (error) {
   if (interrupted) {
-    cmdSpec = { sandbox: sandbox || (effectivePermission === "read-only" ? "read-only" : "workspace-write") };
+    cmdSpec = { sandbox: sandbox || (readOnly === true ? "read-only" : "workspace-write") };
     await finishTurn(0, "SIGTERM"); process.exit(0);
   }
   ctx.isError = true;
@@ -345,9 +346,12 @@ try {
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
   if (job.rootSessionId) await drainDispatchTree(rootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
-  if (worktreeRoot && effectivePermission !== "read-only" && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
+  if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
 }
+// Resolve CLI/environment setup first; its startup cannot spend the bounded
+// file-scan budget. Capture the before-image before spawning the executor.
+checkpointPromise = Promise.resolve(beginCheckpoint(sessionId, turnId, cwd, { isCancelled: () => interrupted && !child?.pid })).catch(() => null);
 checkpoint = await checkpointPromise;
 if (interrupted) { await finishTurn(0, "SIGTERM"); process.exit(0); }
 if (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== turnId) process.exit(0);
@@ -362,7 +366,7 @@ for (const warning of [job.workspaceWarning, job.workspaceNotice, ...(cmdSpec.wa
 syncLive("starting", { sandbox: cmdSpec.sandbox });
 writeMeta({
   provider,
-  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: effectivePermission !== "read-only" && job.allowMasterOrchestration !== false,
+  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: job.allowMasterOrchestration !== false,
   title,
   cwd,
   masterCaller,
@@ -402,7 +406,7 @@ try {
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
   if (job.rootSessionId) await drainDispatchTree(rootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
-  if (worktreeRoot && effectivePermission !== "read-only" && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
+  if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
 }
 
@@ -491,6 +495,8 @@ rl.on("line", (line) => {
 
   for (const ev of events) {
     if (ev.type === "stream_delta") {
+      if ((ev.textDelta || ev.activeTool) && streamState.thinkingActive) { appendEvent(sessionId, { type: "thinking.end", turnId }); streamState.thinkingActive = false; }
+      if (ev.thinkingDelta) { streamState.thinkingActive = true; appendEvent(sessionId, { type: "thinking", turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" }); }
       if (applyStreamDelta(ev)) hasStreamDelta = true;
       continue;
     }
@@ -632,7 +638,7 @@ async function finishTurn(code, signal) {
 
   const prevMeta = getSessionMeta(sessionId);
   const resolvedSandbox = cmdSpec.sandbox || sandbox || prevMeta?.sandbox || null;
-  const resolvedReadOnly = effectivePermission === "read-only";
+  const resolvedReadOnly = readOnly === true;
   writeMeta({
     nativeSessionId: ctx.nativeSessionId || initialNativeId || null,
     model: ctx.model || model || null,

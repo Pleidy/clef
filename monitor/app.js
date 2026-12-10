@@ -1,4 +1,9 @@
 (() => {
+  const PERMISSIONS = [["ask", "请求批准", "编辑外部文件或使用互联网时始终询问", "shield"], ["auto-review", "帮我批准", "仅对检测到的风险操作请求批准", "shield"], ["full-access", "完全访问权限", "可不受限地访问互联网和电脑上的文件", "bolt"]];
+  const permissionId = (value) => ({ auto: "ask", "read-only": "ask", "accept-edits": "ask", turbo: "full-access" })[value] || value || "ask";
+  const permissionLabel = (value) => PERMISSIONS.find(([id]) => id === permissionId(value))?.[1] || "请求批准";
+  const permissionDescription = (value) => PERMISSIONS.find(([id]) => id === permissionId(value))?.[2] || "";
+  const permissionStamp = (session) => `${permissionLabel(session.sessionPermissionMode || session.permissionMode)} · ${session.permissionSource === "explicit" ? "本次指定" : "设置默认"}`;
   const FAST_POLL_MS = 5000;
   const IDLE_POLL_MS = 15000;
   const HIDDEN_POLL_MS = 15000;
@@ -36,10 +41,30 @@
     clearTimeout(el._timer);
     el._timer = setTimeout(() => el.classList.add("hidden"), 4000);
   }
+  const unsupportedDesktopActions = new Set(), automaticDesktopCalls = new Map();
+  const automaticDesktopActions = new Set(["getWindowState", "updateBadge", "notify", "getLaunchAtLogin"]);
   async function desktopCall(action, args = {}) {
     if (!nativeHandler) return null;
-    try { return await nativeHandler.postMessage({ action, ...args }); }
-    catch (e) { desktopFeedback(String(e.message || e)); return null; }
+    const automatic = automaticDesktopActions.has(action);
+    const unsupportedMessage = "桌面应用版本较旧，请更新 Clef 应用";
+    if (unsupportedDesktopActions.has(action)) { if (!automatic) desktopFeedback(unsupportedMessage); return null; }
+    if (automaticDesktopCalls.has(action)) {
+      const result = await automaticDesktopCalls.get(action);
+      if (unsupportedDesktopActions.has(action) || ["getWindowState", "getLaunchAtLogin"].includes(action)) return result;
+      // Distinct notifications and badge updates still need their own payload.
+    }
+    const call = (async () => {
+      try { return await nativeHandler.postMessage({ action, ...args }); }
+      catch (error) {
+        const message = String(error.message || error);
+        const unsupported = /未知操作|不允许的字段|unknown action|unsupported|not supported|unrecognized/i.test(message);
+        if (unsupported) unsupportedDesktopActions.add(action);
+        if (!automatic) desktopFeedback(unsupported ? unsupportedMessage : `操作未完成：${message}`);
+        return null;
+      }
+    })();
+    if (automatic) automaticDesktopCalls.set(action, call);
+    try { return await call; } finally { automaticDesktopCalls.delete(action); }
   }
   function syncDesktop(data) {
     if (!data.desktop) return;
@@ -149,6 +174,7 @@
     detailInFlightId: null,
     detailReqSeq: 0,
     queuedEdits: {}, composerDrafts: {}, composerMenu: "", restoreDetailScroll: "", newFast: false,
+    mention: { input: "", query: "", index: 0, targets: [] }, mentionChoices: {}, mentionDismissed: "",
     integrationChanging: false,
   };
 
@@ -259,12 +285,7 @@
     }
     const cs = s.currentStep;
     if (isBusySession(s)) {
-      if (!cs) return "正在执行中…";
-      if (cs.kind === "thinking") {
-        const hint = formatCompactActionLabel(cs.lastActionLabel, 42);
-        return hint ? `思考中 · ${hint}` : "思考中…";
-      }
-      return formatCompactActionLabel(cs.label || "正在执行中…", 52);
+      return runStatusLabel(cs, s);
     }
     const bits = [];
     if (s.project && s.project !== "无") bits.push(s.project);
@@ -289,6 +310,7 @@
 
   function renderLiveStatusRow(cs, session = {}, startedAtMs = cs?.startedAtMs || Date.now()) {
     const label = runStatusLabel(cs, session), starting = label === "正在启动";
+    if (label === "正在思考") startedAtMs = runningReasoning(cs, session)?.startedAtMs || startedAtMs;
     return `<span class="live-pulse-dot"></span><span class="live-status-main">${esc(label)}</span>${starting ? "" : `<span class="live-status-sep">·</span><span class="live-status-time live-elapsed" data-clock="chat" data-start="${startedAtMs}">${formatChatDuration(Date.now() - startedAtMs)}</span>`}`;
   }
 
@@ -340,7 +362,8 @@
     return segments
       .map((seg) => {
         if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
-          return `<code>${esc(seg.slice(1, -1))}</code>`;
+          const path = seg.slice(1, -1);
+          return isLocalImage(path) ? imagePreviewLink(path, path, sessionId) : `<code>${esc(path)}</code>`;
         }
         // Replace Markdown images ![alt](src) before links [label](href)
         const imgTokens = [];
@@ -367,10 +390,12 @@
               return keepLink(`<a class="md-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
             }
             const cleanPath = href.replace(/^file:\/\//i, "");
+            if (isLocalImage(cleanPath)) return keepLink(imagePreviewLink(cleanPath, label.replaceAll("&amp;", "&"), sessionId));
             return keepLink(`<button type="button" class="md-file-link" data-action="copy" data-text="${esc(cleanPath)}" title="点击复制路径: ${esc(cleanPath)}">${label}</button>`);
           })
           .replace(/(?:clef|agentbridge):\/\/session\/([0-9a-fA-F-]{8,64})(?![A-Za-z0-9/_?#%.-])/g,
             (_, id) => keepLink(`<button type="button" class="md-file-link" data-action="select" data-id="${esc(id)}">桌面端打开</button>`))
+          .replace(/(^|[\s(（])((?:file:\/\/|\/|\.\.?\/)?[^\s`<>"'，。；：！？()（）]+\.(?:png|jpe?g|webp|gif|bmp|avif))(?=$|[\s,，。；：！？)）])/gim, (_, space, path) => space + keepLink(imagePreviewLink(path.replaceAll("&amp;", "&"), path.replaceAll("&amp;", "&"), sessionId)))
           .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
           .replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || "");
         return linked.replace(/\u0000IMG(\d+)\u0000/g, (_, idx) => imgTokens[Number(idx)] || "");
@@ -496,7 +521,7 @@
     return s.status;
   }
 
-  const isBusySession = (s) => ["queued", "running", "starting", "interrupting"].includes(s?.status);
+  const isBusySession = (s) => ["queued", "running", "starting", "interrupting"].includes(s?.status) || s?.status === "waiting_input" && s.questionInfo?.nativeInteraction;
   const isActiveSession = (s) => ["queued", "running", "starting", "interrupting", "waiting_input"].includes(s.status);
   const isBridgeSession = (s) => !s.readonlyNative && s.source !== "native";
   const needsUserInput = (s) => s?.status === "waiting_input" && s.questionInfo?.riskLevel !== "normal";
@@ -532,35 +557,8 @@
   function formatPermissionBadge(session) {
     if (!session || session.readonlyNative || session.source === "native" || session.legacy) return null;
     if (session.runMode === "direct") return { label: "直接 API · 仅对话", cls: "is-direct", title: "无工具、无文件访问或修改、无命令" };
-    const rawMode = String(session.sessionPermissionMode || session.permissionMode || "").trim();
-    const rawSandbox = String(session.sandbox || "").trim();
-    if (!rawMode && !rawSandbox && !session.readOnly) return null;
-
-    const effective = rawMode || (
-      isReadOnlySession(session) ? "read-only"
-        : rawSandbox === "bypassPermissions" || rawSandbox === "danger-full-access" ? "turbo"
-        : rawSandbox === "accept-edits" || rawSandbox === "acceptEdits" || rawSandbox === "accept-edits+sandbox" ? "accept-edits"
-        : rawSandbox === "workspace-write" ? "auto"
-        : ""
-    );
-    if (!effective) return null;
-
-    if (effective === "read-only") {
-      return { label: "只读权限", cls: "is-readonly", title: "只读权限：仅允许读取与检索，禁止修改文件" };
-    }
-    if (effective === "turbo") {
-      return { label: "完全放行", cls: "is-turbo", title: "Turbo 完全放行：绕过审批与沙箱限制，所有命令直接执行" };
-    }
-    if (effective === "accept-edits" || (effective === "auto" && session.provider === "antigravity")) {
-      return {
-        label: "允许编辑",
-        cls: "is-writable",
-        title: session.provider === "antigravity" && effective === "auto"
-          ? "允许编辑（Antigravity 自动模式回落）：沙箱内可编辑文件并执行白名单命令，高危命令自动拦截"
-          : "允许编辑：沙箱内可编辑文件并执行白名单命令，高危命令自动拦截",
-      };
-    }
-    return { label: "自动权限", cls: "is-writable", title: "自动权限：工作区内自动审批常规操作，危险命令仍受限" };
+    const mode = permissionId(session.sessionPermissionMode || session.permissionMode);
+    return { label: permissionLabel(mode), cls: mode === "full-access" ? "is-turbo" : "is-writable", title: permissionDescription(mode) + (session.readOnly ? " · 单次只读任务" : "") };
   }
 
   function isLatestInChain(session, sessions = state.snapshot?.sessions || []) {
@@ -677,8 +675,12 @@
   function withPendingMessages(session) {
     if (!session) return session;
     const retries = new Map(Object.values(state.pendingCommands).filter((c) => c.sessionId === session.sessionId && c.retryOf).map((c) => [c.retryOf, c.clientMessageId]));
-    const turns = (session.turns || []).map((t) => ({ ...t, ...(retries.has(t.clientMessageId) ? { supersededBy: retries.get(t.clientMessageId) } : {}), injections: (t.injections || []).map((item) => retries.has(item.clientMessageId) ? { ...item, supersededBy: retries.get(item.clientMessageId) } : item) })), queuedMessages = [...(session.queuedMessages || [])];
+    const turns = (session.turns || []).map((t) => ({ ...t, ...(retries.has(t.clientMessageId) ? { supersededBy: retries.get(t.clientMessageId) } : {}), injections: (t.injections || []).map((item) => retries.has(item.clientMessageId) ? { ...item, supersededBy: retries.get(item.clientMessageId) } : item) })), queuedMessages = [...(session.queuedMessages || [])], delegations = [...(session.delegations || [])];
     for (const command of Object.values(state.pendingCommands).filter((c) => c.sessionId === session.sessionId)) {
+      if (command.commandType === "delegate") {
+        if (!session.commands?.some(c => c.clientMessageId === command.clientMessageId)) delegations.push({ clientMessageId: command.clientMessageId, prompt: command.userMessage, target: command.delegation, ts: command.startedAtMs, status: command.status === "pending" ? command.deliveryStatus : command.status, error: command.error });
+        continue;
+      }
       if (turns.some((t) => t.clientMessageId === command.clientMessageId || t.injections?.some((injection) => injection.clientMessageId === command.clientMessageId)) || session.commands?.some((c) => c.clientMessageId === command.clientMessageId && c.content?.resumeQueue)) {
         continue;
       }
@@ -691,7 +693,7 @@
       if (command.queued) queuedMessages.push({ id: command.clientMessageId, prompt: command.userMessage, queued: true });
     }
     const pending = turns.findLast((t) => !t.queued && ["local", "accepted"].includes(t.deliveryStatus) && t.status === "pending");
-    return { ...session, ...(pending && !isBusySession(session) ? { status: "starting", turnStartedAtMs: pending.startedAtMs } : {}), turns: Array.isArray(session.turns) || turns.length ? turns : session.turns, queuedMessages };
+    return { ...session, ...(pending && !isBusySession(session) ? { status: "starting", turnStartedAtMs: pending.startedAtMs } : {}), turns: Array.isArray(session.turns) || turns.length ? turns : session.turns, queuedMessages, delegations };
   }
   function observeSessionStatus(session) {
     const id = session.sessionId, now = Date.now();
@@ -706,8 +708,10 @@
     if (session.status === "interrupting" && !state.stopping[id]) state.stopping[id] = now;
     if (state.stopping[id] && now - state.stopping[id] < 10000) return { type: "stopping", label: "停止中…", disabled: true };
     if (now < (state.stopCooldown[id] || 0)) return { type: "resume", label: "继续", disabled: true };
-    const pending = Object.values(state.pendingCommands).some((c) => c.sessionId === id && c.status === "pending" && !c.queued) || session.turns?.some((t) => t.clientMessageId && !t.queued && !t.supersededBy && ["pending", "starting"].includes(t.status));
-    if (isBusySession(session) || pending) return { type: text ? capabilities.steering === "inject" ? "inject" : "queue" : "stop", label: text ? capabilities.steering === "inject" ? "插话" : "排队" : "停止", disabled: !text && capabilities.interrupt === false };
+    const mention = text && mentionedPrompt(text);
+    if (mention) return { type: "delegate", label: "派发", disabled: !mention.prompt.trim() && !composerDraft(session).attachments?.length };
+    const pending = Object.values(state.pendingCommands).some((c) => c.sessionId === id && c.commandType !== "delegate" && c.status === "pending" && !c.queued) || session.turns?.some((t) => t.clientMessageId && !t.queued && !t.supersededBy && ["pending", "starting"].includes(t.status));
+    if (isBusySession(session) || pending) { const inject = capabilities.steering === "inject" && !session.questionInfo?.nativeInteraction; return { type: text ? inject ? "inject" : "queue" : "stop", label: text ? inject ? "插话" : "排队" : "停止", disabled: !text && capabilities.interrupt === false }; }
     if (!text && capabilities.resume !== false && (session.status === "interrupted" || session.queuePaused && session.queuedMessages?.length)) return { type: "resume", label: "继续", disabled: false };
     return { type: "send", label: "发送", disabled: !text };
   }
@@ -715,12 +719,20 @@
     const seconds = Math.max(0, Math.floor(ms / 1000)), minutes = Math.floor(seconds / 60);
     return seconds < 60 ? `${seconds} 秒` : minutes < 60 ? `${minutes} 分 ${String(seconds % 60).padStart(2, "0")} 秒` : `${Math.floor(minutes / 60)} 小时 ${String(minutes % 60).padStart(2, "0")} 分`;
   }
+  function runningReasoning(cs, session) {
+    const turn = session.turns?.at(-1);
+    const reasoning = turn?.steps?.findLast(step => step.kind === "reasoning" && step.status === "running");
+    return reasoning || (["thinking", "reasoning"].includes(cs?.kind) && cs.status === "running" ? cs : null);
+  }
   function runStatusLabel(cs, session = {}) {
     if (session.status === "interrupting" || state.stopping[session.sessionId] && Date.now() - state.stopping[session.sessionId] < 10000) return "正在停止";
+    if (session.status === "waiting_input" && session.questionInfo?.nativeInteraction) return "等待你的回答";
     if (session.status === "queued") return "排队等待工作区";
     if (session.status === "starting" || session.status === "pending") return "正在启动";
-    if (!cs || ["thinking", "reasoning", "agentMessage"].includes(cs.kind)) return "正在思考";
-    return cs.kind === "commandExecution" ? formatCommandActionLabel(cs, true).replace(/^正在运行/, "正在执行") : `正在执行 ${formatCompactActionLabel(cs.label || cs.detail || "操作", 68)}`;
+    if (cs?.status !== "completed" && cs && !["thinking", "reasoning", "agentMessage", "running"].includes(cs.kind)) return cs.kind === "commandExecution" ? formatCommandActionLabel(cs, true).replace(/^正在运行/, "正在执行") : `正在执行 ${formatCompactActionLabel(cs.label || cs.detail || "操作", 68)}`;
+    if (runningReasoning(cs, session)) return "正在思考";
+    if (cs?.kind === "agentMessage") return "正在生成回复";
+    return "进行中";
   }
   function pendingTurnDescriptor(session, turn) {
     const id = turn.clientMessageId, failed = ["rejected", "unknown"].includes(turn.status) || ["rejected", "unknown"].includes(turn.deliveryStatus);
@@ -728,8 +740,9 @@
     return { key: `command:${id}`, type: "static", sig, renderHtml: () => `<div class="turn-group command-message ${failed ? "is-rejected" : "is-pending"}" data-block-key="command:${esc(id)}" data-client-message-id="${esc(id)}" data-sig="${esc(sig)}">${renderTurnPrompt(session, turn, `command:${id}`)}<div class="command-status">${failed ? esc(turn.error || (turn.deliveryStatus === "unknown" ? "投递结果未知，不会自动重发" : "发送失败")) : "正在启动"}</div>${failed ? `<div class="command-actions"><button type="button" class="copy-btn" data-action="retry-command" data-client-message-id="${esc(id)}" data-session-id="${esc(session.sessionId)}">重试</button><button type="button" class="copy-btn" data-action="restore-command" data-client-message-id="${esc(id)}" data-session-id="${esc(session.sessionId)}">放回输入框</button></div>` : ""}</div>` };
   }
   function sandboxRetryButton(session, turn) {
+    if (session.readonlyNative || session.legacy || session.runMode === "direct") return "";
     const text = [turn.finalMessage, turn.latestMessage, ...(turn.steps || []).map((step) => `${step.detail || ""} ${step.outputPreview || ""}`)].join("\n");
-    if (session.capabilities?.approvals === "interactive" || session.provider !== "codex" || turn.permissionMode === "turbo" || !/(?:not writable|sandbox.{0,100}(?:denied|reject|restrict|cannot|not allow)|approval[_ ]policy.{0,80}(?:never|denied|reject)|沙箱.{0,50}(?:拒绝|不可写))/i.test(text)) return "";
+    if (session.capabilities?.approvals === "interactive" || permissionId(turn.permissionMode) === "full-access" || !/(?:not writable|sandbox.{0,100}(?:denied|reject|restrict|cannot|not allow)|approval[_ ]policy.{0,80}(?:never|denied|reject)|CLEF_DENIED|permission.{0,30}(?:denied|rejected)|沙箱.{0,50}(?:拒绝|不可写))/i.test(text)) return "";
     return `<button type="button" class="copy-btn sandbox-retry" data-action="sandbox-retry" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(turn.turnId)}">以完全访问重试本轮</button>`;
   }
 
@@ -1052,6 +1065,35 @@
 
   // ==================== DETAIL PANE (INCREMENTAL DOM) ====================
 
+  const isLocalImage = (path) => /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(path || "") && !/^(?:https?:|data:)/i.test(path);
+  function imagePreviewLink(path, label = path, sessionId = state.selectedId || "") {
+    const src = resolveImageSrc(path, sessionId);
+    return `<button type="button" class="md-file-link image-preview-link" data-action="zoom-image" data-full-src="${esc(src)}" data-caption="${esc(path)}" data-path="${esc(path)}">${esc(label)}</button>`;
+  }
+  function renderImageGallery(images, sessionId, key = "images") {
+    if (!images?.length) return "";
+    return `<div class="turn-images" data-preserve="${esc(key)}">${images.map((image, index) => {
+      const source = imageSrc(image, image.sessionId || sessionId), src = source.startsWith("/api/image?") ? `${source}&v=${encodeURIComponent(key)}` : source, caption = image.path || "生成图片";
+      return `<figure class="turn-image" data-preserve="${esc(key)}-${index}"><button type="button" class="turn-image-preview" data-action="zoom-image" data-full-src="${esc(src)}" data-caption="${esc(caption)}" data-path="${esc(image.path || "")}" aria-label="预览 ${esc(caption.split("/").pop())}"><img src="${esc(src)}" alt="${esc(caption.split("/").pop())}" loading="lazy"/><span class="md-img-fallback">图片已清理或无法加载</span></button><figcaption>${esc(caption.split("/").pop())}</figcaption>${image.revisedPrompt ? `<details class="image-prompt" data-preserve="${esc(key)}-prompt-${index}"><summary>修订后的提示词</summary><p>${esc(image.revisedPrompt)}</p></details>` : ""}</figure>`;
+    }).join("")}</div>`;
+  }
+  function turnImages(session, turn) {
+    const images = new Map();
+    const add = (image, sessionId) => {
+      const key = image.dataUrl || image.path;
+      images.set(key, { ...images.get(key), ...image, sessionId });
+    };
+    for (const image of turn.images || []) add(image, session.sessionId);
+    for (const child of session.childResults || []) if (child.parentTurnId === turn.turnId) for (const image of child.images || []) add(image, child.sessionId);
+    return [...images.values()];
+  }
+  function reasoningDuration(step) {
+    return step.status === "running" ? formatChatDuration(Date.now() - step.startedAtMs) : `${((step.durationMs || 0) / 1000).toFixed(1)} 秒`;
+  }
+  function reasoningSummary(text) {
+    const lines = String(text || "").trim().split(/(?<=[。！？.!?])\s*|\n/).filter(Boolean);
+    return (lines.at(-1) || "").replace(/^[#*\s]+/, "");
+  }
   function renderFlowItem(step, keyPrefix, sessionId = state.selectedId || "") {
     if (!step) return "";
     if (step.kind === "agentMessage") {
@@ -1086,19 +1128,14 @@
         </div>
       `;
     }
+    if (step.kind === "imageGeneration") {
+      return `<div class="image-generation-step" data-step-key="${esc(step.id)}"><span class="flow-action-icon">${actionIconSvg("imageView")}</span><span>${step.status === "running" ? "正在生成图片…" : step.status === "error" ? "图片生成失败" : "图片已生成"}</span>${step.detail && !step.imagePath ? `<small>${esc(step.detail)}</small>` : ""}</div>`;
+    }
     if (step.kind === "reasoning") {
-      if (step.status !== "running" && !(step.detail || "").trim()) return "";
-      const key = `${keyPrefix}:${step.id}`;
-      const open = step.status === "running" || state.expandedActions.has(key);
-      return `
-        <div class="flow-action">
-          <button type="button" class="flow-action-row ${step.detail ? "" : "no-expand"}" ${step.detail ? `data-action="toggle-action" data-key="${esc(key)}"` : ""}>
-            <span class="flow-action-icon">${actionIconSvg("reasoning")}</span>
-            <span class="flow-action-text">${step.status === "running" ? "正在思考…" : "思考过程"}</span>
-          </button>
-          ${step.detail && open ? `<div class="flow-action-detail prose" data-detail-key="${esc(key)}">${esc(step.detail)}</div>` : ""}
-        </div>
-      `;
+      const key = `${keyPrefix}:${step.viewId || step.id}`, open = state.expandedActions.has(key), running = step.status === "running";
+      const hasDetail = Boolean(String(step.detail || "").trim());
+      const row = `<span class="flow-action-icon">${actionIconSvg("reasoning")}</span><span class="thinking-title">${running ? "正在思考" : "思考"}</span><span class="thinking-time${running ? " live-thinking-time" : ""}"${running ? ` data-start="${step.startedAtMs}"` : ""}>${running ? "· " : ""}${reasoningDuration(step)}</span>`;
+      return `<div class="flow-action thinking-block" data-step-key="${esc(step.viewId || step.id)}" data-thinking-id="${esc(step.id)}">${hasDetail ? `<button type="button" class="flow-action-row thinking-toggle" data-action="toggle-action" data-key="${esc(key)}" aria-expanded="${open}">${row}<span class="thinking-summary">${esc(reasoningSummary(step.detail))}</span><span class="thinking-chevron" aria-hidden="true">${open ? "⌄" : "›"}</span></button><div class="flow-action-detail thinking-detail${open ? "" : " hidden"}" data-detail-key="${esc(key)}">${esc(step.detail)}</div>` : `<div class="flow-action-row thinking-label">${row}</div>`}</div>`;
     }
 
     const key = `${keyPrefix}:${step.id}`;
@@ -1168,14 +1205,13 @@
   function renderStepSequence(rawSteps, keyPrefix, isLiveTurn, sessionId = state.selectedId || "") {
     const visible = (rawSteps || []).filter((st) => {
       if (!st) return false;
-      if (st.kind === "reasoning" && st.status !== "running" && !(st.detail || "").trim()) return false;
       if (st.kind === "agentMessage" && !(st.detail || "").trim()) return false;
       return true;
     });
 
     const segments = [];
     for (const st of visible) {
-      if (st.kind === "agentMessage" || st.denied || st.kind === "deniedAction") {
+      if (["agentMessage", "reasoning", "imageGeneration"].includes(st.kind) || st.denied || st.kind === "deniedAction") {
         segments.push({ type: "single", step: st });
       } else {
         const prev = segments[segments.length - 1];
@@ -1299,10 +1335,19 @@
   }
 
   function approvalCards(items) {
-    return items.map((item) => `<section class="approval-card" data-approval-id="${esc(item.approvalId)}" data-session-id="${esc(item.sessionId)}"><div class="approval-title"><strong>需要批准 · ${esc(item.tool || "操作")}</strong>${item.sessionTitle ? `<small>${esc(item.sessionTitle)}</small>` : ""}</div><pre class="approval-command">${esc(item.displayCommand || item.input?.command || JSON.stringify(item.input || {}))}</pre>${item.displayCommand && item.displayCommand !== item.input?.command ? `<details class="approval-command-details" data-preserve="approval-command-${esc(item.approvalId)}"><summary>完整命令</summary><pre>${esc(item.input.command)}</pre></details>` : ""}${item.reason ? `<p class="approval-reason">${esc(item.reason)}</p>` : ""}<div class="approval-actions">${[["once", "允许一次"], ["session", "本会话允许"], ["deny", "拒绝"], ["turbo", "以完全访问运行"]].map(([decision, label]) => `<button type="button" class="copy-btn ${decision === "deny" ? "danger-btn" : ""}" data-action="resolve-approval" data-decision="${decision}" data-approval-id="${esc(item.approvalId)}" data-session-id="${esc(item.sessionId)}">${label}</button>`).join("")}</div></section>`).join("");
+    return items.map((item) => item.interaction ? interactionCard(item) : `<section class="approval-card ${item.risk ? "is-risk" : ""}" data-approval-id="${esc(item.approvalId)}" data-session-id="${esc(item.sessionId)}"><div class="approval-title"><strong>${item.source === "delegation" ? "确认子会话权限" : `${item.sessionTitle ? `${esc(item.sessionTitle)} 请求：` : "需要批准 · "}${esc(item.tool || "操作")}`}</strong>${item.sessionTitle ? `<small>${esc(item.permissionLabel || item.sessionTitle)}</small>` : ""}</div><pre class="approval-command">${esc(item.source === "delegation" ? `${item.input?.title || "子会话"}${item.input?.provider ? ` · ${providerInfo(item.input.provider)?.label || item.input.provider}` : ""}` : item.displayCommand || item.input?.command || JSON.stringify(item.input || {}))}</pre>${item.displayCommand && item.displayCommand !== item.input?.command ? `<details class="approval-command-details" data-preserve="approval-command-${esc(item.approvalId)}"><summary>完整命令</summary><pre>${esc(item.input.command)}</pre></details>` : ""}${item.reason ? `<p class="approval-reason">${esc(item.reason)}</p>` : ""}<div class="approval-actions">${(item.source === "delegation" ? [["once", "允许"], ["deny", "拒绝"]] : [["once", "允许一次"], ["session", "本会话允许"], ["deny", "拒绝"], ["turbo", "以完全访问运行"]]).map(([decision, label]) => `<button type="button" class="copy-btn ${decision === "deny" ? "danger-btn" : ""}" data-action="resolve-approval" data-decision="${decision}" data-approval-id="${esc(item.approvalId)}" data-session-id="${esc(item.sessionId)}">${label}</button>`).join("")}</div></section>`).join("");
+  }
+  function interactionCard(item) {
+    const interaction = item.interaction, question = interaction.kind === "question";
+    const fields = question ? interaction.questions.map((q) => `<label class="interaction-field" data-question-id="${esc(q.id)}"><strong>${esc(q.header)}</strong><span>${esc(q.question)}</span>${q.options?.length ? `<select data-native-question-option><option value="">选择选项…</option>${q.options.map((option) => `<option value="${esc(option.label)}">${esc(option.label)}${option.description ? ` · ${esc(option.description)}` : ""}</option>`).join("")}</select>` : ""}<input data-native-question-text type="${q.isSecret ? "password" : "text"}" autocomplete="off" placeholder="${q.isSecret ? "秘密回答，不会记录到事件日志" : "也可以直接输入回答"}" /></label>`).join("")
+      : interaction.fields.map((field) => `<label class="interaction-field" data-form-field="${esc(field.id)}" data-field-type="${esc(field.type)}"><strong>${esc(field.title)}${field.required ? " *" : ""}</strong>${field.description ? `<span>${esc(field.description)}</span>` : ""}${field.options ? `<select ${field.required ? "required" : ""}><option value="">请选择…</option>${field.options.map((option) => `<option value="${esc(option.value)}" ${option.value === field.default ? "selected" : ""}>${esc(option.label)}</option>`).join("")}</select>` : field.type === "boolean" ? `<input type="checkbox" ${field.default === true ? "checked" : ""} />` : `<input type="text" value="${esc(field.default || "")}" ${field.minLength != null ? `minlength="${field.minLength}"` : ""} ${field.maxLength != null ? `maxlength="${field.maxLength}"` : ""} />`}</label>`).join("");
+    return `<form class="approval-card interaction-card" data-preserve="interaction-${esc(item.sessionId)}-${esc(item.approvalId)}" data-native-interaction data-interaction-kind="${interaction.kind}" data-session-id="${esc(item.sessionId)}" data-approval-id="${esc(item.approvalId)}"><div class="approval-title"><strong>${question ? "等待输入" : "请填写信息"}</strong>${item.sessionTitle ? `<small>${esc(item.permissionLabel || item.sessionTitle)}</small>` : ""}</div><p class="approval-reason">${esc(interaction.message)}</p>${fields}<div class="approval-actions"><button type="submit" class="copy-btn primary">提交回答</button><button type="button" class="copy-btn" data-action="cancel-interaction">取消</button></div><small class="interaction-error" role="alert"></small></form>`;
+  }
+  function interactionNotices(turn) {
+    return (turn?.interactionNotices || []).map((notice) => `<aside class="approval-card interaction-notice"><div class="approval-title"><strong>系统说明</strong><code>${esc(notice.method)}</code></div><p>${esc(notice.reason)}</p>${notice.url ? /^https?:\/\//i.test(notice.url) ? `<a href="${esc(notice.url)}" target="_blank" rel="noopener noreferrer">${esc(notice.url)}</a>` : `<code>${esc(notice.url)}</code>` : ""}</aside>`).join("");
   }
   function sessionApprovals(session) {
-    return session.pendingApprovals || (session.turns || []).flatMap((turn) => (turn.approvals || []).filter((a) => a.status === "pending" && !a.automatic).map((a) => ({ ...a, sessionId: session.sessionId, sessionTitle: session.title })));
+    return session.pendingApprovals || (session.turns || []).flatMap((turn) => (turn.approvals || []).filter((a) => a.status === "pending" && !a.automatic).map((a) => ({ ...a, sessionId: session.sessionId, sessionTitle: session.title, permissionLabel: a.source === "delegation" ? `${permissionLabel(a.permissionMode)} · 本次指定` : permissionStamp(session) })));
   }
 
   function contextUsageMarkup(session) {
@@ -1324,9 +1369,13 @@
     if (changes?.disabled) return `<div class="tracking-note">${esc(changes.message || "目录过大，未启用改动追踪")}</div>`;
     if (!changes?.fileCount) return "";
     const key = `${session.sessionId}:${turn.turnId}`, cached = state.diffCache[key];
-    return `<details class="turn-diff" ${state.openDiffCards.has(key) ? "open" : ""} data-preserve="diff-${esc(turn.turnId)}"><summary data-action="load-turn-diff" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(turn.turnId)}">改动了 ${changes.fileCount} 个文件 <span class="diff-added">+${changes.added}</span> <span class="diff-removed">−${changes.removed}</span>${turn.changesRestored ? '<small> · 已撤销</small>' : ""}</summary><div class="turn-diff-body">${cached ? cached.files.map((f, index) => renderFileDiff(f, `${key}:${index}`)).join("") : '<small>正在读取差异…</small>'}</div>${changes.restorable && !turn.changesRestored && !isBusySession(session) ? `<button type="button" class="diff-undo" data-action="turn-feature" data-feature="undo" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(turn.turnId)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 4-5 5 5 5M4 9h10a6 6 0 1 1 0 12"/></svg>撤销本轮改动</button>` : ""}</details>`;
+    const imageOnly = changes.files?.length && changes.files.every(file => isLocalImage(file.path));
+    const counts = imageOnly ? "" : `<span class="diff-added">+${changes.added}</span> <span class="diff-removed">−${changes.removed}</span>`;
+    return `<details class="turn-diff" ${state.openDiffCards.has(key) ? "open" : ""} data-preserve="diff-${esc(turn.turnId)}"><summary data-action="load-turn-diff" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(turn.turnId)}">改动了 ${changes.fileCount} 个文件 ${counts}${turn.changesRestored ? '<small> · 已撤销</small>' : ""}</summary><div class="turn-diff-body">${cached ? cached.files.map((f, index) => renderFileDiff(f, `${key}:${index}`, session.sessionId)).join("") : '<small>正在读取差异…</small>'}</div>${changes.restorable && !turn.changesRestored && !isBusySession(session) ? `<button type="button" class="diff-undo" data-action="turn-feature" data-feature="undo" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(turn.turnId)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m9 4-5 5 5 5M4 9h10a6 6 0 1 1 0 12"/></svg>撤销本轮改动</button>` : ""}</details>`;
   }
-  function renderFileDiff(file, key) {
+  function renderFileDiff(file, key, sessionId) {
+    if (isLocalImage(file.path) && (file.deleted || file.status === "D")) return `<div class="file-image-diff"><div class="file-image-name">${esc(file.path)}</div><small>图片已删除</small></div>`;
+    if (isLocalImage(file.path)) return `<div class="file-image-diff"><div class="file-image-name">${esc(file.path)}</div>${renderImageGallery([{ path: file.path }], sessionId, `diff-image-${key}`)}</div>`;
     const raw = (file.diff || "").trimEnd().split("\n"), first = raw.findIndex((line) => /^@@|^Binary files/.test(line));
     const lines = first >= 0 ? raw.slice(first) : [file.binary ? "二进制文件" : "文件权限变化"];
     const expanded = state.expandedDiffs.has(key), visible = expanded ? lines : lines.slice(0, 80);
@@ -1397,9 +1446,11 @@
     const promptExpanded = state.expandedPrompts.has(turnKey);
     const steps = turn.steps || [];
     const lastStep = steps[steps.length - 1];
+    const images = turnImages(session, turn);
     const finalText = turn.finalMessage || turn.latestMessage || "";
     const sig = [
-      turn.status, turn.stoppedDescendants, turn.commandType, turn.permissionOverrideOnce, turn.permissionEscalated, JSON.stringify(turn.injections || []), JSON.stringify(turn.approvals || []), JSON.stringify(turn.changes || {}), Boolean(state.diffCache[turnKey]), state.openDiffCards.has(turnKey), [...state.openDiffFiles].filter((key) => key.startsWith(turnKey + ":")).join(","), [...state.expandedDiffs].filter((key) => key.startsWith(turnKey + ":")).join(","), turn.changesRestored, JSON.stringify(session.compactions || []), Boolean(session.capabilities?.fork), Boolean(session.capabilities?.rewind), isBusySession(session),
+      turn.status, turn.stoppedDescendants, turn.commandType, turn.permissionOverrideOnce, turn.permissionEscalated, JSON.stringify(turn.injections || []), JSON.stringify(turn.approvals || []), JSON.stringify(turn.interactionNotices || []), JSON.stringify(turn.changes || {}), Boolean(state.diffCache[turnKey]), state.openDiffCards.has(turnKey), [...state.openDiffFiles].filter((key) => key.startsWith(turnKey + ":")).join(","), [...state.expandedDiffs].filter((key) => key.startsWith(turnKey + ":")).join(","), turn.changesRestored, JSON.stringify(session.compactions || []), Boolean(session.capabilities?.fork), Boolean(session.capabilities?.rewind), isBusySession(session),
+      JSON.stringify(images), JSON.stringify(steps.filter(step => step.kind === "reasoning")),
       turn.durationMs ?? "",
       steps.length,
       lastStep?.id || "",
@@ -1407,7 +1458,7 @@
       promptExpanded ? 1 : 0,
       finalText.length,
       isExpanded ? 1 : 0,
-      isExpanded ? expandedSigForPrefix(`${turnKey}:`) : "",
+      expandedSigForPrefix(`${turnKey}:`),
     ].join("|");
 
     return {
@@ -1417,7 +1468,7 @@
       renderHtml: () => {
         const duration = formatDuration(turn.durationMs).replace(/(\d+)分 (\d+)秒$/, (_, minutes, seconds) => `${minutes}分${seconds.padStart(2, "0")}秒`);
         const durLabel = turn.durationMs ? `用时 ${turn.status === "interrupted" ? formatChatDuration(turn.durationMs) : duration}` : "过程详情";
-        const visible = steps.filter((s) => !(s.kind === "reasoning" && !s.detail));
+        const visible = steps;
         const hasProcess = visible.some((s) => s.kind !== "agentMessage");
         let bodyHtml = "";
         if (hasProcess && isExpanded) {
@@ -1428,7 +1479,7 @@
         } else if (finalText) {
           const deniedSteps = visible.filter((s) => s.denied || s.kind === "deniedAction");
           const deniedHtml = deniedSteps.map((s) => renderFlowItem(s, turnKey, session.sessionId)).join("");
-          bodyHtml = `${deniedHtml}<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
+          bodyHtml = `${visible.filter(step => step.kind === "reasoning").map(step => renderFlowItem(step, turnKey, session.sessionId)).join("")}${deniedHtml}<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
         } else if (hasProcess) {
           bodyHtml = renderStepSequence(visible, turnKey, false, session.sessionId).join("");
         }
@@ -1450,7 +1501,9 @@
             ${renderTurnPrompt(session, turn, turnKey)}
             ${headerHtml}
             ${bodyHtml ? `<div class="turn-flow">${bodyHtml}</div>` : ""}
+            ${renderImageGallery(images, session.sessionId, `turn-images-${turn.turnId}`)}
             ${sandboxRetryButton(session, turn)}
+            ${interactionNotices(turn)}
             ${turnDiffCard(session, turn)}
             ${(session.compactions || []).filter((c) => c.afterTurnId === turn.turnId).map(() => '<div class="context-boundary">已压缩上下文</div>').join("")}
           </div>
@@ -1469,32 +1522,35 @@
     const cs = session.currentStep;
 
     const promptExpanded = state.expandedPrompts.has(keyPrefix);
-    const headSig = `${prompt.length}|${promptExpanded ? 1 : 0}|${startMs}|${runningTurn?.commandType || ""}|${Boolean(runningTurn?.permissionOverrideOnce)}|${Boolean(runningTurn?.permissionEscalated)}|${JSON.stringify(runningTurn?.injections || [])}|${JSON.stringify(session.pendingApprovals || [])}`;
+    const headSig = `${prompt.length}|${promptExpanded ? 1 : 0}|${startMs}|${runningTurn?.commandType || ""}|${Boolean(runningTurn?.permissionOverrideOnce)}|${Boolean(runningTurn?.permissionEscalated)}|${JSON.stringify(runningTurn?.injections || [])}|${JSON.stringify(session.pendingApprovals || [])}|${JSON.stringify(runningTurn?.interactionNotices || [])}`;
     const stepsSig = [
       steps.length,
-      steps.map((s) => `${s.id || ""}:${s.status || ""}:${(s.detail || "").length}:${JSON.stringify(s.toolInput || "")}:${(s.outputPreview || "").length}`).join(","),
+      steps.map((s) => `${s.id || ""}:${s.status || ""}:${s.detail || ""}:${s.imagePath || ""}:${JSON.stringify(s.image || "")}:${JSON.stringify(s.images || [])}:${JSON.stringify(s.toolInput || "")}:${(s.outputPreview || "").length}`).join(","),
       expandedSigForPrefix(`${keyPrefix}:`),
     ].join("|");
     const ls = session.liveStream;
     const streamText = ls?.text || "";
-    const streamThinking = ls?.thinking || "";
-    const streamSig = `${streamText.length}|${streamText.slice(-32)}|${streamThinking.length}`;
-    const statusSig = [session.status, cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? ""].join("|");
+    const streamSig = `${streamText.length}|${streamText.slice(-32)}`;
+    // Key thinking by block id: resident hosts refresh cs.startedAtMs on every chunk.
+    const liveReasoningId = steps.findLast(step => step.kind === "reasoning" && step.status === "running")?.id || "";
+    const statusSig = [liveReasoningId, session.status, cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? "", cs?.id || "", cs?.status || ""].join("|");
 
     const renderHead = () => `
       ${renderTurnPrompt(session, runningTurn, keyPrefix)}
+      ${interactionNotices(runningTurn)}
       ${state.viewMode !== "single" ? approvalCards(sessionApprovals(session)) : ""}
     `;
-    const renderSteps = () => renderStepSequence(steps, keyPrefix, true, session.sessionId).join("");
+    const renderSteps = () => renderStepSequence(steps, keyPrefix, true, session.sessionId).join("") + renderImageGallery(turnImages(session, runningTurn || {}), session.sessionId, `turn-images-${activeTurnId}`);
     const renderLiveStream = () => {
       const parts = [];
-      if (streamThinking) parts.push(`<div class="live-stream-thinking">${esc(streamThinking)}</div>`);
+
       if (streamText) parts.push(`<div class="live-stream-text">${/<agent_bridge_question\b/i.test(streamText) ? renderAssistantMarkdown(streamText, session.sessionId) : esc(streamText)}<span class="live-stream-cursor" aria-hidden="true"></span></div>`);
       return parts.join("");
     };
-    const renderStatus = () => renderLiveStatusRow(cs, session, runningTurn?.processStartedAtMs || startMs);
+    const hasThinking = runStatusLabel(cs, session) === "正在思考" && steps.some(step => step.kind === "reasoning" && step.status === "running");
+    const renderStatus = () => hasThinking ? "" : renderLiveStatusRow(cs, session, runningTurn?.processStartedAtMs || startMs);
     const statusLabelText = runStatusLabel(cs, session);
-    const statusShapeSig = `${session.status}|${cs?.kind || ""}|${cs?.durationMs ?? ""}`;
+    const statusShapeSig = `${hasThinking}|${liveReasoningId}|${session.status}|${cs?.kind || ""}|${cs?.durationMs ?? ""}|${cs?.id || ""}|${cs?.status || ""}`;
 
     return {
       key: `active:${activeTurnId}`,
@@ -1514,7 +1570,7 @@
           <div class="turn-active-head">${renderHead()}</div>
           <div class="turn-flow">
             <div class="turn-active-steps">${renderSteps()}</div>
-            <div class="turn-live-stream${streamText || streamThinking ? "" : " hidden"}">${renderLiveStream()}</div>
+            <div class="turn-live-stream${streamText ? "" : " hidden"}">${renderLiveStream()}</div>
             <div class="live-status-row">${renderStatus()}</div>
           </div>
         </div>
@@ -1558,7 +1614,7 @@
           const el = node.querySelector(".turn-active-steps");
           if (el) {
             const sc = captureScroll(el);
-            el.innerHTML = d.renderSteps();
+            syncMarkup(el, d.renderSteps());
             restoreScroll(el, sc);
           }
           node.dataset.stepsSig = d.stepsSig;
@@ -1708,6 +1764,18 @@
         : esc(formatDuration(s.lastDurationMs));
       return `<span class="chain-arrow" aria-hidden="true">→</span><button type="button" class="chain-nav-step ${s.sessionId === session.sessionId ? "active" : ""}" data-action="select" data-id="${esc(s.sessionId)}" ${s.sessionId === session.sessionId ? 'aria-current="step"' : ""} title="${esc(s.title)}"><span class="status-dot ${esc(dotStatusClass(s))}"></span><span>${index < 20 ? String.fromCodePoint(0x2460 + index) : `#${index + 1}`} ${esc(s.providerLabel)}${duration ? ` · ${duration}` : ""}</span></button>`;
     }).join("")}`;
+  }
+
+  function addDelegationBlocks(session, descriptors) {
+    const delegatedIds = new Set((session.delegations || []).map(item => item.childSessionId));
+    const children = (session.childResults || []).filter(child => !delegatedIds.has(child.sessionId)).map(child => ({ clientMessageId: `child-${child.sessionId}`, childSessionId: child.sessionId, title: child.title, target: { name: child.title, provider: child.provider }, status: child.status, summary: child.summary, images: child.images, permissionMode: child.permissionMode, permissionSource: child.permissionSource, ts: child.createdAtMs }));
+    for (const item of [...session.delegations || [], ...children]) {
+      const sig = JSON.stringify(item), key = `delegation:${item.clientMessageId}`;
+      const status = ({ local: "正在派发", accepted: "正在派发", dispatching: "正在派发", starting: "正在启动", running: "进行中", queued: "已排队", completed: "已完成", waiting_input: "等待输入", waiting_approval: "等待批准", interrupted: "已停止", failed: "失败", rejected: "派发失败", unknown: "投递未确认" })[item.status] || "正在派发";
+      const d = { key, type: "static", atMs: item.ts, sig, renderHtml: () => `<article class="delegation-card ${item.error ? "is-error" : ""}" data-block-key="${esc(key)}" data-sig="${esc(sig)}" data-client-message-id="${esc(item.clientMessageId)}"><div class="delegation-head">${providerMark(item.target?.provider, "tiny", Boolean(item.target?.customProviderId), `delegation-${session.sessionId}-${item.clientMessageId}`)}<strong>${esc(item.target?.name || "子会话")}</strong><span class="delegation-status">${esc(status)}</span>${item.childSessionId ? `<button type="button" class="link-btn" data-action="select" data-direct="true" data-id="${esc(item.childSessionId)}">打开会话 ↗</button>` : ""}</div><p class="delegation-prompt">${esc(item.prompt)}</p>${item.permissionMode ? `<small class="session-permission-source">${esc(permissionStamp(item))}</small>` : ""}${item.summary ? `<p class="delegation-summary">${esc(item.summary)}</p>` : ""}${renderImageGallery(item.images, item.childSessionId, `delegation-images-${item.clientMessageId}`)}${item.error ? `<p class="delegation-error">${esc(item.error)}</p>` : ""}</article>` };
+      const index = descriptors.findIndex(block => block.atMs > item.ts);
+      descriptors.splice(index < 0 ? descriptors.length : index, 0, d);
+    }
   }
 
   function renderDetailUsage(session) {
@@ -1874,7 +1942,7 @@
     budgetEl.innerHTML = budget && budget.used >= budget.limit ? `顶层会话的派发额度已用完（${budget.used}/${budget.limit}） <button class="copy-btn" data-hub-action="add-budget" data-id="${esc(session.sessionId)}">追加 8 个额度</button>` : "";
     const denied = session.deniedActions || [], deniedEl = $("detail-denied-actions");
     deniedEl.classList.toggle("hidden", !denied.length);
-    deniedEl.innerHTML = denied.length ? `<strong>被拒绝的操作 · ${denied.length}</strong><ul>${denied.map((action) => `<li><b>${esc(action.tool_name || action.tool || "工具")}</b> ${esc(action.tool_input?.command || action.tool_input?.path || action.reason || "当前权限模式拒绝了此操作")}</li>`).join("")}</ul>${!session.readonlyNative && !session.legacy ? `<button type="button" class="quick-reply-btn primary" data-action="quick-reply" data-reply="已授权以 turbo 模式继续此前被拒绝的操作并完成当前任务。" data-permission-mode="turbo" ${isRunning ? 'disabled title="本轮结束后可续接"' : ""}>以 turbo 续接</button>` : ""}` : "";
+    deniedEl.innerHTML = denied.length ? `<strong>被拒绝的操作 · ${denied.length}</strong><ul>${denied.map((action) => `<li><b>${esc(action.tool_name || action.tool || "工具")}</b> ${esc(action.tool_input?.command || action.tool_input?.path || action.reason || "当前权限模式拒绝了此操作")}</li>`).join("")}</ul>${!session.readonlyNative && !session.legacy ? `<button type="button" class="quick-reply-btn primary" data-action="sandbox-retry" data-session-id="${esc(session.sessionId)}" data-turn-id="${esc(session.activeTurnId || session.turns?.at(-1)?.turnId || "")}" ${isRunning ? 'disabled title="本轮结束后可续接"' : ""}>以完全访问重试本轮</button>` : ""}` : "";
     updateSilenceBadge(session);
 
     const pill = $("detail-status-pill");
@@ -1888,7 +1956,7 @@
       } else if (session.status === "interrupting") {
         pill.textContent = "正在中断…";
       } else if (isRunning && session.turnStartedAtMs) {
-        pill.textContent = "运行中";
+        pill.textContent = session.questionInfo?.nativeInteraction ? "等待输入" : "运行中";
       } else if (session.status === "waiting_input") {
         pill.textContent = session.questionInfo?.riskLevel === "high" ? "待用户确认" : "待主会话确认";
       } else if (session.status === "failed") {
@@ -1950,7 +2018,9 @@
 
     const isRo = isReadOnlySession(session);
     const alertEl = $("detail-alert");
-    if (session.status === "waiting_input" && session.questionInfo) {
+    if (session.questionInfo?.nativeInteraction) {
+      alertEl.className = "detail-alert hidden"; alertEl.innerHTML = ""; delete alertEl.dataset.sig;
+    } else if (session.status === "waiting_input" && session.questionInfo) {
       const q = questionDetails(session);
       const isNormal = q.riskLevel === "normal";
       const deniedCount = Number(session.deniedCount || 0);
@@ -1961,11 +2031,11 @@
         alertEl.className = `detail-alert ${isNormal ? "is-normal" : ""}`;
         const quickButtons = [];
         const upgradeBtn = {
-          label: "切换为自动权限并继续",
-          reply: "已批准，切换为自动权限并继续执行",
-          permissionMode: "auto",
+          label: "使用请求批准继续",
+          reply: "已批准，使用请求批准继续执行",
+          permissionMode: "ask",
           primary: true,
-          title: "将此会话持久切换为自动权限并继续执行（删除类等高危命令仍会被拦截）",
+          title: "将此会话持久使用请求批准继续执行（删除类等高危命令仍会被拦截）",
         };
         if (Array.isArray(q.options) && q.options.length) {
           if (needsPermUpgrade) quickButtons.push(upgradeBtn);
@@ -1984,7 +2054,7 @@
             { label: "取消此操作，改用更安全方案", reply: "取消此操作，改用更安全方案", primary: false }
           );
         }
-        const quickHtml = renderQuestionChoices(session, quickButtons) + (needsPermUpgrade ? '<div class="alert-note">切换后本会话将持久保持自动权限，删除类等高危命令仍会被拦截</div>' : "");
+        const quickHtml = renderQuestionChoices(session, quickButtons) + (needsPermUpgrade ? '<div class="alert-note">风险操作仍会请求批准</div>' : "");
         alertEl.innerHTML = `
           <div class="alert-title">${isNormal ? "待主会话确认（普通风险）" : "⚠ 待用户确认（高风险）"}</div>
           <div class="alert-question" title="${esc(q.question || "")}">${esc(q.question || "")}</div>
@@ -2018,7 +2088,7 @@
     renderQueuedMessages(session);
     if (canReply) {
       renderComposerControls(session);
-      $("composer-input").placeholder = isBusySession(session) ? session.capabilities?.steering === "inject" ? "输入消息插话，或按 ⌘↩ 排队…" : "输入消息排队，或按 ⌘↩ 打断并立即发送…" : "向此会话发送追问…";
+      $("composer-input").placeholder = isBusySession(session) ? session.capabilities?.steering === "inject" && !session.questionInfo?.nativeInteraction ? "输入消息插话，或按 ⌘↩ 排队…" : "输入消息排队，或按 ⌘↩ 打断并立即发送…" : "向此会话发送追问…";
     }
 
     renderBatchCard(session);
@@ -2061,16 +2131,17 @@
           });
         }
       }
-      return buildCompletedTurnDescriptor(session, t);
+      return { ...buildCompletedTurnDescriptor(session, t), atMs: t.startedAtMs || 0 };
     });
 
     if (hasRunningTurn || isRunning && !focused && !turns.some((t) => t.status === "pending")) {
-      descriptors.push(buildActiveTurnDescriptor(session, hasRunningTurn ? lastTurn : null));
+      descriptors.push({ ...buildActiveTurnDescriptor(session, hasRunningTurn ? lastTurn : null), atMs: lastTurn?.startedAtMs || Date.now() });
     } else if (session.error) {
       const es = `err:${session.error}`;
       descriptors.push({ key: "error", type: "static", sig: es, renderHtml: () => `<div class="error-line" data-block-key="error" data-sig="${esc(es)}">${esc(session.error)}</div>` });
     }
 
+    addDelegationBlocks(session, descriptors);
     if (!descriptors.length) {
       descriptors.push({ key: "empty", type: "static", sig: "empty", renderHtml: () => '<div class="empty-state" data-block-key="empty" data-sig="empty"><div class="empty-sub">暂无对话内容</div></div>' });
     }
@@ -2209,7 +2280,7 @@
   function hubSessionActions(s) {
     const id = esc(s.sessionId), queued = s.status === "queued";
     const extra = `${s.status === "interrupted" && s.capabilities?.resume !== false ? `<button type="button" class="copy-btn" data-hub-action="resume" data-id="${id}">▶ 继续</button>` : ""}${s.status === "waiting_input" && !s.readonlyNative ? `<button class="copy-btn" data-hub-action="resolve-waiting" data-id="${id}">标为已处理</button>` : ""}${isBusySession(s) ? `<button class="copy-btn danger-btn" data-hub-action="stop" data-id="${id}" ${state.stopping[s.sessionId] && Date.now() - state.stopping[s.sessionId] < 10000 ? "disabled" : ""}>${stopButtonText(s.sessionId, "终止")}</button>` : !queued ? `<button class="copy-btn danger-btn" data-action="delete-session" data-id="${id}" data-compact="1">删除</button>` : ""}${s.isolation?.worktree && !isBusySession(s) && !s.isolation.cleanedAtMs ? `<button class="copy-btn" data-hub-action="merge" data-id="${id}">合并回 ${esc(s.isolation.baseBranch || "原分支")}</button><button class="copy-btn danger-btn" data-hub-action="cleanup" data-id="${id}">放弃工作树</button>` : ""}`;
-    const records = `${s.isolation?.worktree ? `<div class="hub-branch">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</div>` : ""}${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<p class="worktree-note">${esc(text)}</p>`).join("")}${hubNestedSessions(s, workspaceSessions(s))}${s.dispatchBudget ? `<span class="hub-node-budget">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${id}">追加 8 个额度</button>` : ""}` : ""}`;
+    const records = `${s.sessionRole !== "master" ? `<small class="session-permission-source">${esc(permissionStamp(s))}</small>` : ""}${s.isolation?.worktree ? `<div class="hub-branch">↳ ${esc(s.isolation.branch || "worktree")} → ${esc(s.isolation.baseBranch || "原分支")}</div>` : ""}${[s.workspaceWarning, s.workspaceNotice, worktreeFeedback(s)].filter(Boolean).map((text) => `<p class="worktree-note">${esc(text)}</p>`).join("")}${hubNestedSessions(s, workspaceSessions(s))}${s.dispatchBudget ? `<span class="hub-node-budget">派发 ${s.dispatchBudget.used}/${s.dispatchBudget.limit}</span>${s.dispatchBudget.used >= s.dispatchBudget.limit ? `<button class="copy-btn" data-hub-action="add-budget" data-id="${id}">追加 8 个额度</button>` : ""}` : ""}`;
     const queuedActions = `${s.mode === "new" && s.queueInfo?.reason === "workspace" ? `<button class="copy-btn primary" data-hub-action="promote" data-id="${id}">切 worktree 并行</button>` : ""}<button class="copy-btn" data-hub-action="stop" data-id="${id}" ${state.stopping[s.sessionId] && Date.now() - state.stopping[s.sessionId] < 10000 ? "disabled" : ""}>${stopButtonText(s.sessionId, "取消排队")}</button>`;
     return `<div class="hub-actions"><button class="copy-btn" data-action="select" data-id="${id}">查看</button><details class="hub-more"><summary aria-label="更多会话操作">⋯</summary><div>${queued ? queuedActions : extra}${records}</div></details></div>`;
   }
@@ -2217,7 +2288,7 @@
     const children = sessions.filter((child) => child.parentSessionId === s.sessionId && child.rootSessionId === s.rootSessionId && child.depth > 1).sort(chronological);
     if (!children.length) return "";
     const running = children.filter(isBusySession).length;
-    return `<details class="hub-descendants" data-preserve="children-${esc(s.sessionId)}"><summary>↳ 派发 ${children.length}${running ? ` · ${running} 运行` : ""}</summary><div>${children.map((child) => `<div class="hub-child"><span class="status-dot ${esc(dotStatusClass(child))}"></span><span style="${esc(providerStyle(child.provider))}">${esc(providerInfo(child.provider)?.label || child.provider)}</span><button class="hub-text-button" data-action="select" data-id="${esc(child.sessionId)}">${esc(cleanHubTitle(child.roleLabel || child.title))}</button>${hubStatus(child)}${hubNestedSessions(child, sessions, level + 1)}</div>`).join("")}</div></details>`;
+    return `<details class="hub-descendants" data-preserve="children-${esc(s.sessionId)}"><summary>↳ 派发 ${children.length}${running ? ` · ${running} 运行` : ""}</summary><div>${children.map((child) => `<div class="hub-child"><span class="status-dot ${esc(dotStatusClass(child))}"></span><span style="${esc(providerStyle(child.provider))}">${esc(providerInfo(child.provider)?.label || child.provider)}</span><button class="hub-text-button" data-action="select" data-id="${esc(child.sessionId)}">${esc(cleanHubTitle(child.roleLabel || child.title))}</button><small class="session-permission-source">${esc(permissionStamp(child))}</small>${hubStatus(child)}${hubNestedSessions(child, sessions, level + 1)}</div>`).join("")}</div></details>`;
   }
   function hubSessionDetail(session) {
     const detail = state.hubDetails[session.sessionId]?.session;
@@ -2654,9 +2725,10 @@
     if (pane.renderedEtag === pane.etag) return;
     pane.renderedEtag = pane.etag;
     const turns = (session.turns || []).filter((t) => !t.queued && !t.supersededBy && t.status !== "removed"), last = turns.at(-1), hasActive = ["running", "starting"].includes(last?.status);
-    const descriptors = (hasActive ? turns.slice(0, -1) : turns).map((turn) => buildCompletedTurnDescriptor(session, turn));
-    if (hasActive || isBusySession(session) && !turns.some((t) => t.status === "pending")) descriptors.push(buildActiveTurnDescriptor(session, hasActive ? last : null));
+    const descriptors = (hasActive ? turns.slice(0, -1) : turns).map((turn) => ({ ...buildCompletedTurnDescriptor(session, turn), atMs: turn.startedAtMs || 0 }));
+    if (hasActive || isBusySession(session) && !turns.some((t) => t.status === "pending")) descriptors.push({ ...buildActiveTurnDescriptor(session, hasActive ? last : null), atMs: last?.startedAtMs || Date.now() });
     else if (session.error) descriptors.push({ key: "error", type: "static", sig: session.error, renderHtml: () => `<p class="error-line" data-block-key="error" data-sig="${esc(session.error)}">${esc(session.error)}</p>` });
+    addDelegationBlocks(session, descriptors);
     if (queueMarkup(session)) descriptors.push({ key: "queued", type: "static", sig: queueMarkup(session), renderHtml: () => `<div class="pane-queue" data-block-key="queued" data-sig="${esc(queueMarkup(session))}">${queueMarkup(session)}</div>` });
     if (reconcileBlocks(stream, session.sessionId, descriptors) && pane.autoFollow) scroll.scrollTop = scroll.scrollHeight;
   }
@@ -2833,6 +2905,7 @@
     if (state.canvas === "detail" && state.stopping[state.selectedId]) renderComposerControls(getSelectedSession());
     updateSilenceBadge();
     const now = Date.now();
+    for (const el of document.querySelectorAll(".live-thinking-time[data-start]")) el.textContent = `· ${formatChatDuration(now - Number(el.dataset.start))}`;
     for (const el of document.querySelectorAll(".live-elapsed[data-start]")) {
       if (el.dataset.clock === "chat") { el.textContent = formatChatDuration(now - Number(el.dataset.start)); continue; }
       if (el.dataset.clock) { el.textContent = hubStepDuration({ status: "running", startedAtMs: Number(el.dataset.start) }); continue; }
@@ -2944,6 +3017,69 @@
     return { ...choice, provider, customProviderId: id, key: id || provider,
       profile: custom || state.settings.providers[provider] || {} };
   }
+
+  function mentionTargets() {
+    const choices = newProviderChoices().filter(c => c.runMode !== "direct"), proxies = new Set();
+    return choices.filter(c => {
+      if (!c.customProviderId) return true;
+      const proxy = state.settings.customProviders.find(p => p.id === c.customProviderId);
+      const driver = choices.find(p => p.customProviderId === c.customProviderId && p.provider === proxy?.defaultDriver) || choices.find(p => p.customProviderId === c.customProviderId);
+      if (proxies.has(c.customProviderId) || c !== driver) return false;
+      proxies.add(c.customProviderId); return true;
+    }).map(c => ({ provider: c.provider, customProviderId: c.customProviderId, name: c.label, token: c.customProviderId ? c.label : c.provider }));
+  }
+  function mentionedPrompt(text, inputId = "composer-input") {
+    const source = String(text).trimStart(); if (!source.startsWith("@")) return null;
+    const targets = mentionTargets(), selected = state.mentionChoices[inputId];
+    const matches = targets.flatMap(target => [...new Set([target.token, target.name, ...(target.provider === "antigravity" && !target.customProviderId ? ["agy"] : [])])].map(alias => ({ target, alias })))
+      .filter(({ alias }) => source.slice(1, alias.length + 1).toLowerCase() === alias.toLowerCase() && /\s/.test(source[alias.length + 1] || " "))
+      .sort((a,b) => b.alias.length - a.alias.length || Boolean(a.target.customProviderId) - Boolean(b.target.customProviderId));
+    const selectedMatch = matches.find(m => selected && m.target.customProviderId === selected.customProviderId && m.target.provider === selected.provider);
+    const picked = selectedMatch || matches[0];
+    if (!picked) return null;
+    if (!selectedMatch && matches.some(m => m.alias.toLowerCase() === picked.alias.toLowerCase() && m.target.customProviderId && picked.target.customProviderId && m.target.customProviderId !== picked.target.customProviderId)) return null;
+    return { target: picked.target, prompt: source.slice(picked.alias.length + 1).replace(/^\s+/, "") };
+  }
+  function hideMentionMenu() {
+    $("delegation-mention-menu").classList.add("hidden");
+    for (const id of ["composer-input", "new-prompt"]) { $(id).removeAttribute("aria-activedescendant"); $(id).removeAttribute("aria-controls"); }
+  }
+  function renderMentionMenu(inputId = "composer-input") {
+    const input = $(inputId), text = input.value, parsed = mentionedPrompt(text, inputId), menu = $("delegation-mention-menu");
+    if (!text.startsWith("@") || text.includes("\n") || parsed && (parsed.prompt || /\s$/.test(text)) || state.mentionDismissed === `${inputId}:${text}`) { if (state.mention.input === inputId) hideMentionMenu(); return; }
+    const query = text.slice(1).toLowerCase(), targets = mentionTargets().filter(t => `${t.token} ${t.name}`.toLowerCase().includes(query));
+    const previous = state.mention;
+    state.mention = { input: inputId, query, targets, index: previous.input === inputId && previous.query === query ? Math.min(previous.index, Math.max(0, targets.length-1)) : 0 };
+    const html = targets.map((t,i) => `<button type="button" role="option" id="mention-option-${i}" data-mention-index="${i}" aria-selected="${i === state.mention.index}" title="${esc(t.name)}${t.customProviderId ? ` · ${esc(t.customProviderId)}` : ""}">${providerMark(t.provider, "", Boolean(t.customProviderId), "tiny")}<span><strong>${esc(t.name)}</strong><small>${esc(t.customProviderId ? `代理端 · ${providerInfo(t.provider)?.label || t.provider} 驱动` : "本机执行端")}</small></span>${i === state.mention.index ? '<i>↵</i>' : ""}</button>`).join("") || '<p class="mention-empty">没有匹配的已启用执行端</p>';
+    if (menu.innerHTML !== html) menu.innerHTML = html;
+    menu.classList.remove("hidden");
+    const rect = input.getBoundingClientRect(), width = Math.min(320, innerWidth-24), height = Math.min(menu.scrollHeight,260);
+    menu.style.width = width + "px"; menu.style.left = Math.max(12,Math.min(rect.left,innerWidth-width-12)) + "px";
+    const top = inputId === "new-prompt" ? rect.top+30 : rect.top-height-8;
+    menu.style.top = Math.max(8,Math.min(top,innerHeight-height-8)) + "px";
+    input.setAttribute("aria-controls",menu.id);
+    if (targets.length) input.setAttribute("aria-activedescendant",`mention-option-${state.mention.index}`);
+    else input.removeAttribute("aria-activedescendant");
+    menu.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
+  }
+  function pickMention(index) {
+    const inputId = state.mention.input, target = state.mention.targets[index]; if (!target) return;
+    const input = $(inputId), parsed = mentionedPrompt(input.value,inputId), prefix = `@${target.token} `;
+    state.mentionChoices[inputId] = target; input.value = prefix + (parsed?.prompt || "");
+    hideMentionMenu(); input.focus(); input.setSelectionRange(prefix.length,prefix.length); input.dispatchEvent(new Event("input",{bubbles:true}));
+  }
+  document.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229 || !["composer-input","new-prompt"].includes(event.target.id) || $("delegation-mention-menu").classList.contains("hidden")) return;
+    if (!["ArrowDown","ArrowUp","Enter","Tab","Escape"].includes(event.key)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (event.key === "Escape") { state.mentionDismissed = `${event.target.id}:${event.target.value}`; hideMentionMenu(); }
+    else if (["Enter","Tab"].includes(event.key)) pickMention(state.mention.index);
+    else { const count = state.mention.targets.length; if (count) state.mention.index = (state.mention.index + (event.key === "ArrowDown" ? 1 : -1) + count) % count; renderMentionMenu(event.target.id); }
+  },true);
+  $("delegation-mention-menu").addEventListener("mousedown",event => event.preventDefault());
+  $("delegation-mention-menu").addEventListener("click",event => { const option = event.target.closest("[data-mention-index]"); if (option) pickMention(Number(option.dataset.mentionIndex)); });
+  document.addEventListener("click",event => { if (!event.target.closest("#delegation-mention-menu") && !["composer-input","new-prompt"].includes(event.target.id)) hideMentionMenu(); });
+  $("new-prompt").addEventListener("input",() => { state.mentionDismissed = ""; renderMentionMenu("new-prompt"); });
   function populateProviderChoices() {
     const select = $("new-provider"), choices = newProviderChoices(), previous = select.value;
     const last = state.newLastUsed;
@@ -3028,7 +3164,7 @@
     if (config.modelProfiles) return config.modelProfiles;
     const preset = (tier, legacy) => ({ model: config[tier]?.model ?? config[legacy]?.model ?? config.model ?? "", effort: config[tier]?.effort ?? config[legacy]?.effort ?? config.effort ?? "" });
     const standard = preset("standard", "build"), deep = preset("deep", "plan");
-    const fields = { permissionMode: config.permissionMode || (config.readOnly ? "read-only" : "auto"), fast: false, guardrails: config.guardrails || { enabled: true, text: "" } };
+    const fields = { permissionMode: permissionId(config.permissionMode), fast: false, guardrails: config.guardrails || { enabled: true, text: "" } };
     return [{ id: "default", alias: "默认", ...fields, ...standard }, ...(standard.model !== deep.model || standard.effort !== deep.effort ? [{ id: "deep", alias: "深度", ...fields, ...deep }] : [])];
   }
   function composerDraft(session) {
@@ -3037,7 +3173,7 @@
     draft.attachments ||= [];
     if (!draft.options || !draft.pending && draft.stamp !== stamp) {
       draft.options = { model: session.requestedModel ?? session.model ?? "", effort: session.requestedEffort ?? session.effort ?? "",
-        permissionMode: session.sessionPermissionMode || session.permissionMode || (session.readOnly ? "read-only" : "auto"), fast: fastModeSupported(session.provider, session.customProviderId) && session.fast === true };
+        permissionMode: permissionId(session.sessionPermissionMode || session.permissionMode), fast: fastModeSupported(session.provider, session.customProviderId) && session.fast === true };
       draft.stamp = stamp;
     }
     return draft;
@@ -3059,13 +3195,13 @@
     const models = modelList(key, session.provider);
     const selectedModel = models.find((m) => m.id === options.model);
     const efforts = [...new Set(["", options.effort, ...(selectedModel?.efforts || (session.customProviderId ? [] : state.catalog[session.provider]?.efforts) || [])])];
-    const permissions = [["read-only", "只读"], ["accept-edits", "允许编辑"], ["auto", "自动"], ["turbo", "Turbo"]];
+    const permissions = PERMISSIONS;
     const item = (kind, value, label, selected = false) => `<button type="button" class="composer-choice ${selected ? "selected" : ""}" data-composer-option="${kind}" data-value="${esc(value)}"><span><strong>${esc(label)}</strong></span>${selected ? '<i>✓</i>' : ""}</button>`;
     const menu = (name, label, content, icon = "") => `<div class="composer-picker"><button type="button" class="composer-selector ${state.composerMenu === name ? "is-open" : ""}" data-composer-menu="${name}" aria-expanded="${state.composerMenu === name}">${icon}${esc(label)} ⌄</button>${state.composerMenu === name ? `<div class="composer-menu" role="dialog" aria-label="${name === "model" ? "模型" : name === "effort" ? "思考强度" : "权限"}">${content}</div>` : ""}</div>`;
     const modelItems = models.map((m) => item("model", m.id, m.label || m.id || "跟随 CLI 默认", m.id === options.model)).join("");
     const effortChoices = session.capabilities?.efforts ? ["", ...session.capabilities.efforts] : efforts;
     const effortLabel = effortChoices.includes(options.effort) ? newEffortLabel(options.effort) : "跟随执行端";
-    const html = `${direct ? "" : menu("permission", permissions.find(([v]) => v === options.permissionMode)?.[1] || "自动", permissions.map(([v, l]) => item("permissionMode", v, l, v === options.permissionMode)).join(""), newUiIcon("shield"))}${menu("model", selectedModel?.label || options.model || "跟随 CLI 默认", modelItems)}${session.capabilities?.effort === false ? "" : menu("effort", effortLabel, effortChoices.map((v) => item("effort", v, newEffortLabel(v), v === options.effort)).join(""))}${!direct && session.capabilities?.fast !== false && fastModeSupported(session.provider, session.customProviderId) ? `<button type="button" class="composer-fast ${options.fast ? "on" : ""}" data-composer-fast aria-pressed="${options.fast}">${newUiIcon("bolt")}快速<span class="fast-toggle"><i></i></span></button>` : ""}<span class="composer-controls-spacer"></span>${contextUsageMarkup(session)}${direct ? "" : `<span class="composer-locked" title="会话执行端已锁定">${providerMark(session.provider, "", Boolean(session.customProviderId), "composer")}${esc(providerInfo(session.provider)?.shortLabel || session.providerLabel)}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M4 7h8v7H4Z"/></svg></span>`}`;
+    const html = `${direct ? "" : menu("permission", permissions.find(([v]) => v === options.permissionMode)?.[1] || "请求批准", permissions.map(([v, l]) => item("permissionMode", v, l, v === options.permissionMode)).join(""), newUiIcon("shield"))}${menu("model", selectedModel?.label || options.model || "跟随 CLI 默认", modelItems)}${session.capabilities?.effort === false ? "" : menu("effort", effortLabel, effortChoices.map((v) => item("effort", v, newEffortLabel(v), v === options.effort)).join(""))}${!direct && session.capabilities?.fast !== false && fastModeSupported(session.provider, session.customProviderId) ? `<button type="button" class="composer-fast ${options.fast ? "on" : ""}" data-composer-fast aria-pressed="${options.fast}">${newUiIcon("bolt")}快速<span class="fast-toggle"><i></i></span></button>` : ""}<span class="composer-controls-spacer"></span>${contextUsageMarkup(session)}${direct ? "" : `<span class="composer-locked" title="会话执行端已锁定">${providerMark(session.provider, "", Boolean(session.customProviderId), "composer")}${esc(providerInfo(session.provider)?.shortLabel || session.providerLabel)}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M4 7h8v7H4Z"/></svg></span>`}`;
     const approvalItems = [...sessionApprovals(session), ...(state.snapshot?.sessions || []).filter((child) => child.sessionId !== session.sessionId && (child.masterSessionId === session.sessionId || child.rootSessionId === session.sessionId)).flatMap(sessionApprovals)];
     syncMarkup($("composer-approvals"), approvalCards(approvalItems));
     $("composer-approvals").classList.toggle("hidden", !approvalItems.length);
@@ -3233,14 +3369,11 @@
     $("new-model-button").innerHTML = `<span>${esc(choice.provider ? model?.label || currentNewModel() || "跟随 CLI 默认" : "模型")}</span>${chevron}`;
     $("new-effort-button").innerHTML = `<span>${esc(choice.provider ? newEffortLabel($("new-effort").value) : "思考强度")}</span>${newModelEfforts().length ? chevron : ""}`;
     $("new-effort-menu").innerHTML = `<div class="new-menu-label">${esc(model?.label || currentNewModel())} · 思考强度</div>${newModelEfforts().map((effort) => newOption(effort, newEffortLabel(effort), { selected: effort === $("new-effort").value, kind: "effort" })).join("")}`;
-    const permissions = [
-      ["read-only", "只读", "查看与分析，不修改文件", "eye"], ["accept-edits", "允许编辑", "允许修改文件，命令按需确认", "edit"],
-      ["auto", "自动", "由执行端按任务决定是否询问", "shield"], ["turbo", "Turbo", "绕过审批与沙箱", "bolt"],
-    ];
+    const permissions = PERMISSIONS;
     const permission = $("new-permission").value;
-    $("new-permission-button").innerHTML = `${newUiIcon(permissions.find((entry) => entry[0] === permission)?.[3] || "shield")}<span>${permissions.find((entry) => entry[0] === permission)?.[1] || "自动"}</span>${chevron}`;
-    $("new-permission-button").classList.toggle("turbo", permission === "turbo");
-    $("new-permission-menu").innerHTML = '<div class="new-menu-label">执行权限</div>' + permissions.map(([value, label, description, icon]) => newOption(value, label, { selected: value === permission, icon: newUiIcon(icon), description, kind: "permission", tone: value === "turbo" ? "turbo" : "" })).join("");
+    $("new-permission-button").innerHTML = `${newUiIcon(permissions.find((entry) => entry[0] === permission)?.[3] || "shield")}<span>${permissions.find((entry) => entry[0] === permission)?.[1] || "请求批准"}</span>${chevron}`;
+    $("new-permission-button").classList.toggle("turbo", permission === "full-access");
+    $("new-permission-menu").innerHTML = '<div class="new-menu-label">执行权限</div>' + permissions.map(([value, label, description, icon]) => newOption(value, label, { selected: value === permission, icon: newUiIcon(icon), description, kind: "permission", tone: value === "full-access" ? "turbo" : "" })).join("");
     const direct = choice.runMode === "direct";
     $("new-fast").classList.toggle("hidden", direct || !fastModeSupported(choice.provider, choice.customProviderId));
     $("new-fast").classList.toggle("on", state.newFast);
@@ -3330,8 +3463,7 @@
     return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ""}</svg>`;
   }
   function permissionOptions(permission, inherit = false) {
-    return (inherit ? [["", "继承默认配置"]] : []).concat([["auto", "自动（Auto）"], ["read-only", "只读（Read-only）"], ["accept-edits", "允许编辑（Accept-edits）"], ["turbo", "Turbo · 绕过审批与沙箱"]])
-      .map(([val, label]) => `<option value="${val}" ${permission === val ? "selected" : ""}>${label}</option>`).join("");
+    return (inherit ? [["", "继承默认配置"]] : []).concat(PERMISSIONS).map(([value,label]) => `<option value="${value}" ${value === permissionId(permission) ? "selected" : ""}>${label}</option>`).join("");
   }
   function renderAuthBannerHtml(provider) {
     const auth = state.cliAuth?.[provider];
@@ -3369,7 +3501,7 @@
     }
   }
   function permissionSegButtons(permission) {
-    return `<div class="perm-seg-group" role="group" aria-label="权限模式">${[["read-only", "只读"], ["accept-edits", "允许编辑"], ["auto", "自动"], ["turbo", "Turbo"]].map(([value, label]) => `<button type="button" class="perm-seg ${value === permission ? "active" : ""}" data-action="pick-zone-permission" data-permission="${value}">${label}</button>`).join("")}</div>`;
+    return `<div class="perm-seg-group" role="radiogroup" aria-label="权限模式">${PERMISSIONS.map(([value,label,description]) => `<button type="button" role="radio" aria-checked="${value === permissionId(permission)}" class="perm-seg ${value === permissionId(permission) ? "active" : ""}" data-action="pick-zone-permission" data-permission="${value}"><strong>${label}</strong><small>${description}</small></button>`).join("")}</div>`;
   }
   function presetFields(key, provider, cfg, profile, open = false) {
     const direct = cfg.runMode === "direct", known = !profile.model || modelList(key, provider).some((m) => m.id === profile.model);
@@ -3780,7 +3912,7 @@
     return [...card.querySelectorAll(".named-profile")].map((node) => ({ id: node.dataset.profileId,
       alias: node.querySelector('[data-profile-field="alias"]').value.trim(), ...collectPreset(node),
       fast: node.querySelector("[data-profile-fast]")?.checked ?? false,
-      permissionMode: node.querySelector('[data-zone-field="permissionMode"]')?.value || "auto",
+      permissionMode: node.querySelector('[data-zone-field="permissionMode"]')?.value || "ask",
       guardrails: { enabled: node.querySelector("[data-guardrails-enabled]")?.checked ?? true, text: node.querySelector("[data-guardrails-text]")?.value || "" } }));
   }
   function collectProfile(card) {
@@ -4136,7 +4268,7 @@
     // must not turn an old interrupted snapshot into a new stop transition.
     observeSessionStatus(session);
     const ids = new Set((session.turns || []).flatMap((turn) => [turn.clientMessageId, ...(turn.injections || []).map((item) => item.clientMessageId)]));
-    for (const command of session.commands || []) if (command.content?.resumeQueue) ids.add(command.clientMessageId);
+    for (const command of session.commands || []) if (command.content?.resumeQueue || command.commandType === "delegate") ids.add(command.clientMessageId);
     for (const id of ids) if (state.pendingCommands[id]?.sessionId === session.sessionId) delete state.pendingCommands[id];
   }
 
@@ -4314,7 +4446,7 @@
   function updateZoneNotice(card) {
     for (const profile of card.querySelectorAll(".named-profile")) {
       const permission = profile.querySelector('[data-zone-field="permissionMode"]')?.value;
-      for (const seg of profile.querySelectorAll(".perm-seg[data-permission]")) seg.classList.toggle("active", seg.dataset.permission === permission);
+      for (const seg of profile.querySelectorAll(".perm-seg[data-permission]")) { seg.classList.toggle("active", seg.dataset.permission === permission); seg.setAttribute("aria-checked", String(seg.dataset.permission === permission)); }
       profile.querySelector("[data-profile-label]").textContent = profile.querySelector('[data-profile-field="alias"]').value || "未命名配置";
       const current = collectPreset(profile);
       profile.querySelector(".profile-model-summary").textContent = `${current.model || "跟随 CLI 默认"} · ${current.effort || "跟随强度"}`;
@@ -4518,13 +4650,16 @@
   });
 
   $("composer-input").addEventListener("input", () => {
+    state.mentionDismissed = "";
     const session = getSelectedSession();
     if (session) { const draft = composerDraft(session); draft.prompt = $("composer-input").value; draft.historyIndex = null; }
     resizeComposer(); if (session) renderComposerControls(session);
+    renderMentionMenu("composer-input");
   });
   async function sendReply(prompt, { permissionMode, sourceBtn = null, clearInput = false, immediate = false, queue = false, type = "send", retryOf, retryTurnId, attachments: suppliedAttachments, sessionId = state.selectedId } = {}) {
     if (Date.now() < (state.stopCooldown[sessionId] || 0)) return;
-    const sel = getSessionById(sessionId) || getSelectedSession(), text = String(prompt || "").trim();
+    const sel = getSessionById(sessionId) || getSelectedSession(), mention = type === "send" && mentionedPrompt(prompt), text = mention ? mention.prompt : String(prompt || "").trim();
+    if (mention) type = "delegate";
     if (type === "send" && text === "/compact" && sel?.capabilities?.compact) {
       if (clearInput) { composerDraft(sel).prompt = ""; $("composer-input").value = ""; resizeComposer(); }
       await runTurnFeature("compact", sessionId); return;
@@ -4536,13 +4671,14 @@
     const inject = type === "send" && isBusySession(sel) && sel.capabilities?.steering === "inject" && !queue && !immediate;
     const pending = { inject, injectTurnId: sel.activeTurnId, clientMessageId, sessionId, commandType: type, userMessage: text, attachments, status: "pending", deliveryStatus: "local", queued: type === "send" && isBusySession(sel) && !inject, startedAtMs: Date.now(), retryOf,
       permissionOverrideOnce: Boolean(retryTurnId), retryTurnId, resumeQueue: type === "resume" && sel.queuedMessages?.some((item) => item.queued !== false) };
+    if (mention) pending.delegation = mention.target;
     if (retryOf) delete state.pendingCommands[retryOf];
     state.pendingCommands[clientMessageId] = pending;
     if (clearInput) { draft.attachments = []; draft.prompt = ""; if (state.selectedId === sessionId) { $("composer-input").value = ""; resizeComposer(); } }
     if (sourceBtn) sourceBtn.disabled = true;
     state.autoFollow = true; showComposerMsg(""); render();
     try {
-      const response = await apiPost("/api/sessions/command", { sessionId, clientMessageId, type, prompt: text, attachments, immediate, ...(queue ? { queue: true } : {}), retryOf, retryTurnId, ...options });
+      const response = await apiPost("/api/sessions/command", { sessionId, clientMessageId, type, prompt: text, attachments, immediate, ...(queue ? { queue: true } : {}), ...(mention ? { delegation: mention.target } : {}), retryOf, retryTurnId, ...options });
       const data = await response.json();
       if (!response.ok || !data.ok) throw Object.assign(Error(data.error || "命令提交失败"), { rejected: true });
       pending.deliveryStatus = "accepted";
@@ -4653,7 +4789,7 @@
     "error",
     (e) => {
       if (e.target && e.target.tagName === "IMG") {
-        const wrap = e.target.closest(".md-img-wrap, .step-img-card, .user-img-item");
+        const wrap = e.target.closest(".md-img-wrap, .step-img-card, .user-img-item, .turn-image-preview");
         if (wrap) wrap.classList.add("is-broken");
       }
     },
@@ -4702,6 +4838,25 @@
     } catch (error) { showComposerMsg(error.message, "is-error"); button.disabled = false; }
   });
 
+  async function submitInteraction(form, cancel = false) {
+    if (form.dataset.submitting) return;
+    const answers = Object.create(null);
+    if (!cancel) for (const field of form.querySelectorAll("[data-question-id],[data-form-field]")) {
+      if (field.dataset.questionId) {
+        const text = field.querySelector("[data-native-question-text]").value || field.querySelector("[data-native-question-option]")?.value || "";
+        answers[field.dataset.questionId] = { answers: text ? [text] : [] };
+      } else {
+        const input = field.querySelector("input,select"); answers[field.dataset.formField] = field.dataset.fieldType === "boolean" ? input.checked : input.value;
+      }
+    }
+    form.dataset.submitting = "true"; form.querySelectorAll("button").forEach((button) => button.disabled = true);
+    try {
+      const response = await apiPost("/api/sessions/command", { sessionId: form.dataset.sessionId, type: "respond", clientMessageId: crypto.randomUUID(), approvalId: form.dataset.approvalId, decision: cancel ? "cancel" : "submit", answers });
+      const result = await response.json(); if (!response.ok || !result.ok) throw Error(result.error || "回答提交失败");
+    } catch (error) { delete form.dataset.submitting; form.querySelectorAll("button").forEach((button) => button.disabled = false); form.querySelector(".interaction-error").textContent = error.message; }
+  }
+  document.addEventListener("submit", (event) => { if (!event.target.matches("[data-native-interaction]")) return; event.preventDefault(); void submitInteraction(event.target); });
+  document.addEventListener("click", (event) => { const button = event.target.closest('[data-action="cancel-interaction"]'); if (button) { event.preventDefault(); void submitInteraction(button.closest("form"), true); } });
   document.addEventListener("toggle", (event) => {
     const detail = event.target;
     if (detail.matches?.(".turn-diff")) {
@@ -5095,7 +5250,7 @@
 
     const sel = e.target.closest('[data-action="select"]');
     if (sel?.dataset.id) {
-      selectSession(sel.dataset.id);
+      selectSession(sel.dataset.id, { direct: sel.dataset.direct === "true" });
       return;
     }
   });
@@ -5293,11 +5448,13 @@
         ...(choice.runMode !== "direct" && fastModeSupported(choice.provider, choice.customProviderId) ? { fast: state.newFast } : {}),
         asMaster: true,
       };
+      const mention = mentionedPrompt(start.prompt,"new-prompt"); hideMentionMenu();
       const sessionId = crypto.randomUUID(), clientMessageId = crypto.randomUUID(); pendingId = clientMessageId; pendingSessionId = sessionId;
-      const provisional = { ...start, sessionId, providerLabel: providerInfo(choice.provider)?.label || choice.provider, title: start.title || start.prompt.slice(0, 30) || "新会话", sessionRole: "master", masterSessionId: sessionId, rootSessionId: sessionId, masterCaller: "desktop", runMode: choice.runMode, status: "starting", turns: [], createdAtMs: Date.now(), updatedAtMs: Date.now(), capabilities: providerInfo(choice.provider)?.capabilities || {}, permissionMode: start.permissionMode || "auto" };
-      state.pendingCommands[clientMessageId] = { sessionId, clientMessageId, commandType: "send", userMessage: start.prompt, attachments: start.attachments, deliveryStatus: "local", status: "pending", queued: false, startedAtMs: Date.now() };
+      const provisional = { ...start, sessionId, providerLabel: providerInfo(choice.provider)?.label || choice.provider, title: start.title || start.prompt.slice(0, 30) || "新会话", sessionRole: "master", masterSessionId: sessionId, rootSessionId: sessionId, masterCaller: "desktop", runMode: choice.runMode, status: "starting", turns: [], createdAtMs: Date.now(), updatedAtMs: Date.now(), capabilities: providerInfo(choice.provider)?.capabilities || {}, permissionMode: permissionId(start.permissionMode) };
+      if (mention) provisional.status = "completed";
+      state.pendingCommands[clientMessageId] = { sessionId, clientMessageId, commandType: mention ? "delegate" : "send", ...(mention ? { delegation: mention.target } : {}), userMessage: mention ? mention.prompt : start.prompt, attachments: start.attachments, deliveryStatus: "local", status: "pending", queued: false, startedAtMs: Date.now() };
       state.selectedId = sessionId; state.detailSession = provisional; state.canvas = "detail"; state.viewMode = "single"; state.autoFollow = true; syncSessionUrl(sessionId); render();
-      const response = await apiPost("/api/sessions/command", { sessionId, clientMessageId, type: "send", start });
+      const response = await apiPost("/api/sessions/command", { sessionId, clientMessageId, type: "send", ...(mention ? { delegation: mention.target } : {}), start });
       const data = await response.json();
       if (!response.ok || !data.ok) throw Object.assign(new Error(data.error || "启动失败"), { rejected: true });
       if (state.pendingCommands[clientMessageId]) state.pendingCommands[clientMessageId].deliveryStatus = "accepted";
@@ -5399,6 +5556,7 @@
     if (state.canvas === "detail" && state.viewMode === "live") updateLiveColumns();
     if (!state.selectedId && isWideScreen()) render();
     positionUndoToasts();
+    if (!$("delegation-mention-menu").classList.contains("hidden")) renderMentionMenu(state.mention.input);
   });
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !state.streamConnected) poll(true); });
@@ -5478,7 +5636,7 @@
         const title = attention.reason === "approval" ? "任务需要批准" : attention.reason === "waiting_input" ? "任务等待输入" : "任务已完成";
         if (isDesktop) await desktopCall("notify", { sessionId: session.sessionId, title, body: session.title });
         else { const notification = new Notification(title, { body: session.title, tag: key }); notification.onclick = () => { window.focus(); selectSession(session.sessionId); notification.close(); }; }
-      } catch (error) { desktopFeedback(error.message); }
+      } catch { /* Automatic notifications must not interrupt the conversation. */ }
       finally { notificationInFlight.delete(key); }
     }
   }

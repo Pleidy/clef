@@ -248,7 +248,7 @@
                 <div id="new-attachments" class="composer-attachments"></div><textarea id="new-prompt" rows="5" maxlength="100000" placeholder="描述你的需求、想法，或要解决的问题…"></textarea>
                 <div class="new-chat-toolbar">
                   <button type="button" class="new-plus" aria-label="添加（预留）" disabled>＋</button>
-                  <div class="new-picker permission-picker"><select id="new-permission" class="hidden" aria-label="权限模式"><option value="read-only">只读</option><option value="accept-edits">允许编辑</option><option value="auto" selected>自动</option><option value="turbo">Turbo</option></select><button type="button" id="new-permission-button" class="new-control permission" data-new-menu="permission" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-permission-menu">自动</button><div id="new-permission-menu" class="new-menu hidden" role="listbox" aria-label="执行权限"></div></div>
+                  <div class="new-picker permission-picker"><select id="new-permission" class="hidden" aria-label="权限模式"><option value="ask" selected>请求批准</option><option value="auto-review">帮我批准</option><option value="full-access">完全访问权限</option></select><button type="button" id="new-permission-button" class="new-control permission" data-new-menu="permission" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-permission-menu">请求批准</button><div id="new-permission-menu" class="new-menu hidden" role="listbox" aria-label="执行权限"></div></div>
                   <span class="new-toolbar-spacer"></span>
                   <div class="new-picker provider-picker"><select id="new-provider" class="hidden" aria-label="执行端"></select><button type="button" id="new-provider-button" class="new-control" data-new-menu="provider" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-provider-menu">执行端</button><div id="new-provider-menu" class="new-menu hidden" role="listbox" aria-label="执行端与代理端"></div></div>
                   <div class="new-picker model-picker"><select id="new-model" class="hidden" aria-label="模型"></select><button type="button" id="new-model-button" class="new-control" data-new-menu="model" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-model-menu">模型</button><div id="new-model-menu" class="new-menu hidden" role="dialog" aria-label="选择模型"><div id="new-model-options" class="new-model-options" role="listbox" aria-label="可用模型"></div></div></div>
@@ -416,6 +416,7 @@
     </form>
   </dialog>
   <div id="desktop-feedback" class="desktop-feedback hidden" role="status"></div>
+  <div id="delegation-mention-menu" class="mention-menu hidden" role="listbox" aria-label="委派给执行端"></div>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -31,6 +31,17 @@ export const SETTINGS_FILE = join(STATE_DIR, "settings.json");
 export const HIDDEN_LEGACY_FILE = join(STATE_DIR, "hidden-legacy.json");
 export const UPDATE_LOCK_FILE = join(STATE_DIR, "update.lock");
 
+// MCP launchers may replace, rather than inherit, their parent's environment.
+// Keep routing/ownership and explicitly configured CLI locations; never keys.
+export const CLEF_MCP_ENV_VARS = [
+  "CLEF_HOME", "AGENT_BRIDGE_PORT", "AGENT_BRIDGE_CALLER", "AGENT_BRIDGE_ROLE", "AGENT_BRIDGE_MASTER", "AGENT_BRIDGE_MASTER_SESSION", "AGENT_BRIDGE_SESSION",
+  "CLEF_SESSION_ID", "CLEF_ROOT_ID", "CLEF_TURN_ID", "CLEF_SESSION_HOST", "CLEF_HOST_GENERATION", "CLEF_READ_ONLY", "CLEF_WORKTREE_PATH", "CLEF_REPO_PATH",
+  "CLEF_PS_BIN", "CLEF_NODE_PATH", "CLEF_CODEX_BIN", "CLEF_CLAUDE_BIN", "CLEF_OPENCODE_BIN", "CLEF_AGY_BIN", "CLEF_PI_BIN", "CLEF_DSH_BIN",
+  "CLEF_CODEX_HOME", "BRIDGE_CODEX_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "DSH_HOME",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR", "CLEF_UPDATER_DISABLED",
+];
+export const clefMcpEnv = (env = process.env) => Object.fromEntries(CLEF_MCP_ENV_VARS.filter((key) => typeof env[key] === "string" && env[key] !== "").map((key) => [key, env[key]]));
+
 
 export const CUSTOM_PROVIDER_TEMPLATES = [{
   id: "deepseek", name: "DeepSeek", protocol: "anthropic", baseUrl: "https://api.deepseek.com/anthropic",
@@ -70,9 +81,10 @@ export function ensureDirs() {
   }
 }
 
-/** Cross-process directory lock identical to legacy ~/.claude/mcp/codex-mcp/set-title.mjs. */
+/** Cross-process directory lock; age alone cannot evict a live writer. */
 export function withDirLock(targetFile, fn) {
   const lock = `${targetFile}.lock`;
+  const ownerFile = join(lock, "owner");
   mkdirSync(dirname(targetFile), { recursive: true });
   for (let i = 0; i < 480; i++) {
     try {
@@ -80,12 +92,19 @@ export function withDirLock(targetFile, fn) {
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 10000) rmdirSync(lock);
+        if (Date.now() - statSync(lock).mtimeMs > 10000) {
+          const owner = readJsonSafe(ownerFile, null);
+          if (!owner || !isPidAlive(owner)) {
+            if (owner !== null) unlinkSync(ownerFile);
+            rmdirSync(lock);
+          }
+        }
       } catch {}
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       continue;
     }
-    try { return fn(); } finally { try { rmdirSync(lock); } catch {} }
+    try { writeFileSync(ownerFile, String(process.pid), { flag: "wx" }); return fn(); }
+    finally { try { if (readJsonSafe(ownerFile, null) === process.pid) unlinkSync(ownerFile); rmdirSync(lock); } catch {} }
   }
   throw new Error(`等待文件锁超时：${targetFile}`);
 }
@@ -134,6 +153,7 @@ export function ensureMasterMcpFile(caller = "claude", nodePath = process.execPa
         command: nodePath,
         args: [mcpServerPath],
         env: {
+          ...clefMcpEnv({ CLEF_HOME: process.env.CLEF_HOME, AGENT_BRIDGE_PORT: process.env.AGENT_BRIDGE_PORT }),
           AGENT_BRIDGE_CALLER: caller,
         },
       },
@@ -145,7 +165,7 @@ export function ensureMasterMcpFile(caller = "claude", nodePath = process.execPa
 
 /** Worker MCP config contains only provider/role; identity is inherited from its CLI process. */
 export function workerMcpConfig(caller) {
-  return { command: process.execPath, args: [join(APP_ROOT, "mcp", "server.mjs")], env: { AGENT_BRIDGE_CALLER: caller, AGENT_BRIDGE_ROLE: "worker" } };
+  return { command: process.execPath, args: [join(APP_ROOT, "mcp", "server.mjs")], env: { ...clefMcpEnv({ CLEF_HOME: process.env.CLEF_HOME, AGENT_BRIDGE_PORT: process.env.AGENT_BRIDGE_PORT }), AGENT_BRIDGE_CALLER: caller, AGENT_BRIDGE_ROLE: "worker" } };
 }
 export function ensureWorkerMcpFile(caller) {
   ensureDirs();

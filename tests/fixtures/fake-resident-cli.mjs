@@ -3,6 +3,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { interactionScenario } from "./interaction-scenario.mjs";
 const args = process.argv.slice(2), provider = process.env.CLEF_NATIVE_PROVIDER || "codex";
 const contract = JSON.parse(readFileSync(new URL("resident-protocol.json", import.meta.url), "utf8"));
 if (args.includes("--version")) { if (process.env.CLEF_FIXTURE_PROBE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.CLEF_FIXTURE_PROBE_DELAY_MS))); console.log(({ codex: "codex-cli 0.173.0", claude: "2.1.330 (Claude Code)", opencode: "1.19.6", antigravity: "1.5.26", pi: "1.8.0", dsh: "0.2.2-rc.5" })[provider]); process.exit(0); }
@@ -34,6 +35,7 @@ if (native && !["codex", "claude"].includes(provider)) {
   const emit = (frame) => { record({ direction: "out", frame }); console.log(JSON.stringify(frame)); };
   const persist = () => writeFileSync(stateFile, JSON.stringify({ prompt, injected, interrupted: saved.interrupted === true, completed: !active }));
   const state = () => emit(provider === "codex" ? { method: "thread/status/changed", params: { threadId, status: { type: active ? "active" : "idle", activeFlags: [] } } } : { type: "system", subtype: "session_state_changed", state: active ? "running" : "idle", session_id: threadId });
+  const interactions = interactionScenario({ provider, emit, complete, thread: () => threadId, turn: () => turnId });
   function complete(status = "completed") {
     clearTimeout(timer); active = false; saved.interrupted = status === "interrupted"; persist();
     const text = `native OK: ${prompt.slice(-100)}${injected.length ? ` / 插话: ${injected.join(" / ")}` : ""}`;
@@ -53,6 +55,7 @@ if (native && !["codex", "claude"].includes(provider)) {
     active = true; saved.interrupted = false; turnId = `native-turn-${++serial}`; persist(); state();
     if (provider === "codex") emit({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
     else emit({ type: "system", subtype: "init", session_id: threadId, model: "fixture-model" });
+    if (interactions) { interactions.start(); return; }
     if (/CRASH/.test(prompt) && !existsSync(stateFile + ".crashed")) {
       writeFileSync(stateFile + ".crashed", "1"); timer = setTimeout(() => process.exit(9), 140); return;
     }
@@ -66,6 +69,7 @@ if (native && !["codex", "claude"].includes(provider)) {
   }
   createInterface({ input: process.stdin }).on("line", (line) => {
     const frame = JSON.parse(line); record({ direction: "in", frame });
+    if (interactions?.receive(frame)) return;
     if (provider === "codex") {
       const { id, method, params = {} } = frame;
       const reply = (result) => emit({ id, result });

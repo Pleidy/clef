@@ -27,7 +27,7 @@ writeFileSync(legacyPath, JSON.stringify({ defaultProvider: "claude", providers:
 ] }));
 let migrated = store.readSettings(legacyPath);
 assert.deepEqual(visibleProviderIds(migrated), ["codex", "claude", "antigravity"]);
-assert.equal(migrated.providers.codex.modelProfiles[0].model, "kept-model"); assert.equal(migrated.providers.codex.modelProfiles[0].permissionMode, "turbo");
+assert.equal(migrated.providers.codex.modelProfiles[0].model, "kept-model"); assert.equal(migrated.providers.codex.modelProfiles[0].permissionMode, "full-access");
 assert.equal(migrated.customProviders[0].apiKey, "kept-key"); assert(!Object.hasOwn(migrated, "defaultProvider"));
 assert(!Object.hasOwn(JSON.parse(readFileSync(legacyPath)), "experimentalProviders"));
 writeFileSync(legacyPath, JSON.stringify({ experimentalProviders: true, providers: {} }));

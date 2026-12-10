@@ -20,7 +20,7 @@ import {
   resolveWaitingSession,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS, normalizeProvider } from "../adapters/index.mjs";
-import { renameSession, readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe } from "../core/store.mjs";
+import { renameSession, readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe, appendEvent } from "../core/store.mjs";
 import { viewSession } from "../core/view.mjs";
 import { waitForTargets, waitProgressMessage } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
@@ -35,13 +35,23 @@ const ACTOR_ID = process.env.CLEF_SESSION_ID || "";
 let ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
 let ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
   turnId: process.env.CLEF_TURN_ID || ACTOR_META?.activeTurnId } : null;
-let READ_ONLY = process.env.CLEF_READ_ONLY === "1" || Boolean(ACTOR_META?.readOnly || ACTOR_META?.permissionMode === "read-only");
+let READ_ONLY = false;
+let lastHostDiagnostic = "";
 function refreshHostActor() {
   if (process.env.CLEF_SESSION_HOST !== "1" || !ACTOR_ID) return;
   const lease = readLease(ACTOR_ID);
   ACTOR_META = getSessionMeta(ACTOR_ID);
   ACTOR = { sessionId: ACTOR_ID, rootSessionId: ACTOR_META?.rootSessionId, turnId: ACTOR_META?.activeTurnId };
-  READ_ONLY = !lease || lease.owner !== "chat" || String(lease.generation) !== process.env.CLEF_HOST_GENERATION || ACTOR_META?.permissionMode === "read-only";
+  READ_ONLY = !lease || lease.owner !== "chat" || String(lease.generation) !== process.env.CLEF_HOST_GENERATION;
+  const reason = !lease ? "找不到会话 lease，可能 CLEF_HOME 未传递" : lease.owner !== "chat" ? "会话 lease 已交给终端" : String(lease.generation) !== process.env.CLEF_HOST_GENERATION ? "会话 lease generation 已失效" : "";
+  if (reason && lastHostDiagnostic !== reason) {
+    const notice = { type: "interaction.notice", turnId: ACTOR.turnId, method: "clef/mcp/lease", reason: `${reason}；Clef MCP 暂以只读模式返回空工具列表` };
+    // If HOME routing is missing, the resident host journals the stderr notice;
+    // never create an orphan session in an unrelated default data directory.
+    if (ACTOR_META) appendEvent(ACTOR_ID, notice);
+    console.error(`[CLEF_MCP_DIAGNOSTIC]${JSON.stringify({ ...notice, journaled: Boolean(ACTOR_META) })}`);
+  }
+  lastHostDiagnostic = reason;
 }
 let externalMasterSessionId = "";
 const resolveMasterSessionId = (raw) => ACTOR_META?.masterSessionId || ACTOR?.sessionId || PINNED_MASTER_SESSION || raw || "";
@@ -62,7 +72,7 @@ const WAIT_HELP =
       : "0-token 等待：后台运行返回的 wait.mjs 命令并结束当前轮次；任务完成时系统自动唤醒，等待期间 0 token。不要循环调 agent_view 轮询（每次都会耗 token），除非用户明确要求在对话中展示步骤。";
 
 const MASTER_IDENTITY_HELP =
-  "请显式传入当前主会话信息：master_session_id、master_title、master_cwd（Claude 桌面端通过 mcp__ccd_session_mgmt__get_session {session_id:\"self\"} 获取；取不到则可省略，自动兜底）。";
+  ACTOR_ID ? "Clef 已提供主会话身份，直接派发，不另查身份。" : "外部会话可传 master_session_id/master_title/master_cwd；不知道时省略，不为委派另查环境。";
 
 const RUN_HELP = "同一用户需求的派发与续接始终传同一个 run_id，新需求传新 ID；同一子会话可跨需求复用，每次 turn 独立归轮。";
 
@@ -70,9 +80,7 @@ const CONFIRM_HELP =
   "两级询问处理：若返回 status=waiting_input，用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。riskLevel=normal 时由主会话直接代答，最终汇报时逐条列出「已代答确认：…」；riskLevel=high（或未知风险/被拒绝操作）时必须先向用户确认。用户已在 Clef 中选择时以用户选择为准，不重复续接该问题。";
 
 const CALLER_SUB_HELP =
-  WAIT_STRATEGY === "background-bash"
-    ? `注意：当前主会话已是 ${getDescriptor(CALLER)?.label || CALLER}，默认只调 ${PROVIDER_IDS.filter((id) => id !== CALLER).join(" 或 ")}，不要调 provider=${CALLER}（除非用户明确点名）。`
-    : "";
+  "明确点名与当前同名的执行端，也直接开子会话；失败不改用 shell CLI 或原生子代理绕过。";
 
 const PROVIDER_ENUM = PROVIDER_IDS;
 const DISPATCH_ENUM = [...PROVIDER_IDS];
@@ -81,7 +89,7 @@ const dispatchProxyNames = () => readSettings().customProviders.filter((p) => p.
 const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
-  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，只有可写模式注入 clef。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
+  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，三档与单次只读任务均可委派。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
 
 const masterProps = {
   master_session_id: { type: "string" },
@@ -102,7 +110,7 @@ const execProps = {
   run_id: { type: "string", description: "同一需求的所有派发、审查、续接传同一个 run_id。" },
   run_title: { type: "string" },
   workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"] },
-  permission_mode: { type: "string", enum: ["read-only", "accept-edits", "auto", "turbo"], description: "默认继承设置；仅用户明确要求时传。" },
+  permission_mode: { type: "string", enum: ["ask", "auto-review", "full-access"], description: "默认继承设置；仅用户明确要求时传。" },
   custom_provider_id: { type: "string", description: "已保存代理端的 id 或名称（优先 id）" },
   cwd: { type: "string" },
   read_only: { type: "boolean", description: "默认继承设置；仅用户明确要求时传。" },
@@ -114,7 +122,7 @@ const execProps = {
 const TOOLS = [
   {
     name: "agent_start",
-    description: "后台启动或续接，返回会话、监听链接和等待命令。高风险或未知风险停下问用户；用 agent_reply 续接或 agent_resolve_waiting 结案。单次 agent_wait 阻塞等待，禁止循环轮询。",
+    description: "用户点名执行端或要求子会话时直接调用，prompt 原样转交，不先读技能/文件或查环境；返回入口后只调用一次 agent_wait 阻塞等待，不要轮询。高风险停下问用户；waiting_input 用 agent_reply 续接，自行处理后用 agent_resolve_waiting 结案。失败如实说明，禁止 shell CLI/原生子代理绕路。",
     inputSchema: {
       type: "object",
       properties: {
@@ -347,6 +355,7 @@ function formatSyncResult(r) {
     lines.push(CONFIRM_HELP);
   }
   if (r.error) lines.push(`错误: ${r.error}`);
+  if (r.images?.some(image => image.path)) lines.push(`图片：\n${r.images.filter(image => image.path).map(image => image.path).join("\n")}`);
   if (r.finalMessage) lines.push(`\n${r.finalMessage}`);
   return lines.join("\n");
 }
@@ -393,7 +402,7 @@ function executionOptions(a) {
 }
 
 async function callTool(id, name, a = {}, meta = {}) {
-  if (READ_ONLY) return textResult(id, "只读会话不可调用 Clef 工具。", true);
+  if (READ_ONLY) return textResult(id, "会话 lease 已失效，不能调用 Clef 工具。", true);
   if (["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch"].includes(name)) {
     const identity = ACTOR ? checkDispatchActor(ACTOR) : null;
     if (identity && !identity.ok) return textResult(id, identity.error, true);

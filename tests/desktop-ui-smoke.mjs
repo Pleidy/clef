@@ -346,11 +346,11 @@ try {
   assert(await evaluate("!document.getElementById('new-driver') && !document.getElementById('new-task-mode') && !document.getElementById('new-as-master')"));
   assert(await evaluate("(() => {const row=document.querySelector('.new-chat-toolbar');return row.children[1].classList.contains('permission-picker') && row.children[3].classList.contains('provider-picker') && row.children[4].classList.contains('model-picker') && row.children[5].classList.contains('effort-picker');})()"));
   // Intercept the new-session command in the page: exercise form serialization without starting any worker.
-  await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/sessions/command'&&JSON.parse(opts.body).start){window.__startBody=JSON.parse(opts.body).start; return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='read-only'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
+  await evaluate(`window.__originalFetch=window.fetch; window.fetch=(url,opts)=>{if(url==='/api/sessions/command'&&JSON.parse(opts.body).start){window.__startBody=JSON.parse(opts.body).start; return Promise.resolve(new Response(JSON.stringify({ok:false,error:'fixture: request captured'}),{status:400,headers:{'Content-Type':'application/json'}}));}return window.__originalFetch(url,opts);}; document.getElementById('new-permission').value='ask'; document.getElementById('new-permission').dispatchEvent(new Event('change'));document.getElementById('new-prompt').value='UI fixture only';document.getElementById('new-session-form').requestSubmit();`);
   await waitFor("Boolean(window.__startBody)");
   const startBody = await evaluate("window.__startBody");
   assert.deepEqual(Object.keys(startBody).sort(), ["asMaster", "attachments", "customProviderId", "cwd", "effort", "fast", "model", "noProject", "permissionMode", "prompt", "provider", "title"]);
-  assert.equal(startBody.permissionMode, "read-only");
+  assert.equal(startBody.permissionMode, "ask");
   assert.equal(startBody.asMaster, true);
   assert.equal(startBody.cwd, "/private/tmp");
   await evaluate("document.getElementById('btn-close-new-session').click(); document.getElementById('btn-bridge-info').click()");
@@ -460,7 +460,7 @@ try {
   store.upsertSessionMeta(desktopId,{status:"running",activeTurnId:"chat-3",turnStartedAtMs:liveStarted,updatedAtMs:Date.now()});
   store.appendEvent(desktopId,{type:"turn_start",turnId:"chat-3",prompt:"继续检查",ts:liveStarted,runId:"chat-v8-live"});
   assert(store.writeLiveState(desktopId,{...store.readLiveState(desktopId),status:"running",turnId:"chat-3",pid:desktopWorker.pid,turnStartedAtMs:liveStarted,updatedAtMs:Date.now(),completedAtMs:null,currentStep:{kind:"thinking",label:"思考中",startedAtMs:Date.now()}},{allowNewTurn:true}));
-  await waitFor("document.querySelectorAll('#detail-stream .live-elapsed').length===1 && document.getElementById('detail-stream').textContent.includes('正在思考')");
+  await waitFor("document.querySelectorAll('#detail-stream .live-elapsed').length===1 && document.querySelector('#detail-stream .live-status-main')?.textContent==='进行中'");
   assert(await evaluate("!!document.querySelector('.live-status-row .live-elapsed') && document.querySelectorAll('#detail-content .live-elapsed').length===1"));
   const runningCapture=await cdp("Page.captureScreenshot",{format:"png"});
   writeFileSync(join(fixtureRoot,"screenshots/ui-v8-desktop-running.png"),Buffer.from(runningCapture.data,"base64"));

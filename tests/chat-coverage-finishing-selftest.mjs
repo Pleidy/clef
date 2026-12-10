@@ -16,10 +16,10 @@ installResidentClis(root, { all: true });
 const reservation = createServer(); await new Promise((r) => reservation.listen(0, "127.0.0.1", r)); process.env.AGENT_BRIDGE_PORT = String(reservation.address().port); await new Promise((r) => reservation.close(r));
 const store = await import("../core/store.mjs"), runner = await import("../core/runner.mjs"), runtime = await import("../core/session-runtime.mjs");
 const { submitSessionCommand } = await import("../core/session-commands.mjs"), { cliAuth } = await import("../core/cli-auth.mjs");
-const { approvalCommandText, evaluateHardDeny, evaluateWorkspaceApproval } = await import("../core/policy.mjs");
+const { approvalCommandText, classifyToolOperation, evaluateApproval } = await import("../core/policy.mjs");
 const work = join(root, "project"), outside = join(root, "outside"); mkdirSync(work); mkdirSync(outside); mkdirSync(join(work, "sub")); symlinkSync(outside, join(work, "external"));
 writeFileSync(join(work, "changed.txt"), "before\n"); writeFileSync(join(work, "notes.txt"), "notes\n");
-store.writeSettings({ providers: Object.fromEntries(["opencode", "pi"].map((id) => [id, { enabled: true, modelProfiles: [{ id: "default", alias: "默认", model: "fixture-model", effort: "high", permissionMode: "auto", guardrails: { enabled: false, text: "" } }] }])) });
+store.writeSettings({ providers: Object.fromEntries(["opencode", "pi", "codex"].map((id) => [id, { enabled: true, modelProfiles: [{ id: "default", alias: "默认", model: "fixture-model", effort: "high", permissionMode: "auto", guardrails: { enabled: false, text: "" } }] }])) });
 const { server } = await import("../monitor/server.mjs"); await new Promise((r) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", r));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, label, timeout = 30000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (await fn()) return; await sleep(10); } throw Error(label); };
@@ -34,7 +34,7 @@ let browser, storm;
 const report = { passed: false, startIntervals: {}, screenshots: [] };
 try {
   for (const transport of ["acp", "rpc"]) {
-    const allowed = (tool, input, params) => evaluateWorkspaceApproval("auto", tool, input, { cwd: work, transport, params }).allowed;
+    const allowed = (tool, input, params) => evaluateApproval("auto", tool, input, { cwd: work, transport, params }).allowed;
     assert(allowed("Bash", { command: "ls -la; cat notes.txt" }));
     assert(allowed("Read", { path: join(outside, "read.txt") }));
     assert(allowed("Edit", { path: join(work, "notes.txt") }));
@@ -51,8 +51,8 @@ try {
   const prefix = "export CI=true DEBIAN_FRONTEND=noninteractive GIT_TERMINAL_PROMPT=0 GIT_EDITOR=:; ";
   assert.equal(approvalCommandText(prefix + "ls -la; cat notes.txt"), "ls -la; cat notes.txt");
   assert.equal(approvalCommandText("export LD_PRELOAD=unknown; ls"), "export LD_PRELOAD=unknown; ls");
-  assert(!evaluateHardDeny("Bash", { command: prefix + "git reset --hard" }).allowed);
-  console.log("PASS workspace policy: local commands/edits and reads allowed; external writes, network, native high-risk ask; prefixed hard deny preserved");
+  assert(classifyToolOperation("Bash", { command: prefix + "git reset --hard" }).risk);
+  console.log("PASS workspace policy: local commands/edits and reads allowed; external writes, network, native high-risk ask; prefixed risk detection preserved");
 
   for (const provider of ["opencode", "pi"]) {
     const id = await start(provider);
@@ -63,15 +63,15 @@ try {
     for (const kind of ["NETWORK", "OUTSIDE", "RISK"]) {
       const cid = await send(id, `AUTO_${kind}`); await until(() => journal(id).turns.at(-1)?.approvals?.some((a) => a.status === "pending" && !a.automatic), "elevated approval"); await decide(id); await complete(id, cid);
     }
-    for (const [permissionMode, kind] of [["read-only", "EDIT"], ["accept-edits", "COMMAND"]]) {
+    for (const [permissionMode, kind] of [["ask", "NETWORK"], ["auto-review", "RISK"]]) {
       const cid = await send(id, `AUTO_${kind}`, { permissionMode }); await until(() => journal(id).turns.at(-1)?.approvals?.some((a) => a.status === "pending" && !a.automatic), "non-auto confirmation"); await decide(id); await complete(id, cid);
     }
     await reply(id, "AUTO_NETWORK", { permissionMode: "turbo" }); assert(journal(id).turns.at(-1).approvals[0].automatic);
-    await reply(id, "DENY hard command"); assert.equal(journal(id).turns.at(-1).approvals[0].decision, "deny");
+    await reply(id, "DENY hard command"); assert.equal(journal(id).turns.at(-1).approvals[0].decision, "once");
   }
-  console.log("PASS ACP/pi host approvals: auto local operations resolve without cards; network/outside/high-risk and non-auto modes retain interactive cards; turbo keeps hard deny");
+  console.log("PASS ACP/pi host approvals: auto local operations resolve without cards; network/outside/high-risk and non-auto modes retain interactive cards; full access skips risk interception");
 
-  for (const provider of ["opencode", "pi"]) {
+  for (const provider of ["opencode", "pi", "codex"]) {
     if (provider === "pi") process.env.CLEF_C_SLOW_IDLE = "1";
     const id = await start(provider), pid = runtime.hosts()[id].cliPid;
     process.env.CLEF_FIXTURE_PROBE_DELAY_MS = "2000";
@@ -123,7 +123,8 @@ try {
   assert.equal(readFileSync(join(work, "changed.txt"), "utf8"), "after\nadded\n");
   await evaluate("document.querySelector('.diff-undo').click()"); await waitFor("document.getElementById('restore-confirm-dialog').open");
   await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-  await until(() => readFileSync(join(work, "changed.txt"), "utf8") === "before\n", "undo file restored"); await waitFor("document.querySelector('.turn-diff').open&&document.querySelector('.turn-diff').textContent.includes('已撤销')");
+  await until(() => { try { return readFileSync(join(work, "changed.txt"), "utf8") === "before\n"; } catch (e) { if (e.code === "ENOENT") return false; throw e; } }, "undo file restored"); // git restore replaces files (unlink + write)
+  await waitFor("document.querySelector('.turn-diff').open&&document.querySelector('.turn-diff').textContent.includes('已撤销')");
   assert.deepEqual(browser.exceptions, []); report.passed = true; writeFileSync(join(out, "selftest-checks.json"), JSON.stringify(report, null, 2) + "\n");
   console.log("PASS approval display and modal shade: actual command plus expandable raw prefix, visible light/dark overlay, backdrop cancels, Enter restores files and preserves expanded card");
 } finally {

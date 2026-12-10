@@ -70,7 +70,7 @@ try {
     store.appendEvent("recorded-client-fallback", { type: "turn_complete", turnId: "clef-first", status: "completed" });
     assert.deepEqual((await buildSingleDetail("recorded-client-fallback")).session.turns.map((t) => t.turnId), ["clef-first"], "client UUID fallback works when no turn.native was stored");
   } finally { descriptor.liveTimeline = readTimeline; }
-  const injected = await recorded("codex", "injection", { sessionId: recordedId }); assert(injected.ok);
+  const injected = await recorded("codex", "injection", { sessionId: recordedId, readOnly: true }); assert(injected.ok);
   await decide(recordedId, "deny");
   const steering = await submit(recordedId, "send", { prompt: "recorded steering" }); await receipt(recordedId, steering.clientMessageId);
   await until(() => live(recordedId)?.status === "completed", "recorded Codex steer");
@@ -118,19 +118,19 @@ try {
   assert.equal(journal(claudeId).turns.at(-1).commandType, "resume");
   assert(!journal(claudeId).commands.some((c) => ["rejected", "unknown"].includes(c.status)));
   assert(wire().filter((r) => r.sessionId === claudeId && r.direction === "in").some((r) => r.frame.type === "user" && JSON.stringify(r.frame).includes(commands.CONTINUE_PROMPT)));
-  for (const permissionMode of ["accept-edits", "read-only"]) {
-    const approval = await recorded("claude", "approval-allow", { permissionMode }); assert(approval.ok, approval.error);
+  for (const permissionMode of ["ask", "auto-review"]) {
+    const approval = await recorded("claude", "approval-allow", { permissionMode, readOnly: true }); assert(approval.ok, approval.error);
     await decide(approval.sessionId, "once"); await until(() => live(approval.sessionId)?.status === "completed", "git init accepted");
     assert.equal(journal(approval.sessionId).turns.at(-1).approvals[0].input.command, "git init");
   }
-  const deniedClaude = await recorded("claude", "approval-deny"); assert(deniedClaude.ok);
+  const deniedClaude = await recorded("claude", "approval-deny", { readOnly: true }); assert(deniedClaude.ok);
   await decide(deniedClaude.sessionId, "deny"); await until(() => live(deniedClaude.sessionId)?.status === "completed", "recorded Claude deny");
   console.log("PASS recorded stream-json: separate/coalesced injection results, same-process replay, accept-edits/readonly approvals and explicit denial");
   const { NativeTransport } = await import("../core/session-protocols.mjs");
-  const { evaluateHardDeny } = await import("../core/policy.mjs");
+  const { classifyToolOperation } = await import("../core/policy.mjs");
   const nativeApproval = JSON.parse(readFileSync(new URL("fixtures/native-protocol/codex-0.173.0-ocgo.json", import.meta.url))).frames.find((r) => r.frame.method === "item/commandExecution/requestApproval").frame.params;
-  assert(evaluateHardDeny("Bash", nativeApproval).allowed);
-  assert(!evaluateHardDeny("Bash", { ...nativeApproval, commandActions: [{ ...nativeApproval.commandActions[0], command: "git reset --hard" }] }).allowed, "shared hard deny also reads the native unwrapped commandActions");
+  assert(!classifyToolOperation("Bash", nativeApproval).risk);
+  assert(classifyToolOperation("Bash", { ...nativeApproval, commandActions: [{ ...nativeApproval.commandActions[0], command: "git reset --hard" }] }).risk, "shared hard deny also reads the native unwrapped commandActions");
   const fallbackTransport = Object.create(NativeTransport.prototype); let attempts = 0, replayText;
   Object.assign(fallbackTransport, { provider: "codex", threadId: "recorded", emit() {}, request: async (method, params) => {
     attempts++; if (!params.input.length) throw Object.assign(Error("no interrupted task"), { code: -32000 });
@@ -177,8 +177,11 @@ try {
     assert.equal((await buildSingleDetail(id)).session.pendingApprovals.length, 1);
     const allowed = await submit(id, "approve", { approvalId: request.approvalId, decision: "once" }); await receipt(id, allowed.clientMessageId);
     await until(() => live(id)?.status === "completed", "approval completion"); assert.equal(journal(id).turns.at(-1).approvals[0].decision, "once");
-    await complete(await start(provider, "DENY dangerous", { sessionId: id }));
-    const denied = journal(id).turns.at(-1).approvals[0]; assert.equal(denied.decision, "deny"); assert(denied.automatic);
+    const riskTurn=await start(provider,"DENY dangerous",{sessionId:id});
+    await until(()=>journal(id).turns.at(-1)?.approvals?.some(a=>a.status==="pending"),"risk card");
+    const risk=journal(id).turns.at(-1).approvals.find(a=>a.status==="pending");assert(risk.risk);
+    await submit(id,"approve",{approvalId:risk.approvalId,decision:"deny"});await complete(riskTurn);
+    const denied=journal(id).turns.at(-1).approvals[0];assert.equal(denied.decision,"deny");assert(!denied.automatic);
     for (const decision of ["session", "deny", "turbo"]) {
       const action = await start(provider, `APPROVE ${decision}`); assert(action.ok, action.error);
       await until(() => journal(action.sessionId).turns.at(-1)?.approvals?.some((a) => a.status === "pending"), `approval ${decision}`);
@@ -186,7 +189,7 @@ try {
       const answer = await submit(action.sessionId, "approve", { approvalId: request.approvalId, decision }); await receipt(action.sessionId, answer.clientMessageId);
       await until(() => live(action.sessionId)?.status === "completed", `approval ${decision} complete`);
       assert.equal(journal(action.sessionId).turns.at(-1).approvals[0].decision, decision);
-      assert.equal(store.getSessionMeta(action.sessionId).sessionPermissionMode, "auto");
+      assert.equal(store.getSessionMeta(action.sessionId).sessionPermissionMode, "ask");
       assert.equal(journal(action.sessionId).turns.at(-1).permissionEscalated === true, decision === "turbo");
       if (decision === "session") {
         remembered = action.sessionId;

@@ -64,8 +64,9 @@ try {
     await until(() => journal(id).turns.at(-1)?.approvals?.some((a) => a.status === "pending"), "approval card");
     const request = journal(id).turns.at(-1).approvals[0]; assert(!request.automatic);
     await submit(id, "approve", { approvalId: request.approvalId, decision: "once" }); await until(() => live(id)?.status === "completed", "approved");
-    await complete(await start(provider, "DENY hard command", { sessionId: id }));
-    assert.equal(journal(id).turns.at(-1).approvals[0].decision, "deny"); assert(journal(id).turns.at(-1).approvals[0].automatic);
+    assert((await start(provider,"DENY hard command",{sessionId:id})).ok);await until(()=>journal(id).turns.at(-1)?.approvals?.some(a=>a.status==="pending"),"risk confirmation");
+    const risk=journal(id).turns.at(-1).approvals.find(a=>a.status==="pending");assert(risk.risk);await submit(id,"approve",{approvalId:risk.approvalId,decision:"deny"});await until(()=>live(id)?.status==="completed","risk denied");
+    assert.equal(journal(id).turns.at(-1).approvals[0].decision,"deny");assert(!journal(id).turns.at(-1).approvals[0].automatic);
     const detail = (await buildSingleDetail(id)).session; assert.deepEqual(detail.contextUsage, { used: 86000, limit: 100000 });
     assert.equal(detail.capabilities.fork, provider !== "dsh"); assert.equal(detail.capabilities.steering, provider === "pi" ? "inject" : "queue");
     await shutdown();
@@ -76,7 +77,7 @@ try {
   const first = await complete(await start("opencode", "REPLAY first", { model: "deepseek-v4.1-flash" })), realId = first.sessionId;
   await complete(await start("opencode", "REPLAY next", { model: "deepseek-v4.1-flash", sessionId: realId }));
   for (const [name, decision] of [["approval-deny", "deny"], ["approval-allow", "once"]]) {
-    assert((await start("opencode", `REPLAY ${name}`, { sessionId: realId, model: "deepseek-v4.1-flash", permissionMode: "accept-edits" })).ok);
+    assert((await start("opencode", `REPLAY ${name}`, { sessionId: realId, model: "deepseek-v4.1-flash", permissionMode: "ask", readOnly: true })).ok);
     await until(() => journal(realId).turns.at(-1)?.approvals?.some((a) => a.status === "pending"), "real ACP permission");
     await submit(realId, "approve", { approvalId: journal(realId).turns.at(-1).approvals[0].approvalId, decision });
     await until(() => live(realId)?.status === "completed", "real ACP approval result");
@@ -173,7 +174,7 @@ try {
   process.env.CLEF_C_AUTH_REQUIRED = "1";
   const unavailable = await complete(await start("antigravity", "isolated authentication fallback"));
   assert.equal(store.getSessionMeta(unavailable.sessionId).capabilities.transport, "exec"); delete process.env.CLEF_C_AUTH_REQUIRED;
-  const noMode = await complete(await start("dsh", "readonly protocol fallback", { permissionMode: "read-only" }));
+  const noMode = await complete(await start("dsh", "readonly protocol fallback", { permissionMode: "ask", readOnly: true }));
   assert.equal(store.getSessionMeta(noMode.sessionId).capabilities.transport, "exec", "missing native permission mode must not silently ignore readonly");
   const proxyId = "proxy-c"; store.writeSettings({ customProviders: [{ id: proxyId, name: "ocgo", protocol: "openai-responses", enabled: true, residentSession: false, apiKey: "phase-c-fixture-key", baseUrl: "https://fixture.invalid/v1", defaultDriver: "opencode", models: [{ id: "fixture-model" }], modelProfiles: [{ id: "default", alias: "默认", model: "fixture-model", effort: "", permissionMode: "auto" }] }] });
   const optedOut = await complete(await start("opencode", "proxy opted out", { customProviderId: proxyId })); assert.equal(store.getSessionMeta(optedOut.sessionId).capabilities.transport, "exec");

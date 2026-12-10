@@ -38,7 +38,7 @@ try {
   assert(worker.startsWith("[执行规范]")); for (const part of ["[行为约束]", "[分析约束]", "工作任务"]) assert(worker.includes(part));
   console.log("PASS desktop prompts: writable/analysis master receives original words on every turn; read-only only adds its constraint; worker rules stay present");
 
-  const first = await post("/api/start", { provider: "codex", cwd: root, prompt: "第一轮\n桌面聊天", asMaster: true, permissionMode: "read-only" });
+  const first = await post("/api/start", { provider: "codex", cwd: root, prompt: "第一轮\n桌面聊天", asMaster: true, permissionMode: "ask", readOnly: true });
   await finished(first.sessionId);
   const firstMeta = store.getSessionMeta(first.sessionId); assert.equal(firstMeta.masterCaller, "desktop"); assert(firstMeta.runId); assert.equal(firstMeta.runTitle, "第一轮桌面聊天");
   const second = await post("/api/reply", { id: first.sessionId, prompt: "第二轮原话" }); await finished(second.sessionId);
@@ -71,9 +71,15 @@ try {
     assert.equal(child.masterSessionId, master.sessionId); assert.equal(child.parentSessionId, master.sessionId);
     assert.equal(child.runId, store.getSessionMeta(master.sessionId).runId); assert.equal(child.cwd, root);
     assert.equal(child.masterTitle, store.getSessionMeta(master.sessionId).title);
-    assert.equal(jsonLines(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl")).find((item) => item.session === master.sessionId).prompt, prompt);
+    const delivered = jsonLines(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl")).find((item) => item.session === master.sessionId).prompt;
+    if (["codex", "claude"].includes(provider)) assert.equal(delivered, prompt);
+    else {
+      assert(delivered.startsWith("[Clef 主会话规则]\n"));
+      assert.equal(delivered.split("[Clef 主会话规则]").length - 1, 1);
+      assert.equal(delivered.slice(delivered.indexOf("\n\n") + 2), prompt);
+    }
   }
-  console.log("PASS six master CLI/MCP transports: no injected prompt, correct identity, child association, cwd/title and run inheritance (Codex whitelist, pi plugin, dsh patch executed)");
+  console.log("PASS six master CLI/MCP transports: native instruction channels or one first-message prefix, original task intact, correct identity, child association and run inheritance");
 
   const repo = join(root, "Clef"), worktree = join(repo, ".clef/worktrees/x"); mkdirSync(repo);
   execFileSync("git", ["init", "-q", repo]); execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);

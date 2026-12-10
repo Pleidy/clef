@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { truncateText } from "../core/store-base.mjs";
-import { resolvePermissionMode } from "../core/permissions.mjs";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { bashPatterns, CLAUDE_WORKER_DISALLOWED_TOOLS } from "../core/policy.mjs";
@@ -220,7 +220,7 @@ export function buildCommand({
   }
 
   const permission = resolvePermissionMode({ permissionMode, readOnly });
-  if (permission === "read-only") {
+  if (readOnly === true) {
     args.push(
       "--mode",
       "plan",
@@ -228,7 +228,7 @@ export function buildCommand({
       "--settings",
       JSON.stringify({ permissions: { allow: AGY_READONLY_ALLOW } })
     );
-  } else if (permission === "turbo") {
+  } else if (permission === "full-access") {
     args.push("--dangerously-skip-permissions");
   } else {
     args.push(
@@ -236,7 +236,7 @@ export function buildCommand({
       "accept-edits",
       "--sandbox",
       "--settings",
-      JSON.stringify({ permissions: { allow: permission === "auto" ? ["write_file(*)", "command(*)"] : AGY_WRITABLE_ALLOW,
+      JSON.stringify({ permissions: { allow: ["write_file(*)", "command(*)"],
         deny: [...new Set(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).flatMap((pattern) => pattern.endsWith(" *") ? [pattern.slice(0, -2), pattern] : [pattern]))].map((pattern) => `command(${pattern})`) } })
     );
   }
@@ -253,7 +253,7 @@ export function buildCommand({
     env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
     model: resolved.model || null,
     effort: resolved.effort || (effort ? String(effort).trim().toLowerCase() : null),
-    sandbox: permission === "read-only" ? "read-only" : permission === "turbo" ? "bypassPermissions" : "accept-edits+sandbox",
+    sandbox: readOnly === true ? "read-only" : permission === "full-access" ? "bypassPermissions" : "accept-edits+sandbox",
   };
 }
 
@@ -563,10 +563,10 @@ export const descriptor = {
   install: CLI_INSTALL.antigravity, resolveBin: resolveAgyBin,
   id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#138a64", binEnv: "CLEF_AGY_BIN", binName: "agy",
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: [],
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+    permissionModes: PERMISSION_MODES },
   preflight: () => checkAgyVersion(),
   mergeUsage: (previous, raw) => ({ rawUsage: raw || previous?.rawUsage || null }),
   quota: () => {},

@@ -1,12 +1,14 @@
 /** Native, bidirectional transports. Wire names match the local CLI schemas. */
+import { codexApprovalPolicy, codexSandboxPolicy } from "./permissions.mjs";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_ROOT, atomicWriteJson } from "./store-base.mjs";
+import { APP_ROOT, atomicWriteJson, clefMcpEnv } from "./store-base.mjs";
 import { findCodexRolloutPath } from "../adapters/codex.mjs";
+import { cancelledInteraction, supportsSessionPersistence } from "./session-interactions.mjs";
 import { CONTINUE_PROMPT, persistentTransport } from "./session-runtime.mjs";
 import { reapSnapshot, signalSnapshot, snapshotDescendants } from "./process-tree.mjs";
 
@@ -14,22 +16,20 @@ export const nativeCapabilities = (descriptor, transport) => ({ ...descriptor.ca
 export const NATIVE_HANDSHAKE_TIMEOUT_MS = 60000;
 export const nativeIncompatible = (message) => Object.assign(Error(message), { nativeIncompatible: true });
 const handshakeRequest = (method) => /^(?:initialize|thread\/(?:start|resume|fork)|_?session\/(?:new|load|resume|fork|set_config_option|set_model|set_mode)|set_model|set_permission_mode|apply_flag_settings)$/.test(method);
-const permission = (mode) => ({ approvalPolicy: mode === "turbo" ? "never" : "on-request",
-  sandbox: mode === "turbo" ? "danger-full-access" : mode === "read-only" ? "read-only" : "workspace-write" });
-const sandboxPolicy = (mode) => mode === "turbo" ? { type: "dangerFullAccess" } : mode === "read-only" ? { type: "readOnly", networkAccess: true } : { type: "workspaceWrite", networkAccess: true };
-const claudeMode = (mode) => ({ auto: "auto", turbo: "bypassPermissions", "read-only": "plan", "accept-edits": "acceptEdits" })[mode];
+const permission = (job) => ({ approvalPolicy: codexApprovalPolicy(job.permissionMode, job.readOnly), approvalsReviewer: "user",
+  sandbox: job.readOnly ? "read-only" : job.permissionMode === "full-access" ? "danger-full-access" : "workspace-write" });
+const claudeMode = (job) => job.readOnly ? "plan" : job.permissionMode === "full-access" ? "bypassPermissions" : "default";
 
 export function persistentCommand(provider, spec, directory, job = {}) {
   const args = [...spec.args];
   if (provider === "opencode") {
     const config = JSON.parse(spec.env?.OPENCODE_CONFIG_CONTENT || "{}");
     if (job.model) config.model = job.customProviderId ? `clef-${job.customProviderId}/${job.model}` : job.model;
-    const rules = { "*": "ask", read: "allow", glob: "allow", grep: "allow", ...(job.permissionMode === "accept-edits" ? { edit: "allow" } : {}) };
+    const rules = job.permissionMode === "full-access" && !job.readOnly ? { "*": "allow" } : { "*": "ask", read: "allow", glob: "allow", grep: "allow" };
     config.permission = rules;
     for (const agent of Object.values(config.agent || {})) agent.permission = rules;
-    if (config.mcp?.clef) config.mcp.clef.environment = { ...config.mcp.clef.environment,
-      CLEF_HOME: process.env.CLEF_HOME || "", CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId,
-      CLEF_SESSION_HOST: "1", CLEF_HOST_GENERATION: process.env.CLEF_HOST_GENERATION || "", AGENT_BRIDGE_PORT: process.env.AGENT_BRIDGE_PORT || "43917" };
+    if (config.mcp?.clef) config.mcp.clef.environment = clefMcpEnv({ ...process.env, ...config.mcp.clef.environment,
+      CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId, CLEF_TURN_ID: job.turnId, CLEF_SESSION_HOST: "1", AGENT_BRIDGE_SESSION: job.sessionId });
     const env = { ...spec.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config), OPENCODE_PERMISSION: JSON.stringify(rules), OPENCODE_DISABLE_AUTOUPDATE: "true" };
     return { ...spec, args: ["acp", "--cwd", spec.cwd], env, transport: "acp", stdinText: null };
   }
@@ -47,17 +47,23 @@ export function persistentCommand(provider, spec, directory, job = {}) {
     const config = [];
     for (let i = 0; i < args.length - 1; i++) if (args[i] === "-c") {
       let value = args[++i];
-      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write\.)/.test(value)) continue;
-      if (value.startsWith("mcp_servers.clef.env_vars=")) value = value.replace(/\]$/, ',"CLEF_SESSION_HOST","CLEF_HOST_GENERATION"]');
+      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write\.|developer_instructions=)/.test(value)) continue;
       config.push("-c", value);
     }
     return { ...spec, args: ["app-server", "--stdio", ...config], stdinText: null };
   }
+  const settingsIndex = args.indexOf("--settings");
+  if (settingsIndex >= 0) {
+    const settings = JSON.parse(args[settingsIndex + 1]);
+    if (settings.hooks?.PreToolUse?.some(rule => rule.hooks?.some(hook => hook.command?.includes("/exec-permission-hook.mjs")))) delete settings.hooks;
+    args[settingsIndex + 1] = JSON.stringify(settings);
+  }
   const mcpIndex = args.indexOf("--mcp-config");
   if (mcpIndex >= 0) {
     const config = JSON.parse(readFileSync(args[mcpIndex + 1], "utf8"));
-    if (config.mcpServers?.clef) config.mcpServers.clef.env = { ...config.mcpServers.clef.env, CLEF_SESSION_HOST: "1", CLEF_HOST_GENERATION: process.env.CLEF_HOST_GENERATION,
-      CLEF_SESSION_ID: process.env.CLEF_SESSION_ID, CLEF_ROOT_ID: process.env.CLEF_ROOT_ID };
+    if (config.mcpServers?.clef) config.mcpServers.clef.env = clefMcpEnv({ ...process.env, ...config.mcpServers.clef.env, AGENT_BRIDGE_ROLE: job.role, AGENT_BRIDGE_SESSION: job.sessionId,
+      AGENT_BRIDGE_MASTER_SESSION: job.role === "master" ? job.sessionId : job.masterSessionId, CLEF_SESSION_HOST: "1",
+      CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId, CLEF_TURN_ID: job.turnId });
     const path = join(directory, "mcp.json"); atomicWriteJson(path, config, { mode: 0o600 }); args[mcpIndex + 1] = path;
   }
   return { ...spec, args: [...args, "--input-format", "stream-json", "--permission-prompt-tool", "stdio"], stdinText: null };
@@ -113,7 +119,7 @@ export class NativeTransport extends EventEmitter {
       const result = await this.request("initialize", { clientInfo: { name: "clef", version: "1" }, capabilities: { experimentalApi: true } });
       if (!result?.userAgent || !persistentTransport("codex", result.userAgent) || typeof result.platformOs !== "string" || typeof result.codexHome !== "string") throw nativeIncompatible("Codex app-server 握手版本或能力字段不兼容");
       await this.write({ method: "initialized" });
-      const params = { cwd: job.cwd, ...(job.model ? { model: job.model } : {}), ...permission(job.permissionMode) };
+      const params = { cwd: job.cwd, ...(job.model ? { model: job.model } : {}), ...(job.clefInstructions ? { developerInstructions: job.clefInstructions } : {}), ...permission(job), config: { sandbox_workspace_write: { network_access: job.permissionMode === "auto-review" } } };
       const method = job.mode === "fork" && job.nativeSessionId ? "thread/fork" : job.nativeSessionId ? "thread/resume" : "thread/start";
       const path = method === "thread/resume" && job.customProviderId ? findCodexRolloutPath(job.nativeSessionId) : null;
       const reply = await this.request(method, { ...params, ...(job.nativeSessionId ? { threadId: job.nativeSessionId } : {}), ...(path ? { path } : {}), ...(job.forkNativeTurnId ? { lastTurnId: job.forkNativeTurnId } : {}) });
@@ -137,6 +143,7 @@ export class NativeTransport extends EventEmitter {
       return;
     }
     if (this.provider === "claude") {
+      if (frame.type === "control_cancel_request") { this.emit("interaction-cancelled", frame.request_id); return; }
       if (frame.type === "system" && frame.subtype === "init") this.model = frame.model;
       if (frame.session_id) { this.threadId = frame.session_id; this.emit("native", this.threadId); }
       if (frame.type === "control_request") { this.emit("approval", { id: frame.request_id, method: frame.request?.subtype, params: frame.request || {} }); return; }
@@ -163,13 +170,14 @@ export class NativeTransport extends EventEmitter {
     }
     if (frame.id !== undefined && frame.method) { this.emit("approval", { id: frame.id, method: frame.method, params: frame.params || {} }); return; }
     const p = frame.params || {}, method = frame.method;
+    if (method === "serverRequest/resolved") { this.emit("interaction-cancelled", p.requestId); return; }
     if (method === "thread/status/changed") { this.state = p.status?.type || "unknown"; this.emit("state", this.state); }
     if (method === "turn/started") { this.turnId = p.turn?.id || this.turnId; this.state = "active"; this.emit("turn", { nativeTurnId: this.turnId }); }
     if (method === "item/agentMessage/delta") this.emit("event", { type: "stream_delta", textDelta: p.delta });
-    if (/^item\/reasoning\/.*Delta$/.test(method)) this.emit("event", { type: "stream_delta", thinkingDelta: p.delta });
+    if (/^item\/reasoning\/.*Delta$/.test(method)) this.emit("event", { type: "stream_delta", thinkingDelta: p.delta, thinkingId: p.itemId, sequence: p.sequenceNumber });
     if (method === "item/started" || method === "item/completed") {
       const it = p.item || {}, types = { commandExecution: "command_execution", fileChange: "file_change", agentMessage: "agent_message", mcpToolCall: "mcp_tool_call", webSearch: "web_search", imageView: "image_view" };
-      this.emit("output", { type: method.replace("/", "."), item: { ...it, type: types[it.type] || it.type, text: it.type === "reasoning" ? [...it.summary || [], ...it.content || []].join("\n") : it.text,
+      this.emit("output", { type: method.replace("/", "."), item: { ...it, type: types[it.type] || it.type, text: it.type === "reasoning" ? [...it.summary || [], ...it.content || []].map((part) => typeof part === "string" ? part : part.text || "").join("\n") : it.text,
         aggregated_output: it.aggregatedOutput, exit_code: it.exitCode } });
     }
     if (method === "thread/tokenUsage/updated") {
@@ -191,7 +199,7 @@ export class NativeTransport extends EventEmitter {
   }
   async configure(job) {
     if (this.provider !== "claude") return;
-    await this.request("set_permission_mode", { mode: claudeMode(job.permissionMode) });
+    await this.request("set_permission_mode", { mode: claudeMode(job) });
     await this.optionalRequest("set_model", { model: job.model || null }, "model");
     if (job.effort) await this.optionalRequest("apply_flag_settings", { settings: { effortLevel: job.effort } }, "effort");
     await this.optionalRequest("apply_flag_settings", { settings: { fastMode: !job.customProviderId && job.fast === true } }, "fast");
@@ -205,7 +213,7 @@ export class NativeTransport extends EventEmitter {
       } else {
         let reply;
         const params = { threadId: this.threadId, input, clientUserMessageId: nativeResume ? undefined : job.clientMessageId, ...(job.model ? { model: job.model } : {}), ...(job.effort && this.capabilities?.effort !== false ? { effort: job.effort } : {}),
-          ...(!job.customProviderId && this.capabilities?.fast !== false ? { serviceTier: job.fast ? "fast" : "default" } : {}), approvalPolicy: permission(job.permissionMode).approvalPolicy, sandboxPolicy: sandboxPolicy(job.permissionMode) };
+          ...(!job.customProviderId && this.capabilities?.fast !== false ? { serviceTier: job.fast ? "fast" : "default" } : {}), approvalPolicy: codexApprovalPolicy(job.permissionMode, job.readOnly), approvalsReviewer: "user", sandboxPolicy: codexSandboxPolicy(job.permissionMode, job.readOnly) };
         try {
           for (;;) {
             try { reply = await this.request("turn/start", params); break; }
@@ -263,9 +271,15 @@ export class NativeTransport extends EventEmitter {
     const allow = decision !== "deny", session = decision === "session";
     if (this.provider === "claude") return this.write({ type: "control_response", response: { subtype: "success", request_id: request.id,
       response: allow ? { behavior: "allow", updatedInput: request.params.input || {} } : { behavior: "deny", message: "用户或 Clef 权限策略拒绝此操作" } } });
-    const result = request.method === "item/permissions/requestApproval" ? { permissions: allow ? request.params.permissions : {}, scope: session ? "session" : "turn" }
+    const result = request.method === "mcpServer/elicitation/request" ? { action: allow ? "accept" : "decline", ...(session && supportsSessionPersistence(request) ? { _meta: { persist: "session" } } : {}) }
+      : request.method === "item/permissions/requestApproval" ? { permissions: allow ? request.params.permissions : {}, scope: session ? "session" : "turn" }
       : { decision: allow ? session ? "acceptForSession" : "accept" : "decline" };
     return this.write({ id: request.id, result });
+  }
+  cancelInteraction(request) { return this.write(cancelledInteraction(request, this.protocol)); }
+  respondInteraction(request, interaction, values, cancel = false) {
+    if (cancel) return this.cancelInteraction(request);
+    return this.write({ id: request.id, result: interaction.kind === "question" ? { answers: values } : { action: "accept", content: values } });
   }
   async close() {
     if (this.closed) return;

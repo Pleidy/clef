@@ -36,6 +36,7 @@ if (args[0] === "app-server" || args[0] === "acp" || args.includes("--permission
   process.on("SIGTERM", () => {}); process.on("SIGINT", () => {});
   setInterval(() => {}, 1000);
 } else {
+  if (process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS)));
   const provider = process.env.CLEF_FIXTURE_PROVIDER || (args.includes("--output-format") ? args.includes("--verbose") ? "claude" : "antigravity" : "codex");
   const session = process.env.AGENT_BRIDGE_SESSION;
   const emit = (value) => console.log(JSON.stringify(value));
@@ -47,7 +48,7 @@ if (args[0] === "app-server" || args[0] === "acp" || args.includes("--permission
     const fail = prompt.includes("FIXTURE_QUOTA") || prompt.includes("FIXTURE_SIGNED_OUT");
     // Echo the task, rather than turning the injected protocol example into a real question.
     let taskPrompt = prompt;
-    while (/^\[(执行规范|行为约束|分析约束|只读约束)\]/.test(taskPrompt)) {
+    while (/^\[(Clef 主会话规则|Clef 子会话规则|执行规范|行为约束|分析约束|只读约束)\]/.test(taskPrompt)) {
       const end = taskPrompt.indexOf("\n\n");
       if (end < 0) break;
       taskPrompt = taskPrompt.slice(end + 2);
@@ -74,7 +75,7 @@ if (args[0] === "app-server" || args[0] === "acp" || args.includes("--permission
       process.exit(fail ? 1 : 0);
     };
     if (prompt.includes("FIXTURE_SLOW_65")) { setTimeout(finish, 65000); return; }
-    if (prompt.startsWith("MASTER_DISPATCH_FIXTURE")) {
+    if (taskPrompt.startsWith("MASTER_DISPATCH_FIXTURE")) {
       void import("./master-cli.mjs").then(({ runMasterFixture }) => runMasterFixture({ provider, args, finish })).catch((error) => { console.error(error.stack); process.exit(1); });
       return;
     }

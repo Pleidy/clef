@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { collectTurnImages } from "./session-content.mjs";
 /**
  * 0-token waiter shared by:
  *  - Claude Code (`Bash` with `run_in_background: true`, `timeout: 7200000`, `--timeout 7000`)
@@ -208,6 +209,10 @@ function summarizeEntry(entry) {
   if (reply) {
     lines.push(`回复：\n${clip(reply, 1800, id)}`);
   }
+
+  const journalTurn = id && parseBridgeEventsIncremental(eventsPath(id)).turns.findLast(turn => expectedTurnId ? turn.turnId === expectedTurnId : true);
+  const images = collectTurnImages(journalTurn || lastTurn || {}, meta?.cwd);
+  if (images.some(image => image.path)) lines.push(`图片：\n${images.filter(image => image.path).map(image => image.path).join("\n")}`);
 
   const worktreeInfo = task?.worktree ? task : meta?.isolation;
   if (worktreeInfo?.worktree && existsSync(worktreeInfo.worktree)) {

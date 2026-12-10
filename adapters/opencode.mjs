@@ -1,32 +1,29 @@
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { join } from "node:path";
 import { resolvePermissionMode, PERMISSION_MODES } from "../core/permissions.mjs";
-import { APP_ROOT } from "../core/store-base.mjs";
+import { APP_ROOT, clefMcpEnv } from "../core/store-base.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
-import { CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS, CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
+import { CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const resolveOpenCodeBin = (context) => resolveCliBin("opencode", "CLEF_OPENCODE_BIN", context);
-export function permissionConfig(mode = "auto", version = "1.2.9") {
-  const bash = mode === "turbo" ? "allow" : {
-    "*": mode === "auto" ? "allow" : "deny",
-    ...(mode === "auto" ? {} : Object.fromEntries(bashPatterns(mode === "read-only" ? CLAUDE_READONLY_ALLOWED_TOOLS : CLAUDE_WORKER_ALLOWED_TOOLS).map((pattern) => [pattern, "allow"]))),
-    ...Object.fromEntries(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).map((pattern) => [pattern, "deny"])),
-  };
-  const rules = { "*": mode === "read-only" ? "deny" : "allow", read: "allow", glob: "allow", grep: "allow", bash,
-    edit: mode === "read-only" ? "deny" : "allow", external_directory: "allow", doom_loop: "allow" };
+export function permissionConfig(mode = "ask", version = "1.2.9") {
+  const full = mode === "full-access" || mode === "turbo", readonly = mode === "read-only", review = mode === "auto-review";
+  const rules = full ? { "*": "allow" } : { "*": "allow", read: "allow", glob: "allow", grep: "allow", edit: readonly ? "deny" : "allow",
+    external_directory: review ? "allow" : "ask", webfetch: review ? "allow" : "ask", websearch: review ? "allow" : "ask",
+    bash: { "*": readonly ? "ask" : "allow", ...Object.fromEntries(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).map((p) => [p,"ask"])),
+      ...(!review ? Object.fromEntries(["curl *","wget *","git fetch*","git pull*","git push*","git clone*","npm install*","npm ci*","pip install*"].map((p) => [p,"ask"])) : {}) } };
   if (Number(version.split(".")[0]) < 2) return rules;
-  return Object.entries(rules).flatMap(([action, value]) => typeof value === "string"
-    ? [{ action: action === "bash" ? "shell" : action, resource: "*", effect: value }]
-    : Object.entries(value).map(([resource, effect]) => ({ action: action === "bash" ? "shell" : action, resource, effect })));
+  return Object.entries(rules).flatMap(([action,value]) => typeof value === "string" ? [{ action: action === "bash" ? "shell" : action, resource: "*", effect: value }]
+    : Object.entries(value).map(([resource,effect]) => ({ action: action === "bash" ? "shell" : action, resource,effect })));
 }
 
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, cliVersion = "1.2.9" }) {
+export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, cliVersion = "1.2.9", mcpEnvironment = process.env }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly }), v2 = Number(cliVersion.split(".")[0]) >= 2;
-  const rules = permissionConfig(permission, cliVersion), agent = permission === "read-only" ? "plan" : "build";
+  const rules = permissionConfig(readOnly ? "read-only" : permission, cliVersion), agent = readOnly === true ? "plan" : "build";
   const clef = { type: "local", command: [process.execPath, join(APP_ROOT, "mcp/server.mjs")],
-    environment: { AGENT_BRIDGE_CALLER: "opencode", AGENT_BRIDGE_ROLE: role },
-    ...(v2 ? { disabled: permission === "read-only" || !allowMasterOrchestration, protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: permission !== "read-only" && allowMasterOrchestration, timeout: 43_200_000 }) };
+    environment: { ...clefMcpEnv(mcpEnvironment), AGENT_BRIDGE_CALLER: "opencode", AGENT_BRIDGE_ROLE: role },
+    ...(v2 ? { disabled: !allowMasterOrchestration, protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: allowMasterOrchestration, timeout: 43_200_000 }) };
   const config = v2 ? { permissions: rules, agents: { [agent]: { permissions: rules } }, mcp: { servers: { clef } } }
     : { permission: rules, agent: { [agent]: { permission: rules } }, mcp: { clef } };
   let selectedModel = model;
@@ -115,7 +112,7 @@ export const descriptor = {
   install: CLI_INSTALL.opencode, resolveBin: resolveOpenCodeBin,
   id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#8058c7", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
   successRule: "exitCode", interruptSignal: "SIGINT", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,

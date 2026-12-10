@@ -1,8 +1,10 @@
+import { contentImages } from "./session-content.mjs";
 /** ACP and pi RPC extend the same leased host and NDJSON transport as Codex/Claude. */
 import { NativeTransport, nativeIncompatible, NATIVE_HANDSHAKE_TIMEOUT_MS } from "./session-protocols.mjs";
-import { APP_ROOT } from "./store-base.mjs";
+import { APP_ROOT, clefMcpEnv } from "./store-base.mjs";
 import { join } from "node:path";
 import { CONTINUE_PROMPT } from "./session-runtime.mjs";
+import { mcpToolName } from "./session-interactions.mjs";
 
 const configChoices = (options = []) => options.flatMap((o) => o.options ? configChoices(o.options) : [o]);
 const effortAliases = { low: ["low", "低"], medium: ["medium", "normal", "中"], high: ["high", "高"], xhigh: ["xhigh", "extrahigh", "超高"], max: ["max", "最大"], minimal: ["minimal", "最低"], none: ["none", "off", "disabled", "关闭"] };
@@ -31,10 +33,10 @@ export class AcpTransport extends NativeTransport {
     this.capabilities = { transport: "acp", steering: "queue", interrupt: "native", resume: "replay", approvals: "interactive", fork: Boolean(sessionCaps.fork), rewind: false,
       compact: this.provider === "opencode" && /^1\.19\./.test(init.agentInfo.version || ""), contextUsage: false, imagePrompts: init.agentCapabilities.promptCapabilities?.image === true };
     this.embeddedContext = init.agentCapabilities.promptCapabilities?.embeddedContext === true;
-    const mcpServers = job.permissionMode === "read-only" || job.allowMasterOrchestration === false ? [] : [{ name: "clef", command: process.execPath, args: [join(APP_ROOT, "mcp/server.mjs")], env: Object.entries({
-      CLEF_HOME: process.env.CLEF_HOME || "", CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId, CLEF_SESSION_HOST: "1", CLEF_HOST_GENERATION: process.env.CLEF_HOST_GENERATION || "", AGENT_BRIDGE_ROLE: job.role, AGENT_BRIDGE_CALLER: job.provider,
-      AGENT_BRIDGE_PORT: process.env.AGENT_BRIDGE_PORT || "43917",
-    }).map(([name, value]) => ({ name, value: value || "" })) }];
+    const mcpServers = job.allowMasterOrchestration === false ? [] : [{ name: "clef", command: process.execPath, args: [join(APP_ROOT, "mcp/server.mjs")], env: Object.entries(clefMcpEnv({ ...process.env,
+      CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId, CLEF_TURN_ID: job.turnId, CLEF_SESSION_HOST: "1", AGENT_BRIDGE_ROLE: job.role, AGENT_BRIDGE_CALLER: job.provider,
+      AGENT_BRIDGE_SESSION: job.sessionId, AGENT_BRIDGE_MASTER_SESSION: job.role === "master" ? job.sessionId : job.masterSessionId,
+    })).map(([name, value]) => ({ name, value })) }];
     const params = { cwd: job.cwd, mcpServers };
     let method = job.nativeSessionId ? sessionCaps.resume ? "session/resume" : init.agentCapabilities.loadSession || init.agentCapabilities.load_session ? "session/load" : "" : "session/new";
     if (!method) throw nativeIncompatible("ACP 缺少原生上下文恢复能力，本会话使用 exec");
@@ -55,9 +57,11 @@ export class AcpTransport extends NativeTransport {
     if (frame.id !== undefined && !frame.method && response(this, frame, frame.result, frame.error)) return;
     if (frame.id !== undefined && frame.method === "session/request_permission") {
       const call = frame.params?.toolCall || {}, kind = call.kind;
-      this.emit("approval", { id: frame.id, method: frame.method, params: { ...frame.params, tool_name: ({ execute: "Bash", edit: "Edit", delete: "Edit", move: "Edit", read: "Read", search: "Grep", fetch: "Fetch" })[kind] || "Tool", input: call.rawInput || { description: call.title || "" } } }); return;
+      const name = call.toolName || call.name || call._meta?.toolName || call.title || "";
+      const mcp = mcpToolName(name, call._meta?.mcpServer || "");
+      this.emit("approval", { id: frame.id, method: frame.method, params: { ...frame.params, tool_name: mcp || ({ execute: "Bash", edit: "Edit", delete: "Edit", move: "Edit", read: "Read", search: "Grep", fetch: "Fetch" })[kind] || "Tool", input: call.rawInput || { description: call.title || "" } } }); return;
     }
-    if (frame.id !== undefined && frame.method) { void this.write({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "Client capability not advertised" } }); return; }
+    if (frame.id !== undefined && frame.method) { this.emit("approval", { id: frame.id, method: frame.method, params: frame.params || {} }); return; }
     if (frame.method !== "session/update") return;
     const update = frame.params?.update || {};
     if (update.sessionUpdate === "config_option_update") this.configOptions = update.configOptions || [];
@@ -69,11 +73,12 @@ export class AcpTransport extends NativeTransport {
     }
     if (!this.promptActive) return;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") { this.answer = (this.answer || "") + update.content.text; this.emit("event", { type: "stream_delta", textDelta: update.content.text }); }
-    if (update.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text") this.emit("event", { type: "stream_delta", thinkingDelta: update.content.text });
+    if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "image") this.emit("event", { type: "action", id: update.id || `image-${++this.sequence}`, kind: "imageView", label: "图片", images: contentImages([update.content]), status: "completed" });
+    if (update.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text") this.emit("event", { type: "stream_delta", thinkingDelta: update.content.text, thinkingId: update.id || update.messageId });
     if (["tool_call", "tool_call_update"].includes(update.sessionUpdate)) {
       const item = { ...this.tools?.get(update.toolCallId), ...update }; this.tools?.set(item.toolCallId, item);
       this.emit("event", { type: "action", id: item.toolCallId, kind: item.kind === "execute" ? "commandExecution" : item.kind === "edit" ? "fileChange" : "toolCall", label: item.title || "工具调用",
-        detail: JSON.stringify(item.rawInput || {}), status: item.status === "failed" ? "error" : item.status === "completed" ? "completed" : "running", output: (item.content || []).map((c) => c.content?.text || c.text || "").join("\n") });
+        images: contentImages((item.content || []).map((c) => c.content || c)), detail: JSON.stringify(item.rawInput || {}), status: item.status === "failed" ? "error" : item.status === "completed" ? "completed" : "running", output: (item.content || []).map((c) => c.content?.text || c.text || "").join("\n") });
     }
   }
   async configure(job) {
@@ -92,8 +97,8 @@ export class AcpTransport extends NativeTransport {
       const selected = choices.find((o) => effortKey(o.value) === effortKey(job.effort) || effortKey(o.name) === effortKey(job.effort));
       if (selected) await this.optionalRequest("session/set_config_option", { sessionId: this.threadId, configId: effort.id, value: selected.value }, "effort");
     }
-    if (this.provider !== "opencode" && ["read-only", "accept-edits"].includes(job.permissionMode)) {
-      const modeId = job.permissionMode === "read-only" ? "plan" : "accept-edits", mode = this.configOptions?.find((o) => o.id === "mode" || o.category === "mode");
+    if (this.provider !== "opencode" && job.readOnly) {
+      const modeId = "plan", mode = this.configOptions?.find((o) => o.id === "mode" || o.category === "mode");
       if (mode?.options?.some((o) => o.value === modeId)) await this.request("session/set_config_option", { sessionId: this.threadId, configId: mode.id, value: modeId });
       else if (this.modes?.availableModes?.some((o) => o.id === modeId)) await this.request("session/set_mode", { sessionId: this.threadId, modeId });
       else throw nativeIncompatible("ACP 未提供所选权限模式，本会话使用 exec");
@@ -138,7 +143,7 @@ export class RpcTransport extends NativeTransport {
     if (frame.type === "extension_ui_request") {
       let input; try { input = JSON.parse(frame.title || ""); } catch {}
       if (input?.clefApproval) this.emit("approval", { id: frame.id, method: "pi/requestApproval", params: { tool_name: input.toolName, input: input.input, options: frame.options } });
-      else if (["select", "confirm", "input", "editor"].includes(frame.method)) void this.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
+      else this.emit("approval", { id: frame.id, method: `pi/ui/${frame.method}`, params: {} });
       return;
     }
     this.emit("output", frame);

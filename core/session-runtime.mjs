@@ -18,11 +18,28 @@ export function hostPaths(id) {
   return { dir, lease: join(dir, "lease.json"), inbox: join(dir, "inbox.jsonl"), job: join(dir, "job.json"), control: join(dir, "control.jsonl") };
 }
 export function readLease(id) { return readJsonSafe(hostPaths(id).lease, null); }
+// Mailbox delivery trusts the host's fenced registration, not a synchronous ps
+// probe. This never authorizes signals; those still verify the process command.
+export const hasResidentLease = (lease, entry) => lease?.owner === "chat" && entry?.status === "resident" && entry.requestedClose !== true &&
+  lease.pid === entry.pid && lease.generation === entry.generation && isPidAlive(lease.pid);
+const hostIdentityCache = new Map();
 export function isHostPid(pid, id = "") {
-  if (!isPidAlive(pid)) return false;
+  const key = `${pid}:${id}`;
+  if (!isPidAlive(pid)) { hostIdentityCache.delete(key); return false; }
+  const lease = id ? readLease(id) : null;
+  const signature = lease?.pid === pid ? `${lease.generation}:${lease.owner}:${lease.acquiredAtMs}` : "";
+  const cached = hostIdentityCache.get(key), now = Date.now();
+  // As for worker identity checks, reuse only a positive process match. The
+  // live PID and lease are read each time; handover/generation changes recheck ps.
+  if (signature && cached?.signature === signature && now - cached.at < 5000) return true;
   try {
     const command = execFileSync(process.env.CLEF_PS_BIN || "ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return command.includes("/session-host.mjs ") && (!id || command.includes(` ${id}`));
+    const alive = command.includes("/session-host.mjs ") && (!id || command.includes(` ${id}`));
+    if (alive && signature) {
+      if (hostIdentityCache.size >= 1024) hostIdentityCache.delete(hostIdentityCache.keys().next().value);
+      hostIdentityCache.set(key, { signature, at: now });
+    } else hostIdentityCache.delete(key);
+    return alive;
   } catch { return false; }
 }
 export function isNativeSessionPid(pid, nativeSessionId) {
@@ -151,7 +168,7 @@ export function spawnSessionHost(job, { recover = false, expectedHost = null } =
     if (lease?.owner === "terminal") throw Error("会话正在终端接管；退出终端会话后即可继续");
     atomicWriteJson(paths.job, job, { mode: 0o600 });
     if (!recover) appendFileSync(paths.inbox, JSON.stringify(job) + "\n", { mode: 0o600 });
-    if (isHostPid(entry?.pid, job.sessionId)) {
+    if (hasResidentLease(lease, entry) || isHostPid(entry?.pid, job.sessionId)) {
       updateHost(job.sessionId, { requestedClose: false, lastUsedAtMs: Date.now() });
       return entry.pid;
     }

@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { interactionScenario } from "./interaction-scenario.mjs";
 const provider = process.env.CLEF_NATIVE_PROVIDER, root = process.env.CLEF_FIXTURE_DIR, sessionId = process.env.CLEF_SESSION_ID;
 if (process.env.CLEF_C_FAIL_START_ONCE && !existsSync(join(root, `${sessionId}.failed-start`))) { writeFileSync(join(root, `${sessionId}.failed-start`), "1"); process.exit(7); }
 const contract = JSON.parse(readFileSync(new URL("native-protocol/phase-c-contracts.json", import.meta.url)));
@@ -27,6 +28,7 @@ function replay(frame) {
 }
 const option = (id) => ({ id, name: id, type: "select", currentValue: id === "model" ? "fixture-model" : "low", options: [{ value: "fixture-model", name: "fixture-model" }, { value: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash" }, { value: "low", name: "low" }] });
 const update = (data) => emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: nativeId, update: data } });
+const interactions = interactionScenario({ provider, emit, complete, thread: () => nativeId, turn: () => "interaction-turn" });
 function complete() {
   clearTimeout(timer); active = false;
   if (provider === "pi") { for (const frame of contract.rpcEvents.slice(1)) emit(frame); }
@@ -35,6 +37,7 @@ function complete() {
 function start(message) {
   active = true; text = message;
   if (provider === "pi") emit(contract.rpcEvents[0]);
+  if (interactions) { interactions.start(); return; }
   if (text.includes("WRITE")) {
     writeFileSync(join(process.cwd(), "changed.txt"), text.includes("LONG_DIFF") ? Array.from({ length: 100 }, (_, i) => `added ${i}`).join("\n") + "\n" : "after\nadded\n"); writeFileSync(join(process.cwd(), "new.txt"), "new\n");
     mkdirSync(join(process.cwd(), ".omo/run-continuation"), { recursive: true }); writeFileSync(join(process.cwd(), ".omo/run-continuation/runtime.json"), '{"runtime":true}\n');
@@ -53,6 +56,7 @@ function start(message) {
 }
 createInterface({ input: process.stdin }).on("line", (line) => {
   const f = JSON.parse(line); record("in", f);
+  if (interactions?.receive(f)) return;
   if (process.env.CLEF_C_RECORDED === "1" && provider === "opencode") {
     if (cursor < tape.length && replay(f)) return;
     if (f.method === "session/prompt") {
@@ -96,7 +100,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (["session/resume", "session/load"].includes(method)) nativeId = f.params.sessionId;
       if (process.env.CLEF_C_RECORDED === "1") reply({ sessionId: nativeId, configOptions: [{ ...option("model"), options: [{ value: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash" }] }] });
       else if (process.env.CLEF_C_SLOW_HANDSHAKE) setTimeout(() => reply({ sessionId: nativeId, configOptions: [option("model"), option("reasoning_effort")] }), 6500);
-      else reply({ sessionId: nativeId, configOptions: [option("model"), ...(process.env.CLEF_C_NO_EFFORT ? [] : [option("reasoning_effort")])] });
+      else reply({ sessionId: nativeId, configOptions: [option("model"), ...(process.env.CLEF_C_NO_EFFORT ? [] : [option("reasoning_effort")]), ...(interactions ? [{ id: "mode", type: "select", currentValue: "default", options: ["plan", "accept-edits", "default"].map((value) => ({ value, name: value })) }] : [])] });
     } else if (method === "session/set_config_option" || method === "session/set_model") reply({});
     else if (method === "session/prompt") { promptId = f.id; start(f.params.prompt.map((p) => p.text).join("")); }
     else if (method === "session/cancel") complete();

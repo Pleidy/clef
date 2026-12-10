@@ -34,14 +34,14 @@ const snapshotHash = (result) => {
   return createHash("sha256").update(snapshot).digest("hex");
 };
 for (const provider of ["codex", "claude", "antigravity"]) {
-  for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
+  for (const permissionMode of ["read-only", "ask", "auto-review", "full-access"]) {
     for (const mode of ["new", "resume", "fork"]) {
       for (const role of ["master", "worker"]) {
         for (const auth of provider === "claude" ? ["native", "custom", "oauth"] : provider === "codex" ? ["native", "custom"] : ["native"]) {
           const custom = { id: "fixture-provider", protocol: provider === "codex" ? "openai-responses" : "anthropic", baseUrl: "https://fixture.invalid", apiKey: "fixture-key" };
           const settings = { providers: { claude: { authMode: auth === "oauth" ? "oauth" : "native_env", proxyGuard: { enabled: false } } }, customProviders: [custom] };
           const result = await prepareWorkerCommand(registry.getAdapter(provider), {
-            provider, permissionMode, mode, role, cwd: root, prompt: "fixture prompt", title: "fixture title",
+            provider, permissionMode, readOnly: permissionMode === "read-only", mode, role, cwd: root, prompt: "fixture prompt", title: "fixture title",
             nativeSessionId: "fixture-session", model: "fixture-model", effort: "high", allowMcp: ["fixture", "clef"],
             customProviderId: auth === "custom" ? custom.id : "",
           }, {
@@ -96,7 +96,7 @@ for (const [id, signal, success, wait, fork, streaming, protocols] of [
   const d = registry.getDescriptor(id);
   assert.equal(d.interruptSignal, signal); assert.equal(d.successRule, success);
   assert.equal(d.callerWaitStrategy, wait); assert.equal(d.capabilities.fork, fork);
-  assert.equal(d.capabilities.streaming, streaming); assert.equal(d.defaults.permissionMode, "auto");
+  assert.equal(d.capabilities.streaming, streaming); assert.equal(d.defaults.permissionMode, "ask");
   assert.deepEqual(d.customProtocols, protocols);
 }
 assert.equal(registry.normalizeProvider(" AGY "), "antigravity");

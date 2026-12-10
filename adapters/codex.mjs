@@ -1,3 +1,4 @@
+import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { readFile } from "node:fs/promises";
 /**
@@ -20,8 +21,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { resolvePermissionMode } from "../core/permissions.mjs";
-import { APP_ROOT, normalizeProviderBaseUrl, configWritePath } from "../core/store-base.mjs";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
+import { APP_ROOT, normalizeProviderBaseUrl, configWritePath, clefMcpEnv } from "../core/store-base.mjs";
 import { basename, dirname, join, relative } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
@@ -127,45 +128,49 @@ export function buildCommand({
   allowMcp = [],
   role = "worker",
   selfContainedMcp = false,
+  mcpEnvironment = process.env,
+  clefInstructions = "",
 }) {
   const bin = resolveCodexBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly, sandbox });
-  const sb = permission === "read-only" ? "read-only" : permission === "turbo" ? "danger-full-access" : "workspace-write";
+  const sb = readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const usedModel = model;
   const usedEffort = effort;
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
   const codexHome = customProvider ? ensureApiKeyCodexHome(nativeSessionId) : ensureBridgeCodexHome();
+  const mcpEnvVars = `mcp_servers.clef.env_vars=${JSON.stringify(Object.keys(clefMcpEnv({ ...mcpEnvironment, AGENT_BRIDGE_ROLE: role, CODEX_HOME: codexHome })))}`;
 
   void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
-  const isMaster = allowMasterOrchestration && role === "master" && permission !== "read-only";
-  const isWorkerMcp = allowMasterOrchestration && role === "worker" && permission !== "read-only";
+  const isMaster = allowMasterOrchestration && role === "master";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker";
   const disableFlags = ["-c", 'mcp_servers.agent-bridge.command="node"', "-c", "mcp_servers.agent-bridge.enabled=false"];
-  if (permission === "read-only" || !allowMasterOrchestration) disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
+  if (!allowMasterOrchestration) disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
   if (isMaster) {
     // Detached execution opts in; keep the legacy command-builder argv contract.
     if (selfContainedMcp) disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
       "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
       "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
       "-c", "mcp_servers.clef.tool_timeout_sec=43200");
-    disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]');
+    disableFlags.push("-c", mcpEnvVars);
   }
 
   if (isWorkerMcp) {
     disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
       "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
       "-c", 'mcp_servers.clef.env={AGENT_BRIDGE_CALLER="codex",AGENT_BRIDGE_ROLE="worker"}',
-      "-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]',
+      "-c", mcpEnvVars,
       "-c", "mcp_servers.clef.tool_timeout_sec=43200");
   }
 
   const commonOpts = [
     "--json",
     "--skip-git-repo-check",
+    ...(clefInstructions ? ["-c", `developer_instructions=${tomlString(clefInstructions)}`] : []),
     ...(!customProvider ? ["-c", `service_tier=${tomlString(fast ? "fast" : "default")}`] : []),
     ...disableFlags,
-    ...(permission === "turbo" ? ["--dangerously-bypass-approvals-and-sandbox"] : [
+    ...(permission === "full-access" && !readOnly ? ["--dangerously-bypass-approvals-and-sandbox"] : [
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',
-      ...(sb === "workspace-write" ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
+      ...(sb === "workspace-write" ? ["-c", `sandbox_workspace_write.network_access=${permission === "auto-review"}`] : []),
     ]),
     ...(customProvider ? ["-c", "features.apps=false", ...customProviderConfig(customProvider)] : []),
     ...(usedModel ? ["-m", usedModel] : []),
@@ -204,6 +209,13 @@ export function parseStreamLine(raw, ctx) {
     return out;
   }
 
+  if (["item.started", "item.completed"].includes(raw.type) && ["imageGeneration", "ImageGeneration", "image_generation"].includes(raw.item?.type)) {
+    const it = raw.item, path = cleanImagePath(it.savedPath || it.saved_path || "");
+    const result = it.result && !path ? { dataUrl: it.result.startsWith("data:") ? it.result : `data:image/png;base64,${it.result}` } : undefined;
+    out.push({ type: "action", id: it.id, kind: "imageGeneration", label: raw.type === "item.started" ? "正在生成图片" : it.failure ? "图片生成失败" : "图片已生成",
+      imagePath: path, image: result, revisedPrompt: it.revisedPrompt || it.revised_prompt || "", detail: path || (it.fileId ? "执行端仅返回附件标识，未提供可预览图片" : ""), status: it.failure ? "error" : raw.type === "item.started" ? "running" : "completed" });
+    return out;
+  }
   if (raw.type === "item.started" && raw.item) {
     const it = raw.item;
     if (it.type === "command_execution") {
@@ -277,6 +289,7 @@ export function parseStreamLine(raw, ctx) {
         kind: "toolCall",
         label: `调用工具: ${it.server || ""}${it.server && it.tool ? "." : ""}${it.tool || "tool"}`,
         detail: it.arguments ? JSON.stringify(it.arguments) : "",
+        images: contentImages(it.result?.content || it.content || []),
         status: it.error ? "error" : "completed",
       });
     } else if (it.type === "web_search") {
@@ -288,7 +301,7 @@ export function parseStreamLine(raw, ctx) {
         detail: it.query || "",
         status: "completed",
       });
-    } else if (it.type === "image_view" || it.type === "ImageView") {
+    } else if (it.type === "image_view" || it.type === "ImageView" || it.type === "imageView") {
       const imgPath = cleanImagePath(it.path || it.image_path || it.url || "");
       if (imgPath) {
         out.push({
@@ -523,6 +536,9 @@ function applyRolloutRecord(entry, rec) {
           if (!t.userMessage) t.userMessage = truncateText(text, 6000);
           else t.steps.push({ id: item.id || `ur-${t.steps.length}`, kind: "userReply", detail: truncateText(text, 6000), images: imgs.length ? imgs : undefined, completedAtMs: completedMs, status: "completed" });
         }
+      } else if (["imageGeneration", "ImageGeneration", "image_generation"].includes(item.type)) {
+        const generated = parseStreamLine({ type: "item.completed", item }, {}).find(event => event.kind === "imageGeneration");
+        if (generated) { t.steps.push({ ...generated, completedAtMs: completedMs, durationMs: dur }); if (generated.imagePath) entry.referencedImages.add(generated.imagePath); }
       } else if (item.type === "ImageView" || item.type === "imageView") {
         const imgPath = cleanImagePath(item.path || item.image_path || item.url || "");
         if (imgPath) {
@@ -854,11 +870,11 @@ export const descriptor = {
   id: "codex", order: 10, aliases: [], label: "Codex", color: "#2563eb", binEnv: "CLEF_CODEX_BIN", binName: "codex",
   catalog: { models: ["", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
     efforts: ["", "low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: DEFAULT_CODEX_MODEL, defaultEffort: DEFAULT_CODEX_EFFORT },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
   customProtocols: ["openai-responses"],
   residentTransport: "app-server",
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+    permissionModes: PERMISSION_MODES },
   liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
   preflight, prepareEnv,
   normalizeUsage,

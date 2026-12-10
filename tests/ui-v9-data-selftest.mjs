@@ -34,16 +34,16 @@ const legacy = { providers: {
 const migrated = store.normalizeSettings(legacy);
 assert.equal(migrated.providers.codex.modelProfiles.length, 1);
 for (const id of ["claude", "antigravity"]) assert.deepEqual(migrated.providers[id].modelProfiles.map((p) => [p.id, p.alias]), [["default", "默认"], ["deep", "深度"]]);
-assert(migrated.providers.claude.modelProfiles.every((p) => p.permissionMode === "read-only" && p.guardrails.text === "旧规则" && !p.guardrails.enabled));
+assert(migrated.providers.claude.modelProfiles.every((p) => p.permissionMode === "ask" && p.guardrails.text === "旧规则" && !p.guardrails.enabled));
 for (const p of Object.values(migrated.providers)) { assert(!Object.hasOwn(p, "binPath")); assert(!Object.hasOwn(p, "defaultCwd")); }
-assert.deepEqual(migrated.customProviders[0].modelProfiles.map((p) => [p.model, p.effort, p.permissionMode, p.guardrails.text]), [["proxy-model", "", "turbo", ""], ["", "", "turbo", ""]]);
+assert.deepEqual(migrated.customProviders[0].modelProfiles.map((p) => [p.model, p.effort, p.permissionMode, p.guardrails.text]), [["proxy-model", "", "full-access", ""], ["", "", "full-access", ""]]);
 assert.deepEqual(migrated.customProviders[0].models, [{ id: "proxy-model", label: "proxy-model", contextWindow: null, efforts: [] }]);
 assert.equal(migrated.customProviders[0].enabled, true);
 assert.deepEqual(store.normalizeSettings(migrated), migrated);
 assert(store.normalizeSettings({ ...legacy, customProviders: [{ ...legacy.customProviders[0], modelProfiles: presets }] }).customProviders[0].modelProfiles.every((p) => p.fast === false));
 assert(!JSON.stringify(store.sanitizeSettingsForPublic(migrated)).includes("fixture-only-key"));
 const path = join(root, "migration.json"); writeFileSync(path, JSON.stringify(legacy));
-const before = readFileSync(path, "utf8"); store.readSettings(path); assert.equal(readFileSync(path, "utf8"), before, "migration read does not write already-enabled legacy settings");
+store.readSettings(path); assert.equal(JSON.parse(readFileSync(path,"utf8")).permissionVersion,3); const before=readFileSync(path,"utf8");store.readSettings(path);assert.equal(readFileSync(path,"utf8"),before,"permission migration persists once, subsequent reads do not write");
 console.log("PASS v9 migration: legacy tiers/top-level, shared constraints, independent proxy values/empty strings, model records, stable ids and idempotency");
 
 let settings = store.writeSettings({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true, modelProfiles: presets }])) });
@@ -58,7 +58,7 @@ assert.equal(resolve({ modelProfile: "编排模型", model: "", effort: "", fast
 const prior = { provider: "codex", sessionRole: "master", ...resolve({ modelProfile: "编排模型" }), requestedModel: "override-model", requestedEffort: "max", permissionMode: "turbo" };
 const edited = structuredClone(settings); edited.providers.codex.modelProfiles = [profile("default", "默认", "changed-default", "low")];
 const retained = runner.resolveSessionOptions({}, { settings: edited, existing: prior });
-assert.equal(retained.model, "override-model"); assert.equal(retained.effort, "max"); assert.equal(retained.fast, true); assert.equal(retained.permissionMode, "turbo"); assert.equal(retained.modelProfileId, "orchestrator");
+assert.equal(retained.model, "override-model"); assert.equal(retained.effort, "max"); assert.equal(retained.fast, true); assert.equal(retained.permissionMode, "full-access"); assert.equal(retained.modelProfileId, "orchestrator");
 assert.deepEqual(retained.guardrails, prior.guardrails);
 assert.equal(runner.resolveSessionOptions({ modelTier: "deep" }, { settings: edited, existing: prior }).model, "changed-default");
 assert.throws(() => resolve({ modelProfile: "不存在" }), /可用别名.*编排模型/);
@@ -71,15 +71,15 @@ assert(JSON.parse(readFileSync(store.SETTINGS_FILE, "utf8")).customProviders[0].
 assert.equal(resolve({ customProviderId: "proxy", modelProfile: "编排模型", fast: true }).fast, false);
 assert.equal(resolve({ fast: true }, { ...prior, customProviderId: "proxy", fast: true }).fast, false);
 settings.providers.codex.modelProfiles[0].permissionMode = "read-only";
-assert.equal(resolve({ customProviderId: "proxy" }).permissionMode, "accept-edits");
+assert.equal(resolve({ customProviderId: "proxy" }).permissionMode, "ask");
 settings.customProviders[0].enabled = false;
 assert.throws(() => resolve({ customProviderId: "proxy" }), /尚未启用/);
-assert.equal(resolve({}, { ...prior, customProviderId: "proxy" }).permissionMode, "turbo");
+assert.equal(resolve({}, { ...prior, customProviderId: "proxy" }).permissionMode, "full-access");
 settings.customProviders[0].enabled = true;
 assert.equal(resolve({ provider: "opencode", customProviderId: "proxy" }).provider, "opencode");
 const independentNew = store.writeSettings({ providers: { codex: { enabled: true, permissionMode: "turbo" } },
   customProviders: [{ id: "new-proxy", name: "新建代理端", protocol: "openai-responses", defaultDriver: "codex", baseUrl: "https://fixture.invalid", apiKey: "fixture-new-proxy" }] }, join(root, "new-proxy.json"));
-assert.equal(independentNew.customProviders[0].modelProfiles[0].permissionMode, "auto", "new proxy defaults do not inherit the driver permission");
+assert.equal(independentNew.customProviders[0].modelProfiles[0].permissionMode, "ask", "new proxy defaults do not inherit the driver permission");
 console.log("PASS v9 resolver: alias/tier precedence, explicit empty/false, profile reset, immutable resume, enabled state and alternate compatible drivers");
 
 const proxyId = "11111111-1111-4111-8111-111111111111";
@@ -259,7 +259,7 @@ try {
   assert.equal(detail.modelProfileId, "orchestrator"); assert.equal(detail.fast, true);
   assert.equal(detail.turns.at(-1).fast, true); assert.equal(detail.turns.at(-1).modelProfileId, "orchestrator");
   const events = readFileSync(store.eventsPath(started.sessionId), "utf8").split("\n").filter(Boolean).map(JSON.parse).filter((e) => e.type === "turn_start");
-  assert.equal(events.at(-1).modelProfileId, "orchestrator"); assert.equal(events.at(-1).permissionMode, "turbo"); assert.equal(events.at(-1).fast, true);
+  assert.equal(events.at(-1).modelProfileId, "orchestrator"); assert.equal(events.at(-1).permissionMode, "full-access"); assert.equal(events.at(-1).fast, true);
   const immediate = await runner.startWorkerSession({ provider: "codex", role: "master", cwd: root, prompt: "FIXTURE_GATE v9 立即重发" }); assert(immediate.ok, immediate.error);
   await until(() => store.readLiveState(immediate.sessionId)?.status === "running", "immediate running");
   await runner.queueSessionMessage({ sessionId: immediate.sessionId, prompt: "立即重发新参数", immediate: true, model: "immediate-model", effort: "high", permissionMode: "turbo", fast: true });

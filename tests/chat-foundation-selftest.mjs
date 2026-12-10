@@ -114,7 +114,7 @@ try {
   event(stateId, "action", { turnId: "state-turn", id: "real-action", kind: "commandExecution", label: "node fixture.mjs", status: "running" });
   assert.equal((await buildSingleDetail(stateId)).session.currentStep.kind, "commandExecution");
   event(stateId, "action", { turnId: "state-turn", id: "real-action", kind: "commandExecution", label: "node fixture.mjs", status: "completed" });
-  assert.equal((await buildSingleDetail(stateId)).session.currentStep.kind, "thinking", "tool completion changes the phase immediately; no 10s retention timer");
+  assert.equal((await buildSingleDetail(stateId)).session.currentStep.kind, "running", "tool completion changes the phase immediately to in-progress (not thinking); no 10s retention timer");
   store.writeLiveState(stateId, { ...store.readLiveState(stateId), status: "completed" }); store.upsertSessionMeta(stateId, { status: "completed" });
 
   const initial = (await post("/api/start", { provider: "codex", prompt: "foundation initial", cwd: root, asMaster: true })).data;
@@ -230,10 +230,10 @@ try {
   }
   const retryId = "native-resume", retryTurn = journal(retryId).turns.at(-1).turnId;
   await send(retryId, "turbo-retry", "send", { retryTurnId: retryTurn }); await completedCommand(retryId, "turbo-retry");
-  assert.equal(journal(retryId).turns.at(-1).permissionMode, "turbo"); assert.equal(store.getSessionMeta(retryId).sessionPermissionMode, "auto");
+  assert.equal(journal(retryId).turns.at(-1).permissionMode, "full-access"); assert.equal(store.getSessionMeta(retryId).sessionPermissionMode, "ask");
   assert.equal(journal(retryId).turns.at(-1).permissionOverrideOnce, true);
   await send(retryId, "normal-after-turbo", "send", { prompt: "normal next turn" }); await completedCommand(retryId, "normal-after-turbo");
-  assert.equal(journal(retryId).turns.at(-1).permissionMode, "auto");
+  assert.equal(journal(retryId).turns.at(-1).permissionMode, "ask");
   console.log("PASS resume/escalation: native replay, original-prompt replay without native id, resume tag, one-turn turbo and restored automatic permission");
 
   const descriptor = getDescriptor("codex"), realTimeline = descriptor.liveTimeline, historical = "native-prefix";

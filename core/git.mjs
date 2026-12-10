@@ -25,7 +25,21 @@ export function gitExecutable() {
     try { realBin = realpathSync(bin); } catch {}
     if (examined.has(realBin)) continue;
     examined.add(realBin);
-    if (gitReady(realBin)) return available = bin;
+    let developer = "";
+    if (gitReady(realBin, (command, args, options) => {
+      const output = execFileSync(command, args, { ...options, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      developer = typeof output === "string" ? output.trim() : "";
+      return output;
+    })) {
+      // /usr/bin/git is Apple's launcher. Use the installed binary already
+      // located by the CLT check instead of repeating launcher startup for
+      // every command in a bounded shadow snapshot.
+      if (process.platform === "darwin" && realBin === "/usr/bin/git" && developer) {
+        const native = join(developer, "usr/bin/git");
+        if (executableExists(native)) return available = native;
+      }
+      return available = bin;
+    }
   }
   return available = "";
 }
