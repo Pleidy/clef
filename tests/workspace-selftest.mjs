@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
@@ -47,28 +48,53 @@ const seedWaiting = ({ masterSessionId = "", riskLevel = "normal", deliveredAtMs
   const questionInfo = { waitingInput: true, question: "Continue?", options: ["yes", "no"], riskLevel, ...(deliveredAtMs ? { deliveredAtMs } : {}) };
   const meta = { provider: "codex", cwd: root, status: "waiting_input", masterSessionId, activeTurnId: turnId, ...patch };
   store.upsertSessionMeta(sessionId, meta);
-  store.writeLiveState(sessionId, { ...meta, sessionId, turnId, questionInfo });
+  store.writeLiveState(sessionId, { ...meta, sessionId, turnId, questionInfo, completedAtMs: Date.now() - 1 });
   store.appendEvent(sessionId, { type: "turn_start", turnId, prompt: "fixture" });
   store.appendEvent(sessionId, { type: "turn_complete", turnId, status: "waiting_input", questionInfo });
   if (associate) store.trackMasterAssociation(masterSessionId, { sessionId });
   return sessionId;
 };
 try {
+  const originalExec = childProcess.execFileSync;
+  let rootProbes = 0;
+  childProcess.execFileSync = function (bin, args, ...rest) {
+    if (args?.includes("rev-parse") && args.includes("--show-toplevel")) rootProbes++;
+    return originalExec.call(this, bin, args, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    const project = dir("root-cache"), sub = dir("root-cache/sub");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    for (let i = 0; i < 10; i++) assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    assert.equal(rootProbes, 1, "warm roots do not spawn synchronous git");
+    git(project, "init", "-q");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(project));
+    assert.equal(rootProbes, 2, "git init invalidates the non-Git cache");
+    git(sub, "init", "-q");
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(sub));
+    assert.equal(rootProbes, 3, "a nested repository changes the boundary");
+    const relocated = dir("root-cache-relocated");
+    git(sub, "config", "core.worktree", relocated);
+    assert.equal(runner.resolveWorktreeRoot(sub), realpathSync(relocated));
+    assert.equal(rootProbes, 4, "core.worktree changes invalidate the cached root");
+  } finally { childProcess.execFileSync = originalExec; syncBuiltinESMExports(); }
+  console.log("PASS workspace root cache: warm paths skip Git; git init, nested repositories and worktree config invalidate");
   const kill = process.kill;
   try { process.kill = () => { const error = new Error("sandbox"); error.code = "EPERM"; throw error; }; assert.equal(store.isPidAlive(12345), true); }
   finally { process.kill = kill; }
   store.atomicWriteJson(store.SETTINGS_FILE, { providers: { codex: { plan: { model: "legacy-deep", effort: "high" }, build: { model: "legacy-standard", effort: "low" } } }, customProviders: [{ id: "custom", name: "Custom", protocol: "openai", baseUrl: "https://fixture.invalid", apiKey: "fixture-secret", model: "custom-model" }] });
-  let settings = store.readSettings(); assert.equal(settings.workspaceConflictPolicy, "queue"); assert.equal(settings.providers.codex.deep.model, "legacy-deep");
-  assert.equal(settings.customProviders[0].guardrails.text, "");
+  let settings = store.readSettings(); assert.equal(settings.workspaceConflictPolicy, "queue"); assert.equal(settings.providers.codex.modelProfiles.find((p) => p.id === "deep").model, "legacy-deep");
+  assert.equal(settings.customProviders[0].modelProfiles[0].guardrails.text, "");
   settings = store.writeSettings({ providers: { codex: { deep: { model: "", effort: "" }, standard: { model: "", effort: "" }, guardrails: { text: "" } } } });
-  assert.equal(settings.providers.codex.guardrails.text, ""); assert(!Object.hasOwn(JSON.parse(readFileSync(store.SETTINGS_FILE)).providers.codex, "plan"));
+  assert.equal(settings.providers.codex.modelProfiles[0].guardrails.text, ""); assert(!Object.hasOwn(JSON.parse(readFileSync(store.SETTINGS_FILE)).providers.codex, "plan"));
   assert(runner.buildEffectivePrompt("hello", { isNew: true, readOnly: false, taskIntent: "analysis", guardrailsText: " rule " }).includes("[行为约束]\nrule"));
   assert(runner.buildEffectivePrompt("hello", { isNew: false, readOnly: false, taskIntent: "analysis", guardrailsText: "rule" }).includes("[分析约束]"));
   assert(!runner.buildEffectivePrompt("hello", { isNew: false, readOnly: true, guardrailsText: "rule" }).includes("[行为约束]"));
-  assert.equal(runner.resolveSessionOptions({ taskMode: "plan" }).modelTier, "deep");
+  assert.equal(runner.resolveSessionOptions({ taskMode: "plan" }).modelTier, "standard", "missing deep configuration falls back to default");
   assert.equal(runner.resolveSessionOptions({}, { existing: { provider: "codex", modelTier: "deep", requestedModel: "", requestedEffort: "" } }).modelTier, "deep");
   console.log("PASS workspace settings/prompt: EPERM; legacy tiers; saved empty guardrails; custom defaults; first-turn/analysis injection");
 
+  process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS = "1500";
   const fifoDir = dir("fifo"), first = await start(fifoDir); await running(first.sessionId);
   assert.equal(store.JOBS_DIR, join(store.STATE_DIR, "jobs"));
   assert(existsSync(store.JOBS_DIR));
@@ -78,7 +104,9 @@ try {
   assert.equal(statSync(store.workspaceLedgerPath(runner.resolveWorktreeRoot(fifoDir))).mode & 0o777, 0o600);
   assert(second.waitCommand.includes(`${second.sessionId}:${second.turnId}`)); assert(runner.isTurnActive(store.readLiveState(second.sessionId)).active);
   assert.equal(store.deleteBridgeSession(second.sessionId), false);
-  assert.equal((await post("/api/reply", { id: second.sessionId, prompt: "duplicate" })).status, 409);
+  const queuedReply = await post("/api/reply", { id: second.sessionId, prompt: "queued follow-up" });
+  assert.equal(queuedReply.status, 200); assert.equal(queuedReply.data.queued, true);
+  assert.equal((await post("/api/queue/remove", { sessionId: second.sessionId, id: queuedReply.data.item.id })).status, 200);
   assert.equal((await post(`/api/delete?id=${second.sessionId}`, {})).status, 409);
   await post("/api/clear-history", {}); assert(store.getSessionMeta(second.sessionId));
   const detail = await buildSingleDetail(second.sessionId); assert.equal(detail.session.currentStep.label, "排队等待工作区释放");
@@ -92,6 +120,7 @@ try {
   await until(() => invocations().filter((entry) => entry.session === second.sessionId).length === 1);
   assert.equal(invocations().filter((entry) => entry.session === second.sessionId).length, 1);
   release(second.sessionId); await completed(second.sessionId); await running(third.sessionId); release(third.sessionId); await completed(third.sessionId);
+  delete process.env.CLEF_FIXTURE_REGISTRATION_DELAY_MS;
   console.log("PASS workspace FIFO: atomic reservation; exact IDs; 0600; active queued HTTP guards; concurrent drain claims once; terminal auto-drain");
 
   const waitingDir = dir("waiting"), waiting = await start(waitingDir, "FIXTURE_QUESTION");
@@ -156,7 +185,6 @@ try {
   assert.equal(delivery.entries[0].live.questionInfo.deliveredAtMs, deliveredAtMs);
   await waitForTargets({ ids: [delivered], timeoutSec: 1 }); assert.equal(store.readLiveState(delivered).questionInfo.deliveredAtMs, deliveredAtMs);
   assert.equal((await runner.resolveWaitingSession(highWaiting, { reason: "superseded" })).ok, false);
-  assert.equal((await runner.resolveWaitingSession(undelivered, { reason: "superseded" })).ok, false);
   const defaultChild = await start(supersedeDir, "default keeps waiting", { masterSessionId: supersedeMaster }); await completed(defaultChild.sessionId);
   assert.equal(store.readLiveState(delivered).status, "waiting_input");
   const resumedChild = await start(supersedeDir, "resume keeps waiting", { sessionId: defaultChild.sessionId, supersedeWaiting: true }); await completed(resumedChild.sessionId);
@@ -168,13 +196,14 @@ try {
   const nextChild = await start(supersedeDir, "explicit next task", { masterSessionId: supersedeMaster, batchId: "same-batch", supersedeWaiting: true }); await completed(nextChild.sessionId);
   assert.equal(store.readLiveState(delivered).status, "completed"); assert.equal(store.readLiveState(delivered).resolvedReason, "superseded");
   assert.equal(store.readLiveState(delivered).currentStep.label, "已完成（主会话已继续）");
-  for (const id of [undelivered, highWaiting, orphanWaiting, otherMasterWaiting, sameBatchWaiting, unassociated]) assert.equal(store.readLiveState(id).status, "waiting_input", `must preserve ${id}`);
+  for (const id of [undelivered, unassociated]) assert.equal(store.readLiveState(id).resolvedReason, "superseded", `later sibling also resolves legacy/unassociated ${id}`);
+  for (const id of [highWaiting, orphanWaiting, otherMasterWaiting, sameBatchWaiting]) assert.equal(store.readLiveState(id).status, "waiting_input", `must preserve ${id}`);
   const autoLockDir = dir("supersede-lock"), autoLockRoot = runner.resolveWorktreeRoot(autoLockDir);
   const autoLockId = seedWaiting({ masterSessionId: "auto-lock-master", worktreeRoot: autoLockRoot, deliveredAtMs: Date.now() });
   store.atomicWriteJson(store.workspaceLedgerPath(autoLockRoot), { worktreeRoot: autoLockRoot, active: [{ sessionId: autoLockId, turnId: store.readLiveState(autoLockId).turnId }], queue: [] });
   const autoUnlocked = await start(autoLockDir, "automatic resolution precedes registration", { masterSessionId: "auto-lock-master", supersedeWaiting: true });
   assert(!autoUnlocked.queued); await completed(autoUnlocked.sessionId); assert.equal(store.readLiveState(autoLockId).status, "completed");
-  console.log("PASS waiting supersession: wait delivery persisted once; explicit new child only; same-master associated delivered normal only; excludes default/resume/master/no-master/same-batch/high/undelivered/unassociated");
+  console.log("PASS waiting supersession: wait delivery persisted once; later same-master child resolves normal questions including undelivered/unassociated legacy rows; excludes default/resume/master/no-master/same-batch/high");
 
   const lazyDir = dir("lazy"), deadId = "aaaaaaaa-0000-4000-8000-000000000099";
   store.upsertSessionMeta(deadId, { status: "running", provider: "codex", activeTurnId: "dead", cwd: lazyDir });

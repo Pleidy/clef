@@ -1,32 +1,29 @@
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { join } from "node:path";
 import { resolvePermissionMode, PERMISSION_MODES } from "../core/permissions.mjs";
-import { APP_ROOT } from "../core/store-base.mjs";
-import { quoteShell, resolveCliBin } from "../core/shell.mjs";
-import { CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS, CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
+import { APP_ROOT, clefMcpEnv } from "../core/store-base.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
+import { CLAUDE_WORKER_DISALLOWED_TOOLS, bashPatterns } from "../core/policy.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const resolveOpenCodeBin = (context) => resolveCliBin("opencode", "CLEF_OPENCODE_BIN", context);
-export function permissionConfig(mode = "auto", version = "1.2.9") {
-  const bash = mode === "turbo" ? "allow" : {
-    "*": mode === "auto" ? "allow" : "deny",
-    ...(mode === "auto" ? {} : Object.fromEntries(bashPatterns(mode === "read-only" ? CLAUDE_READONLY_ALLOWED_TOOLS : CLAUDE_WORKER_ALLOWED_TOOLS).map((pattern) => [pattern, "allow"]))),
-    ...Object.fromEntries(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).map((pattern) => [pattern, "deny"])),
-  };
-  const rules = { "*": mode === "read-only" ? "deny" : "allow", read: "allow", glob: "allow", grep: "allow", bash,
-    edit: mode === "read-only" ? "deny" : "allow", external_directory: "allow", doom_loop: "allow" };
+export function permissionConfig(mode = "ask", version = "1.2.9") {
+  const full = mode === "full-access" || mode === "turbo", readonly = mode === "read-only", review = mode === "auto-review";
+  const rules = full ? { "*": "allow" } : { "*": "allow", read: "allow", glob: "allow", grep: "allow", edit: readonly ? "deny" : "allow",
+    external_directory: review ? "allow" : "ask", webfetch: review ? "allow" : "ask", websearch: review ? "allow" : "ask",
+    bash: { "*": readonly ? "ask" : "allow", ...Object.fromEntries(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).map((p) => [p,"ask"])),
+      ...(!review ? Object.fromEntries(["curl *","wget *","git fetch*","git pull*","git push*","git clone*","npm install*","npm ci*","pip install*"].map((p) => [p,"ask"])) : {}) } };
   if (Number(version.split(".")[0]) < 2) return rules;
-  return Object.entries(rules).flatMap(([action, value]) => typeof value === "string"
-    ? [{ action: action === "bash" ? "shell" : action, resource: "*", effect: value }]
-    : Object.entries(value).map(([resource, effect]) => ({ action: action === "bash" ? "shell" : action, resource, effect })));
+  return Object.entries(rules).flatMap(([action,value]) => typeof value === "string" ? [{ action: action === "bash" ? "shell" : action, resource: "*", effect: value }]
+    : Object.entries(value).map(([resource,effect]) => ({ action: action === "bash" ? "shell" : action, resource,effect })));
 }
 
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", customProvider, cliVersion = "1.2.9" }) {
+export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, cliVersion = "1.2.9", mcpEnvironment = process.env }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly }), v2 = Number(cliVersion.split(".")[0]) >= 2;
-  const rules = permissionConfig(permission, cliVersion), agent = permission === "read-only" ? "plan" : "build";
+  const rules = permissionConfig(readOnly ? "read-only" : permission, cliVersion), agent = readOnly === true ? "plan" : "build";
   const clef = { type: "local", command: [process.execPath, join(APP_ROOT, "mcp/server.mjs")],
-    environment: { AGENT_BRIDGE_CALLER: "opencode", AGENT_BRIDGE_ROLE: role },
-    ...(v2 ? { disabled: permission === "read-only", protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: permission !== "read-only", timeout: 43_200_000 }) };
+    environment: { ...clefMcpEnv(mcpEnvironment), AGENT_BRIDGE_CALLER: "opencode", AGENT_BRIDGE_ROLE: role },
+    ...(v2 ? { disabled: !allowMasterOrchestration, protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: allowMasterOrchestration, timeout: 43_200_000 }) };
   const config = v2 ? { permissions: rules, agents: { [agent]: { permissions: rules } }, mcp: { servers: { clef } } }
     : { permission: rules, agent: { [agent]: { permission: rules } }, mcp: { clef } };
   let selectedModel = model;
@@ -52,7 +49,7 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
 export function normalizeUsage(raw) {
   if (!raw) return null;
   const input = Number(raw.input || 0), output = Number(raw.output || 0), cacheRead = Number(raw.cache?.read || 0), cacheWrite = Number(raw.cache?.write || 0), reasoning = Number(raw.reasoning || 0);
-  return { input: input + cacheRead + cacheWrite, cacheRead, cacheWrite, output, reasoning, total: Number(raw.total ?? input + cacheRead + cacheWrite + output + reasoning), ...(raw.costUsd !== undefined ? { costUsd: raw.costUsd } : {}) };
+  return { input: input + cacheRead + cacheWrite, cacheRead, cacheWrite, output, reasoning, total: Number(raw.total) || Number(input + cacheRead + cacheWrite + output + reasoning), ...(raw.costUsd !== undefined ? { costUsd: raw.costUsd } : {}) };
 }
 export function parseStreamLine(raw, ctx) {
   const out = [], part = raw.part || {};
@@ -64,7 +61,7 @@ export function parseStreamLine(raw, ctx) {
     const detail = JSON.stringify({ input: part.state?.input, output: part.state?.output, error });
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: part.tool, tool_input: part.state?.input, reason: error });
     out.push({ type: "action", id: part.callID || part.id, kind: denied ? "deniedAction" : part.tool === "bash" ? "commandExecution" : ["edit", "write", "patch"].includes(part.tool) ? "fileChange" : "toolCall",
-      label: part.state?.title || part.tool || "工具调用", detail, status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
+      label: part.state?.title || part.tool || "工具调用", detail, denied: Boolean(denied), status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
   }
   if (raw.type === "step_finish") {
     ctx.usage = ctx.usage ? { ...ctx.usage, ...Object.fromEntries(["input", "output", "reasoning", "total"].map((key) => [key, (ctx.usage[key] || 0) + (part.tokens?.[key] || 0)])), cache: { read: (ctx.usage.cache?.read || 0) + (part.tokens?.cache?.read || 0), write: (ctx.usage.cache?.write || 0) + (part.tokens?.cache?.write || 0) } } : part.tokens;
@@ -77,8 +74,8 @@ export function parseStreamLine(raw, ctx) {
 }
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} opencode ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
 export async function prepareEnv({ run, childEnv, job, custom }) {
-  const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 5000, env: childEnv });
-  const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
+  const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
+  const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("OpenCode 自定义服务商需要指定模型");
   return { commandOptions: { cliVersion: String(result.stdout).match(/\d+\.\d+\.\d+/)?.[0] || "1.2.9", model } };
 }
@@ -88,7 +85,7 @@ export async function listModels({ run, item, validModel }) {
 }
 export async function authProbe({ run, env, home }) {
   const loginCommand = descriptor.loginCommand();
-  try { const result = await run(resolveOpenCodeBin({ env, home }), ["auth", "list"], { env, encoding: "utf8", timeout: 5000 });
+  try { const result = await run(resolveOpenCodeBin({ env, home }), ["auth", "list"], { env, encoding: "utf8", timeout: 10_000 });
     const loggedIn = /[1-9]\d* credentials?|●|✓/.test(result.stdout || "");
     return { provider: "opencode", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "本机已配置服务商" : "尚未配置 OpenCode 服务商", detail: "使用本机 OpenCode 配置，或选择 Clef API Key 服务商。", canAuthorize: true, loginLabel: "终端登录", loginCommand };
   } catch (error) {
@@ -99,25 +96,32 @@ export async function authProbe({ run, env, home }) {
 }
 const integration = {
   files: (home) => ({ opencode: join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "opencode/opencode.json") }),
-  state: ({ read }) => { const config = read("opencode"), server = config.mcp?.servers?.clef || config.mcp?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false && server.disabled !== true }; },
+  state: ({ read }) => { const config = read("opencode"), server = config.mcp?.servers?.clef || config.mcp?.clef; return { mcp: Boolean(server), enabled: Boolean(server) && server.enabled !== false && server.disabled !== true,
+    needsRepair: Boolean(server) && !mcpPathsExist(server.command?.[0], server.command?.slice(1)) }; },
   async change({ files, enabled, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson }) {
-    const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, env: cliEnvironment() });
+    const result = cli.path ? await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 10_000, env: cliEnvironment() }) : { stdout: "" };
     const v2 = Number(String(result.stdout).match(/\d+/)?.[0]) >= 2, config = readObject(files.opencode);
     config.mcp ||= {}; const servers = v2 ? (config.mcp.servers ||= {}) : config.mcp;
     if (enabled) servers.clef = { type: "local", command: [nodePath, serverPath], environment: { AGENT_BRIDGE_CALLER: "opencode" }, ...(v2 ? { timeout: { execution: 43_200_000 }, protocol: "legacy" } : { timeout: 43_200_000 }) };
-    else delete servers.clef;
+    else { delete config.mcp.clef; if (config.mcp.servers) delete config.mcp.servers.clef; }
     atomicJson(files.opencode, config);
   },
 };
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.opencode, resolveBin: resolveOpenCodeBin,
-  id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#3b82f6", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
+  id: "opencode", order: 40, aliases: [], label: "OpenCode", color: "#8058c7", binEnv: "CLEF_OPENCODE_BIN", binName: "opencode", experimental: true,
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
-  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
-  successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: true, master: true, takeover: "tui", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
+  successRule: "exitCode", interruptSignal: "SIGINT", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
-  takeoverCommand, terminalArgs: (spec) => ["-s", spec.args[spec.args.indexOf("-s") + 1], ...(spec.model ? ["-m", spec.model] : []), "--agent", spec.args[spec.args.indexOf("--agent") + 1]],
+  takeoverCommand, terminalArgs: (spec) => [
+    ...(spec.args.includes("-s") ? ["-s", spec.args[spec.args.indexOf("-s") + 1]] : []),
+    ...(spec.model ? ["-m", spec.model] : []),
+    ...(spec.args.includes("--variant") ? ["--variant", spec.args[spec.args.indexOf("--variant") + 1]] : []),
+    ...(spec.args.includes("--agent") ? ["--agent", spec.args[spec.args.indexOf("--agent") + 1]] : []),
+  ],
   loginCommand: () => `${quoteShell(resolveOpenCodeBin())} auth login`, authProbe, listModels, integration,
 };

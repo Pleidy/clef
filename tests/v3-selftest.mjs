@@ -30,7 +30,7 @@ await new Promise((resolve) => reservation.close(resolve));
 process.env.AGENT_BRIDGE_PORT = String(port);
 process.env.CLEF_UPDATER_DISABLED = "1";
 
-const { getDescriptor, PROVIDER_IDS } = await import("../adapters/index.mjs");
+const { getDescriptor, PROVIDER_IDS, normalizeProvider } = await import("../adapters/index.mjs");
 const store = await import("../core/store.mjs");
 const { readSettings, writeSettings, sanitizeSettingsForPublic, SETTINGS_FILE, readSessionsIndex } = store;
 const { resolveSessionOptions, startWorkerSession } = await import("../core/runner.mjs");
@@ -60,9 +60,10 @@ console.log("PASS structured questions: report keywords ignored; dangerous optio
 // Legacy migration, independent Plan/Build values, optional advanced inheritance, and explicit empty strings.
 json(SETTINGS_FILE, { providers: { codex: { model: "legacy", effort: "high", readOnly: true }, claude: { model: "sonnet", effort: "low" } } });
 let settings = readSettings();
-assert.deepEqual(settings.providers.codex.deep, { model: "legacy", effort: "high" });
-assert.deepEqual(settings.providers.codex.deep, settings.providers.codex.standard);
-assert.equal(settings.providers.codex.permissionMode, "read-only");
+assert.equal(settings.providers.codex.modelProfiles.length, 1);
+assert.equal(settings.providers.codex.modelProfiles[0].model, "legacy");
+assert.equal(settings.providers.codex.modelProfiles[0].effort, "high");
+assert.equal(settings.providers.codex.modelProfiles[0].permissionMode, "ask");
 assert.equal(settings.providers.claude.authMode, "native_env");
 settings = writeSettings({ providers: { codex: { permissionMode: "auto", plan: { model: "plan-model", effort: "high" }, build: { model: "build-model", effort: "low" } } } });
 assert.equal(statSync(SETTINGS_FILE).mode & 0o777, 0o600);
@@ -70,12 +71,12 @@ assert.equal(resolveSessionOptions({ provider: "codex", taskMode: "plan" }).mode
 assert.equal(resolveSessionOptions({ provider: "codex", taskMode: "build" }).model, "build-model");
 assert.equal(resolveSessionOptions({ provider: "codex", model: "", effort: "" }).model, "");
 assert.equal(resolveSessionOptions({ provider: "codex", model: "", effort: "" }).effort, "");
-assert.equal(resolveSessionOptions({ provider: "codex", readOnly: false }).permissionMode, "auto");
-assert.equal(resolveSessionOptions({ provider: "codex", permissionMode: "turbo", readOnly: true, role: "master" }).role, "worker");
+assert.equal(resolveSessionOptions({ provider: "codex", readOnly: false }).permissionMode, "ask");
+assert.equal(resolveSessionOptions({ provider: "codex", permissionMode: "turbo", readOnly: true, role: "master" }).role, "master");
 assert.throws(() => resolveSessionOptions({ provider: "codex", taskMode: "bad" }));
 assert.throws(() => resolveSessionOptions({ provider: "codex", permissionMode: "bad" }));
 const resumed = { provider: "codex", taskMode: "plan", model: "old-plan", effort: "low", permissionMode: "read-only", sessionRole: "master" };
-assert.equal(resolveSessionOptions({ provider: "codex", readOnly: false }, { existing: resumed }).permissionMode, "read-only");
+assert.equal(resolveSessionOptions({ provider: "codex", readOnly: false }, { existing: resumed }).permissionMode, "ask");
 assert.equal(resolveSessionOptions({ provider: "codex" }, { existing: resumed }).model, "old-plan");
 assert.equal(resolveSessionOptions({ provider: "codex" }, { existing: { ...resumed, requestedModel: "", model: "observed-model" } }).model, "");
 assert.equal(resolveSessionOptions({ provider: "codex", taskMode: "build" }, { existing: resumed }).model, "build-model");
@@ -88,13 +89,13 @@ const [custom, anthropic] = settings.customProviders;
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).provider, "codex");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id }).effort, "");
 assert.equal(resolveSessionOptions({ customProviderId: custom.id, taskMode: "plan" }).model, "custom-plan");
-assert.equal(resolveSessionOptions({ customProviderId: custom.id }, { existing: resumed }).permissionMode, "read-only");
-assert.throws(() => resolveSessionOptions({ customProviderId: anthropic.id }, { existing: resumed }), /不能切换/);
+assert.equal(resolveSessionOptions({ customProviderId: custom.id }, { existing: resumed }).permissionMode, "ask", "switching to an independent proxy selects its configuration");
+assert.throws(() => resolveSessionOptions({ customProviderId: anthropic.id }, { existing: resumed }), /协议不匹配/);
 assert.throws(() => resolveSessionOptions({ customProviderId: custom.id, model: "" }), /明确指定模型/);
 assert.throws(() => resolveSessionOptions({ provider: "claude", customProviderId: custom.id }));
 writeSettings({ providers: { codex: { permissionMode: "accept-edits", allowMasterOrchestration: false } } });
-assert.equal(resolveSessionOptions({ customProviderId: custom.id }).permissionMode, "accept-edits");
-assert.equal(resolveSessionOptions({ customProviderId: custom.id, role: "master" }).role, "worker");
+assert.equal(resolveSessionOptions({ customProviderId: custom.id }).permissionMode, "ask", "proxy permissions are independent after migration");
+assert.equal(resolveSessionOptions({ customProviderId: custom.id, role: "master" }).role, "master");
 writeSettings({ providers: { codex: { permissionMode: "auto", allowMasterOrchestration: true } } });
 assert(!JSON.stringify(sanitizeSettingsForPublic(readSettings())).includes(secret));
 assert(!Object.hasOwn(sanitizeSettingsForPublic(settings).customProviders[0], "apiKey"));
@@ -105,18 +106,18 @@ assert.equal(settings.customProviders[0].id, custom.id);
 // Updater settings persist across subsequent unrelated settings writes
 settings = writeSettings({ updater: { autoCheck: false, autoInstall: true } });
 assert.deepEqual(settings.updater, { autoCheck: false, autoInstall: true });
-settings = writeSettings({ defaultProvider: "claude" });
+settings = writeSettings({ workspaceConflictPolicy: "queue" });
 assert.deepEqual(settings.updater, { autoCheck: false, autoInstall: true });
-settings = writeSettings({ defaultProvider: "codex", updater: { autoCheck: true, autoInstall: false } });
+settings = writeSettings({ updater: { autoCheck: true, autoInstall: false } });
 console.log("PASS V3 settings: legacy migration; Plan/Build; undefined vs empty; readonly role; inherited custom defaults; stable IDs; 0600; public redaction and blank-key preservation");
 
-for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
-  const input = { prompt: "fixture", cwd: root, permissionMode, role: "master", model: "", effort: "" };
+for (const permissionMode of ["read-only", "ask", "auto-review", "full-access"]) {
+  const input = { prompt: "fixture", cwd: root, permissionMode, readOnly: permissionMode === "read-only", role: "master", model: "", effort: "" };
   const cx = codex.buildCommand(input), cc = claude.buildCommand(input), ag = agy.buildCommand(input);
   const ccMode = cc.args[cc.args.indexOf("--permission-mode") + 1];
-  assert.equal(ccMode, { "read-only": "plan", "accept-edits": "acceptEdits", auto: "auto", turbo: "bypassPermissions" }[permissionMode]);
+  assert.equal(ccMode, { "read-only": "plan", ask: "default", "auto-review": "default", "full-access": "bypassPermissions" }[permissionMode]);
   assert(!cx.args.includes("-m") && !cx.args.some((x) => x.startsWith("model_reasoning_effort=")));
-  if (permissionMode === "turbo") {
+  if (permissionMode === "full-access") {
     assert(cx.args.includes("--dangerously-bypass-approvals-and-sandbox"));
     assert(!cx.args.some((x) => x.startsWith("sandbox_mode=")));
     assert(ag.args.includes("--dangerously-skip-permissions"));
@@ -127,17 +128,9 @@ for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) {
     assert.equal(ag.args[ag.args.indexOf("--mode") + 1], permissionMode === "read-only" ? "plan" : "accept-edits");
     if (permissionMode !== "read-only") assert(ag.args.includes("--settings"));
   }
-  if (permissionMode === "auto") {
-    assert(cc.args.includes("--disallowed-tools"));
-    assert.equal(cc.args[cc.args.indexOf("--allowed-tools") + 1], "mcp__clef__*");
-    const worker = claude.buildCommand({ ...input, role: "worker" });
-    assert.equal(worker.args[worker.args.indexOf("--allowed-tools") + 1], "mcp__clef__*");
-    assert(!worker.args.includes("Bash"));
-  } else if (permissionMode === "accept-edits") {
-    const allow = cc.args[cc.args.indexOf("--allowed-tools") + 1].split(",");
-    assert(allow.includes("Bash(git status *)") && !allow.includes("Bash"));
-    assert(cc.args.includes("--disallowed-tools"));
-  }
+  assert(!cc.args.includes("--disallowed-tools"));
+  const allowed=cc.args[cc.args.indexOf("--allowed-tools")+1];assert(allowed.includes("mcp__clef__*"));
+  const worker=claude.buildCommand({...input,role:"worker"});assert(worker.args.includes("--mcp-config"));
 }
 console.log("PASS V3 adapters: all 12 permission mappings; auto classifier/MCP gating; narrow accept-edits tools; no forced model/effort");
 
@@ -345,6 +338,8 @@ async function exerciseWorker(preflightError = "") {
   const child = new EventEmitter(), stdout = new EventEmitter(), stderr = new EventEmitter();
   child.stdout = {}; child.stderr = {}; child.stdin = { end() {}, on() {} };
   const log = [], events = [], states = []; let metadata = {}, spawns = 0;
+  let terminal;
+  const finished = new Promise((resolve) => { terminal = resolve; });
   const escapedSecret = 'sk-escaped"\\secret';
   const noop = () => {};
   const exit = new Error("fixture exit");
@@ -356,9 +351,10 @@ async function exerciseWorker(preflightError = "") {
     resolvePermissionMode, normalizeProvider: (p) => p, getAdapter: () => codex,
     readLiveState: () => null, appendLog: (_, text) => log.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
     snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+    beginCheckpoint: noop, finishCheckpoint: noop,
     classifyStopCause: () => null, cliAuth: { clearCache: noop },
     ensureDirs: noop, truncateText: store.truncateText, classifyFinalMessageQuestion: store.classifyFinalMessageQuestion,
-    appendEvent: (_, event) => events.push(event), writeLiveState: (_, state) => states.push(state),
+    appendEvent: (_, event) => events.push(event), writeLiveState: (_, state) => { states.push(state); if (["completed", "failed", "interrupted", "waiting_input"].includes(state.status)) terminal(); },
     upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; }, getSessionMeta: () => metadata,
     prepareWorkerCommand: async () => { if (preflightError) throw new Error(preflightError); return { cmdSpec: { bin: "fixture", args: [], cwd: root, stdinText: null, sandbox: "workspace-write" }, childEnv: { AGENT_BRIDGE_CUSTOM_API_KEY: secret }, secrets: [secret, escapedSecret] }; },
     spawn: () => { spawns++; return child; }, createInterface: ({ input }) => input === child.stdout ? stdout : stderr,
@@ -371,6 +367,7 @@ async function exerciseWorker(preflightError = "") {
     stderr.emit("line", `CLI stderr ${secret}`);
     stdout.emit("line", JSON.stringify({ type: "turn.completed", usage: {} }));
     try { child.emit("close", 0, null); } catch (error) { if (error !== exit) throw error; }
+    await finished;
     const persisted = JSON.stringify({ metadata, events, states, log });
     assert(!persisted.includes(secret) && !persisted.includes(escapedSecret) && !persisted.includes(JSON.stringify(escapedSecret).slice(1, -1)));
     assert(persisted.includes("[REDACTED]"));
@@ -426,10 +423,10 @@ try {
   try {
     const started = await startWorkerSession({ provider: "codex", customProviderId: custom.id, cwd: root, prompt: "fixture", title: "fixture", role: "master" });
     assert(started.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).model, "custom-build");
-    // Simulate an active worker still in preflight (`starting` with live PID): duplicate resume must be rejected.
+    // Simulate an active worker still in preflight (`starting` before a Worker PID is registered): duplicate resume must be rejected.
     const liveDuringPreflight = store.readLiveState(started.sessionId);
     assert.equal(liveDuringPreflight.status, "starting");
-    store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "starting", pid: process.pid });
+    store.writeLiveState(started.sessionId, { ...liveDuringPreflight, status: "starting", pid: null });
     const dup = await startWorkerSession({ sessionId: started.sessionId, prompt: "dup-during-preflight", title: "dup" });
     assert.equal(dup.ok, false);
     assert(dup.error.includes("运行中或排队"));
@@ -439,16 +436,20 @@ try {
     const reply = await startWorkerSession({ sessionId: started.sessionId, prompt: "reply", title: "reply" });
     assert(reply.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).role, "master");
     const fork = await startWorkerSession({ sessionId: started.sessionId, prompt: "fork", title: "fork", fork: true, permissionMode: "read-only" });
-    assert(fork.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).mode, "fork"); assert.equal(jobs.at(-1).role, "worker");
+    assert(fork.ok); assert.equal(jobs.at(-1).customProviderId, custom.id); assert.equal(jobs.at(-1).mode, "fork"); assert.equal(jobs.at(-1).role, "master");
     assert(!JSON.stringify(readSessionsIndex()).includes(secret));
-    // While live is still `starting`, HTTP /api/reply must reject with 409; once completed, it succeeds.
-    assert.equal((await post("/api/reply", { id: started.sessionId, prompt: "http busy" })).status, 409);
+    // Busy replies are durably accepted into the shared command queue.
+    store.writeLiveState(started.sessionId, { ...store.readLiveState(started.sessionId), pid: null });
+    const busyReply = await post("/api/reply", { id: started.sessionId, prompt: "http busy" });
+    assert.equal(busyReply.status, 200); assert.equal((await busyReply.json()).queued, true);
+    const queuedId = store.readQueuedMessages(started.sessionId).find((q) => q.prompt === "http busy").id;
+    assert.equal((await post("/api/queue/remove", { sessionId: started.sessionId, id: queuedId })).status, 200);
     store.writeLiveState(started.sessionId, { ...store.readLiveState(started.sessionId), status: "completed" });
     store.upsertSessionMeta(started.sessionId, { status: "completed" });
     const httpReply = await post("/api/reply", { id: started.sessionId, prompt: "http fixture", fork: true });
     assert.equal(httpReply.status, 200); assert.equal(jobs.at(-1).customProviderId, custom.id);
     assert.equal((await post("/api/start", { provider: "codex", customProviderId: custom.id, cwd: root, prompt: "http start", title: "http fixture", taskMode: "plan", permissionMode: "read-only", asMaster: true })).status, 200);
-    assert.equal(jobs.at(-1).modelTier, "deep"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "worker");
+    assert.equal(jobs.at(-1).modelTier, "deep"); assert.equal(jobs.at(-1).model, "custom-plan"); assert.equal(jobs.at(-1).role, "master");
   } finally { childProcess.spawn = originalSpawn; syncBuiltinESMExports(); }
 
   const { nativeSessions } = await import("../core/native-sessions.mjs");
@@ -486,7 +487,7 @@ console.log("PASS V3 HTTP/runner/chains: auth protected refresh/proxy-test; GET+
 // Exercise MCP routing and link formatting without starting any worker.
 const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const routed = [], output = [];
-const mcpContext = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
+const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
   updater: {
     getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
@@ -497,11 +498,13 @@ const mcpContext = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings,
   startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", turnId: "fixture-turn", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
 });
 vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.schemas = visibleTools();", mcpContext);
-assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
+assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_resolve_waiting", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
 for (const tool of mcpContext.schemas) {
   const enumeration = tool.inputSchema.properties.provider?.enum;
-  if (enumeration) assert.deepEqual([...enumeration], ["codex", "claude", "antigravity"]);
+  if (enumeration) assert.deepEqual([...enumeration].slice(0, 3), ["codex", "claude", "antigravity"]);
 }
+assert.deepEqual([...mcpContext.schemas.find((tool) => tool.name === "agent_list_sessions").inputSchema.properties.provider.enum], ["codex", "claude", "antigravity"]);
+assert([...mcpContext.schemas.find((tool) => tool.name === "agent_start").inputSchema.properties.provider.enum].includes(custom.name), "dispatch enum lists enabled proxy names");
 await mcpContext.invoke(1, "agent_start", { provider: "codex", prompt: "fixture", custom_provider_id: custom.id });
 assert.equal(routed.at(-1).supersedeWaiting, true);
 assert.equal(routed.at(-1).modelTier, undefined); assert.equal(routed.at(-1).model, undefined); assert.equal(routed.at(-1).effort, undefined);
@@ -545,7 +548,7 @@ const hrBatchId = "batch-early-hr";
 const hrSid = "33333333-3333-4333-8333-333333333333";
 const runSid = "44444444-4444-4444-8444-444444444444";
 store.writeLiveState(hrSid, { sessionId: hrSid, provider: "codex", status: "waiting_input", questionInfo: { riskLevel: "high", question: "Delete?", recommendedAction: "ask_user_first" }, turnStartedAtMs: Date.now() });
-store.writeLiveState(runSid, { sessionId: runSid, provider: "codex", status: "running", pid: process.pid, updatedAtMs: Date.now(), turnStartedAtMs: Date.now() });
+store.writeLiveState(runSid, { sessionId: runSid, provider: "codex", status: "running", pid: null, updatedAtMs: Date.now(), turnStartedAtMs: Date.now() });
 json(store.batchPath(hrBatchId), {
   id: hrBatchId,
   createdAtMs: Date.now(),
@@ -577,7 +580,7 @@ json(join(root, ".claude/settings.json"), { env: { ANTHROPIC_BASE_URL: "https://
 let ensuredCodex = 0;
 const cliAuthFixture = createCliAuth({
   home: root,
-  settingsReader: () => ({ providers: { claude: { authMode: "native_env", proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897" } } } }),
+  settingsReader: () => ({ providers: { codex: { enabled: true }, antigravity: { enabled: true }, claude: { enabled: true, authMode: "native_env", proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897" } } } }),
   ensureCodexHome: () => { ensuredCodex++; },
   run: async (bin, args) => {
     if (args[0] === "--version") return { stdout: "1.5.25" };
@@ -733,6 +736,8 @@ const wChild = new EE(), wLines = new EE();
 wChild.stderr = new EE(); wChild.stdout = new EE(); wChild.stdin = { end() {}, on() {} };
 const appendedEvs = [], liveWrites = [], stdoutLogs = [];
 const pendingTimers = [];
+let streamTerminal;
+const streamFinished = new Promise((resolve) => { streamTerminal = resolve; });
 await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   process: { argv: ["node", "worker", "j"], env: {}, pid: 99, on() {}, exit() {}, stdout: { write: (s) => stdoutLogs.push(s) }, stderr: { write() {} } },
   console: { log() {}, error() {} }, spawn: () => wChild, createInterface: ({ input }) => input === wChild.stdout ? wLines : new EE(),
@@ -742,8 +747,9 @@ await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   normalizeProvider: () => "claude", getAdapter: () => ({ descriptor: claude.descriptor, parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
   readLiveState: () => null, appendLog: (_, text) => stdoutLogs.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
   snapshotDescendants: () => [], signalSnapshot() {}, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
+  beginCheckpoint() {}, finishCheckpoint() {},
   classifyStopCause: () => null, cliAuth: { clearCache() {} },
-  ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => liveWrites.push(JSON.parse(JSON.stringify(st))),
+  ensureDirs() {}, appendEvent: (_id, ev) => appendedEvs.push(ev), writeLiveState: (_id, st) => { liveWrites.push(JSON.parse(JSON.stringify(st))); if (["completed", "failed", "interrupted"].includes(st.status)) streamTerminal(); },
   launchNextBatchTasks() {}, getSessionMeta: () => ({}), upsertSessionMeta() {},
   truncateText: (v, n) => String(v || "").slice(0, n), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
   batchPath() {}, logPath() {}, readJsonSafe() {}, atomicWriteJson() {}, withDirLock: (_, fn) => fn(),
@@ -759,6 +765,7 @@ assert(stdoutLogs.every((s) => !s.includes("stream_event")), "stream_event must 
 const streamWrite = liveWrites.at(-1);
 assert(streamWrite.stream && streamWrite.stream.text.includes("[REDACTED]") && !streamWrite.stream.text.includes("sk-split-secret-9999"), "split secrets must be redacted in live.stream");
 wChild.emit("close", 0, null);
+await streamFinished;
 // Any remaining timer must be cleared and never overwrite finalized status
 assert(pendingTimers.every((t) => t.cleared || t.fn() === undefined));
 assert.equal(liveWrites.at(-1).stream, null);
@@ -770,7 +777,7 @@ console.log("PASS STREAMING: Claude --include-partial-messages + thinking_tokens
 const pinnedCalls = [];
 let releaseWaitSlot;
 const waitSlot = new Promise((resolve) => { releaseWaitSlot = resolve; });
-const pinned = vm.createContext({ getDescriptor, PROVIDER_IDS, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
+const pinned = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
   createInterface: () => ({ on() {} }), getSessionMeta: () => ({ sessionId: "owned-master", rootSessionId: "owned-master", sessionRole: "master", activeTurnId: "owned-turn" }), findSessionByNativeId: () => null,
   checkDispatchActor: () => ({ ok: true }), checkDispatchTarget: () => null, setDispatchWaiting: async (_actor, waiting) => { if (!waiting) await waitSlot; },
   waitForTargets: async (opts) => { pinnedCalls.push(opts); return { ok: true, text: "done" }; },

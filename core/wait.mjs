@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { collectTurnImages } from "./session-content.mjs";
 /**
  * 0-token waiter shared by:
  *  - Claude Code (`Bash` with `run_in_background: true`, `timeout: 7200000`, `--timeout 7000`)
@@ -13,7 +14,7 @@
  *   node wait.mjs --batch <BATCH_ID> [--timeout SEC]
  */
 
-import { execFileSync } from "node:child_process";
+import { execGit } from "./git.mjs";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,14 +26,14 @@ import {
   eventsPath,
   findSessionByNativeId,
   getSessionMeta,
-  isPidAlive,
+  isWorkerAlive,
   logPath,
-  livePath,
+  markQuestionDelivered,
   parseBridgeEventsIncremental,
   readJsonSafe,
   readLiveState,
-  withDirLock,
-  writeLiveState,
+  userDecisionNotice,
+  workerSilenceNotice,
 } from "./store.mjs";
 
 export const DEFAULT_WAIT_TIMEOUT_SEC = 24 * 3600;
@@ -72,9 +73,12 @@ export function parseTargetToken(raw) {
 }
 
 async function inspectSession(token, minStartMs, started) {
-  const { sessionId: inputId, expectedTurnId } = parseTargetToken(token);
+  const { sessionId: inputId, expectedTurnId: requestedTurnId } = parseTargetToken(token);
   const meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   const sid = meta?.sessionId || inputId;
+  // A waiter pinned to the question follows the user's reply instead of returning the old question.
+  const expectedTurnId = requestedTurnId && requestedTurnId === meta?.userDecision?.questionTurnId
+    ? meta.userDecisionResumeTurnId || requestedTurnId : requestedTurnId;
   let live = readLiveState(sid);
 
   if (!meta && !live) {
@@ -101,7 +105,7 @@ async function inspectSession(token, minStartMs, started) {
   }
   const st = live?.status || meta?.status || "running";
   if (["running", "starting", "interrupting"].includes(st)) {
-    if (live?.pid && !isPidAlive(live.pid) && Date.now() - (live.updatedAtMs || started) > 4000) {
+    if (live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid) && Date.now() - (live.updatedAtMs || started) > 4000) {
       return {
         id: sid,
         state: "failed",
@@ -147,6 +151,10 @@ function summarizeEntry(entry) {
   lines.push(
     `session_id: ${id}${meta?.nativeSessionId ? ` (native: ${meta.nativeSessionId})` : ""} · provider: ${provider} · ${stateText}${live?.durationMs ? ` · 用时 ${dur(live.durationMs)}` : ""}`
   );
+  const notice = userDecisionNotice(meta);
+  if (notice) lines.push(`⚠ ${notice}`);
+  const silence = workerSilenceNotice(live);
+  if (silence) lines.push(silence);
 
   let lastTurn = entry.completedTurn || null;
   if (id && !lastTurn && !["waiting", "queued", "blocked_waiting_input"].includes(state)) {
@@ -170,7 +178,7 @@ function summarizeEntry(entry) {
     );
   }
   if (live?.deniedActions?.length) {
-    const desc = live.deniedActions.map((d) => d.command || d.display_name || d.action).join("; ");
+    const desc = live.deniedActions.map((d) => d.command || d.tool_input?.command || d.display_name || d.action || d.tool_name || d.reason).filter(Boolean).join("; ");
     lines.push(`⚠ 被权限模式拒绝的操作：${clip(desc, 400)}`);
   }
 
@@ -183,15 +191,10 @@ function summarizeEntry(entry) {
     if (q.impact) lines.push(`影响：${q.impact}`);
     if (q.question) lines.push(`询问：${clip(q.question, 800)}`);
     if (q.options?.length) lines.push(`选项：${q.options.map((o, i) => `${i + 1}. ${o}`).join(" / ")}`);
+    lines.push("用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。高风险问题须先经用户确认。");
     if (live.status === "waiting_input" && !q.deliveredAtMs) {
-      withDirLock(livePath(id), () => {
-        const current = readLiveState(id);
-        if (current?.turnId !== live.turnId || current.status !== "waiting_input" || !current.questionInfo) return;
-        q.deliveredAtMs = current.questionInfo.deliveredAtMs || Date.now();
-        if (!current.questionInfo.deliveredAtMs) writeLiveState(id, {
-          ...current, questionInfo: { ...current.questionInfo, deliveredAtMs: q.deliveredAtMs },
-        }, { locked: true });
-      });
+      const delivered = markQuestionDelivered(id, live.turnId);
+      if (delivered) q.deliveredAtMs = delivered.deliveredAtMs;
     }
   }
 
@@ -207,13 +210,17 @@ function summarizeEntry(entry) {
     lines.push(`回复：\n${clip(reply, 1800, id)}`);
   }
 
+  const journalTurn = id && parseBridgeEventsIncremental(eventsPath(id)).turns.findLast(turn => expectedTurnId ? turn.turnId === expectedTurnId : true);
+  const images = collectTurnImages(journalTurn || lastTurn || {}, meta?.cwd);
+  if (images.some(image => image.path)) lines.push(`图片：\n${images.filter(image => image.path).map(image => image.path).join("\n")}`);
+
   const worktreeInfo = task?.worktree ? task : meta?.isolation;
   if (worktreeInfo?.worktree && existsSync(worktreeInfo.worktree)) {
     let stat = "";
     let files = "";
     try {
-      stat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "diff", "--shortstat", worktreeInfo.base || "HEAD"], { encoding: "utf8" }).trim();
-      files = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "status", "--short", "--untracked-files=all"], { encoding: "utf8" }).trim();
+      stat = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "diff", "--shortstat", worktreeInfo.base || "HEAD"], { encoding: "utf8" }).trim();
+      files = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", worktreeInfo.worktree, "status", "--short", "--untracked-files=all"], { encoding: "utf8" }).trim();
     } catch {}
     lines.push(
       `worktree：${worktreeInfo.worktree}（分支 ${worktreeInfo.branch}，基于 ${worktreeInfo.base?.slice(0, 8) || "HEAD"}）${stat ? ` — ${stat}` : files ? ` — ${files.split("\n").length} 项工作区变更` : " — 无改动"}`
@@ -227,6 +234,17 @@ function hasHighRiskWaiting(entries) {
   return entries.some(
     (e) => e.state === "waiting_input" && e.live?.questionInfo?.riskLevel === "high"
   );
+}
+
+export function waitProgressMessage(ids, batchId = "") {
+  const tasks = batchId ? readJsonSafe(batchPath(batchId), null)?.tasks || [] : [];
+  const sessions = new Set([...ids.map((id) => id.split(":")[0]), ...tasks.map((task) => task.sessionId).filter(Boolean)]);
+  const notices = [...sessions].flatMap((id) => {
+    const sid = getSessionMeta(id)?.sessionId || findSessionByNativeId(id)?.sessionId || id;
+    const notice = workerSilenceNotice(readLiveState(sid));
+    return notice ? [`${id.slice(0, 8)}：${notice}`] : [];
+  });
+  return ["正在等待子会话完成", ...notices].join(" · ");
 }
 
 /**

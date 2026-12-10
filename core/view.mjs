@@ -13,10 +13,11 @@ import {
   eventsPath,
   findSessionByNativeId,
   getSessionMeta,
-  isPidAlive,
+  isWorkerAlive,
   parseBridgeEventsIncremental,
   readLiveState,
   truncateText,
+  userDecisionNotice,
 } from "./store.mjs";
 
 function formatStep(st, full) {
@@ -69,7 +70,7 @@ function loadSessionSteps(inputId) {
   }
 
   let status = live?.status || meta?.status || (turns[turns.length - 1]?.status === "running" ? "running" : "completed");
-  if ((status === "running" || status === "starting") && live?.pid && !isPidAlive(live.pid)) {
+  if (["running", "starting", "interrupting"].includes(status) && live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid)) {
     status = "failed";
   }
   if (!meta && !live && !turns.length) status = "not_found";
@@ -82,10 +83,12 @@ export async function viewSession(inputId, cursor = 0, { waitSec = 0, full = fal
   const deadline = Date.now() + maxWait * 1000;
 
   for (;;) {
-    const { sid, status, flat } = loadSessionSteps(inputId);
+    const { sid, status, flat, meta } = loadSessionSteps(inputId);
     const start = Math.max(0, Math.min(Number(cursor) || 0, flat.length));
     const slice = flat.slice(start);
     const lines = [];
+    const notice = userDecisionNotice(meta);
+    if (notice) lines.push(`⚠ ${notice}`);
     for (const item of slice) {
       if (item.kind === "user") {
         lines.push(`**▶ 输入：**\n${full ? item.detail : truncateText(item.detail, 400)}`);

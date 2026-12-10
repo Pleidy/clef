@@ -11,7 +11,7 @@ export const PROVIDER_CATALOG = Object.fromEntries(adapters.map(({ descriptor })
   [descriptor.id, { label: descriptor.label, ...descriptor.catalog }]));
 
 export function visibleProviderIds(settings = {}) {
-  return PROVIDER_IDS.filter((id) => !getDescriptor(id).experimental || settings.experimentalProviders === true);
+  return PROVIDER_IDS.filter((id) => settings.providers?.[id]?.enabled === true);
 }
 
 export function normalizeProvider(name) {

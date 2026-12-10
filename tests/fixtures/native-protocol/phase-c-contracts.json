@@ -1,0 +1,34 @@
+{
+  "source": "Protocol-spec fixtures, not recorded model conversations; local pi and dsh are unavailable. agy session/authentication in isolation was unavailable.",
+  "references": {
+    "pi": "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/rpc/rpc-types.ts",
+    "dsh": "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md",
+    "acp": "https://agentclientprotocol.com/protocol/prompt-turn"
+  },
+  "dshInitialize": {
+    "protocolVersion": 1,
+    "agentInfo": { "name": "DeepSeek Harness", "version": "0.2.2-rc.5" },
+    "agentCapabilities": { "loadSession": false, "promptCapabilities": { "image": false }, "sessionCapabilities": { "resume": {}, "list": {}, "close": {} } },
+    "authMethods": []
+  },
+  "piState": {
+    "sessionId": "pi-spec-session",
+    "sessionFile": "<ISOLATED>/session.jsonl",
+    "isStreaming": false,
+    "isCompacting": false,
+    "thinkingLevel": "low",
+    "model": { "provider": "fixture", "id": "fixture-model", "contextWindow": 100000, "input": ["text"] },
+    "messageCount": 0,
+    "pendingMessageCount": 0,
+    "steeringMode": "all",
+    "followUpMode": "all",
+    "autoCompactionEnabled": true
+  },
+  "piStats": { "sessionId": "pi-spec-session", "tokens": { "input": 80000, "output": 6000, "cacheRead": 0, "cacheWrite": 0, "total": 86000 }, "contextUsage": { "tokens": 86000, "contextWindow": 100000, "percent": 86 } },
+  "rpcEvents": [
+    { "type": "agent_start" },
+    { "type": "message_end", "message": { "role": "assistant", "content": [{ "type": "text", "text": "RPC DONE" }], "usage": { "input": 80000, "output": 6000 }, "stopReason": "stop" } },
+    { "type": "agent_end", "messages": [] },
+    { "type": "agent_settled" }
+  ]
+}

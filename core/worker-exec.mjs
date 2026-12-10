@@ -36,6 +36,7 @@ import { classifyStopCause } from "./stop-cause.mjs";
 import { cliAuth } from "./cli-auth.mjs";
 import { prepareWorkerCommand } from "./launch-context.mjs";
 import { resolvePermissionMode } from "./permissions.mjs";
+import { beginCheckpoint, finishCheckpoint } from "./checkpoints.mjs";
 
 const jobFile = process.argv[2];
 if (!jobFile) {
@@ -73,8 +74,9 @@ const {
   title,
   readOnly = false,
   permissionMode,
+  modelProfileId = "default", modelProfileAlias = "默认", fast = false,
   modelTier = job.taskMode === "plan" ? "deep" : "standard",
-  taskIntent = "write", worktreeRoot = "", roleLabel = "", runId = "", runTitle = "", workflowStage = "", isolation = null,
+  taskIntent = "write", taskTitle = title, worktreeRoot = "", roleLabel = "", runId = "", runTitle = "", workflowStage = "", isolation = null,
   customProviderId = "",
   sandbox = "",
   model = "",
@@ -120,6 +122,7 @@ let child;
 let interrupted = false;
 let cleanupPromise = null;
 let stderrTail = "";
+let cmdSpec = {}, childEnv, secrets = [];
 
 // Reopen the path on each write so rotation also works for a detached worker.
 for (const stream of [process.stdout, process.stderr]) stream.write = (chunk, encoding, callback) => {
@@ -209,18 +212,18 @@ const launchState = readLiveState(sessionId);
 if (launchState?.turnId === turnId && launchState.status === "interrupted") process.exit(0);
 
 const effectivePermission = resolvePermissionMode({ permissionMode, readOnly });
-const effectiveRole = role === "master" && effectivePermission !== "read-only" ? "master" : "worker";
+const effectiveRole = role === "master" ? "master" : "worker";
 
 let redact = (text) => String(text);
 
 function syncLive(status, extra = {}) {
   const isActive = ["running", "starting", "interrupting"].includes(status);
   writeLiveState(sessionId, {
-    sessionId,
+    sessionId, clientMessageId: job.clientMessageId,
     provider,
-    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && !readOnly && !interrupted,
-    permissionMode: effectivePermission,
-    modelTier,
+    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && job.allowMasterOrchestration !== false && !interrupted,
+    permissionMode: effectivePermission, sessionPermissionMode: job.sessionPermissionMode,
+    modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
     customProviderId,
     nativeSessionId: ctx.nativeSessionId || null,
@@ -236,7 +239,7 @@ function syncLive(status, extra = {}) {
     turnStartedAtMs: startedAtMs,
     model: ctx.model || model || null,
     effort: effort || null,
-    sandbox: extra.sandbox || sandbox || (readOnly ? "read-only" : "writable"),
+    sandbox: extra.sandbox || sandbox || (readOnly === true ? "read-only" : "writable"),
     currentStep: lastStep,
     stream: isActive ? buildLiveStreamSnapshot(redact) : null,
     deniedActions: ctx.deniedActions,
@@ -258,13 +261,14 @@ function updateBatchTask(patch) {
 }
 
 const onSignal = (sig) => {
+  if (finalized) return;
   if (interrupted) return;
   interrupted = true;
   // Capture once, before the CLI exits and its descendants are reparented.
-  const snapshot = child?.pid ? snapshotDescendants(child.pid) : [];
+  const snapshot = child?.pid ? snapshotDescendants(child.pid).map((p) => provider === "opencode" && p.pid === child.pid ? { ...p, pgid: child.pid } : p) : [];
   if (child?.pid) {
     signalSnapshot(snapshot, child.pid, adapter.descriptor.interruptSignal);
-    cleanupPromise = reapSnapshot(snapshot);
+    cleanupPromise = reapSnapshot(snapshot, provider === "opencode" ? { delayMs: 350, termAfterMs: 150, retryMs: 20, rootPid: child.pid, groupPid: child.pid } : {});
   }
   syncLive("interrupting");
   console.log(`[worker-exec] received ${sig}, terminating child pid=${child?.pid || "preflight"}`);
@@ -272,14 +276,54 @@ const onSignal = (sig) => {
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 process.on("SIGINT", () => onSignal("SIGINT"));
 
+function onCrash(error) {
+  if (finalized) return;
+  ctx.isError = true;
+  ctx.errorMessage = redact(error instanceof Error ? error.stack || error.message : String(error));
+  try { console.error(`[worker-exec] fatal: ${ctx.errorMessage}`); } catch {}
+  if (child?.pid) {
+    const snapshot = snapshotDescendants(child.pid);
+    signalSnapshot(snapshot, child.pid, "SIGTERM");
+    cleanupPromise = reapSnapshot(snapshot);
+  }
+  try {
+    Promise.resolve(finishTurn(1, null)).catch(() => process.exit(1));
+  } catch {
+    process.exit(1);
+  }
+}
+process.on("uncaughtException", onCrash);
+process.on("unhandledRejection", onCrash);
+
+let commandDelivery = "";
+let checkpoint;
+let checkpointPromise;
+function commandReceipt(status, error = "") {
+  if (!job.clientMessageId || ["delivered", "rejected"].includes(commandDelivery)) return;
+  commandDelivery = status;
+  appendEvent(sessionId, { type: `command.${status}`, clientMessageId: job.clientMessageId, turnId, error });
+  if (status === "delivered") upsertSessionMeta(sessionId, { pendingHistoryReplay: "", resetNative: false, forkPending: false });
+}
+
 // Resolve secrets exclusively in this process; jobs/session metadata contain only the stable ID.
+appendEvent(sessionId, {
+  type: "turn_start", turnId, provider, prompt, attachments: job.attachments || [], masterCaller, clientMessageId: job.clientMessageId,
+  modelProfileId, modelProfileAlias, model, effort, requestedModel: model, requestedEffort: effort, permissionMode: effectivePermission, permissionOverrideOnce: job.permissionOverrideOnce === true, fast,
+  runId, runTitle, workflowStage, label: roleLabel, roleLabel, taskTitle: roleLabel || taskTitle,
+  taskIntent, masterSessionId, parentSessionId, rootSessionId,
+});
 syncLive("starting");
-let cmdSpec, childEnv, secrets = [];
 try {
+  const parentEnv = { ...process.env };
+  for (const name of ["CLEF_WORKTREE_PATH", "CLEF_REPO_PATH", "CLEF_READ_ONLY"]) delete parentEnv[name];
+  if (isolation?.worktree) parentEnv.CLEF_WORKTREE_PATH = isolation.worktree;
+  if (isolation?.repoCwd) parentEnv.CLEF_REPO_PATH = isolation.repoCwd;
+  if (readOnly === true) parentEnv.CLEF_READ_ONLY = "1";
+
   ({ cmdSpec, childEnv, secrets } = await prepareWorkerCommand(adapter, {
-    ...job, permissionMode: effectivePermission, role: effectiveRole, headless: true,
+    ...job, permissionMode: effectivePermission, role: effectiveRole, headless: true, selfContainedMcp: true,
   }, { parentEnv: {
-    ...process.env,
+    ...parentEnv,
     AGENT_BRIDGE_ROLE: effectiveRole,
     AGENT_BRIDGE_MASTER: masterCaller,
     AGENT_BRIDGE_MASTER_SESSION: effectiveRole === "master" ? sessionId : masterSessionId || "",
@@ -288,11 +332,12 @@ try {
   } }));
 } catch (error) {
   if (interrupted) {
-    cmdSpec = { sandbox: sandbox || (readOnly ? "read-only" : "workspace-write") };
+    cmdSpec = { sandbox: sandbox || (readOnly === true ? "read-only" : "workspace-write") };
     await finishTurn(0, "SIGTERM"); process.exit(0);
   }
   ctx.isError = true;
   ctx.errorMessage = error.message;
+  commandReceipt("rejected", ctx.errorMessage);
   appendEvent(sessionId, { type: "error", turnId, message: ctx.errorMessage });
   const stopCause = stopCauseForFailure();
   appendEvent(sessionId, { type: "turn_complete", turnId, status: "failed", stopCause, finalMessage: "", durationMs: Date.now() - startedAtMs });
@@ -301,9 +346,13 @@ try {
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
   if (job.rootSessionId) await drainDispatchTree(rootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
-  if (worktreeRoot && !readOnly && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
+  if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
 }
+// Resolve CLI/environment setup first; its startup cannot spend the bounded
+// file-scan budget. Capture the before-image before spawning the executor.
+checkpointPromise = Promise.resolve(beginCheckpoint(sessionId, turnId, cwd, { isCancelled: () => interrupted && !child?.pid })).catch(() => null);
+checkpoint = await checkpointPromise;
 if (interrupted) { await finishTurn(0, "SIGTERM"); process.exit(0); }
 if (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== turnId) process.exit(0);
 redact = (text) => secrets.reduce((out, secret) => {
@@ -312,19 +361,12 @@ redact = (text) => secrets.reduce((out, secret) => {
   return out;
 }, String(text));
 
-appendEvent(sessionId, {
-  type: "turn_start",
-  turnId,
-  prompt,
-  masterCaller,
-  provider,
-});
 for (const warning of [job.workspaceWarning, job.workspaceNotice, ...(cmdSpec.warnings || [])].filter(Boolean)) appendEvent(sessionId, { type: "message", phase: "commentary", turnId, text: warning });
 
-syncLive("running", { sandbox: cmdSpec.sandbox });
+syncLive("starting", { sandbox: cmdSpec.sandbox });
 writeMeta({
   provider,
-  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: !readOnly,
+  sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: job.allowMasterOrchestration !== false,
   title,
   cwd,
   masterCaller,
@@ -333,7 +375,8 @@ writeMeta({
   model: cmdSpec.model || model || null,
   effort: cmdSpec.effort || effort || null,
   sandbox: cmdSpec.sandbox,
-  status: "running",
+  sessionPermissionMode: job.sessionPermissionMode,
+  status: "starting",
   activeTurnId: turnId,
   turnStartedAtMs: startedAtMs,
   batchId: batchId || null,
@@ -342,15 +385,18 @@ updateBatchTask({ state: "running", sessionId, startedAtMs });
 
 console.log(`[worker-exec ${new Date().toISOString()}] spawn ${provider}: ${cmdSpec.bin}${customProviderId ? ` customProviderId=${customProviderId}` : ""}`);
 
+const cliStartedAtMs = Date.now();
 try {
   child = spawn(cmdSpec.bin, cmdSpec.args, {
     cwd: cmdSpec.cwd,
     env: childEnv,
+    detached: provider === "opencode",
     stdio: [cmdSpec.stdinText === null ? "ignore" : "pipe", "pipe", "pipe"],
   });
 } catch (e) {
   ctx.isError = true;
   ctx.errorMessage = redact(`Failed to spawn ${cmdSpec.bin}: ${e.message}`);
+  commandReceipt("rejected", ctx.errorMessage);
   console.error(ctx.errorMessage);
   appendEvent(sessionId, { type: "error", turnId, message: ctx.errorMessage });
   const stopCause = stopCauseForFailure();
@@ -360,11 +406,17 @@ try {
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
   if (job.rootSessionId) await drainDispatchTree(rootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
-  if (worktreeRoot && !readOnly && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
+  if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
 }
 
-if (child.stdin) child.stdin.on("error", () => {});
+child.once("spawn", () => {
+  appendEvent(sessionId, { type: "process.started", ts: cliStartedAtMs, turnId, clientMessageId: job.clientMessageId });
+  writeMeta({ status: "running" });
+  syncLive("running", { sandbox: cmdSpec.sandbox });
+  if (cmdSpec.stdinText === null) commandReceipt("delivered");
+});
+if (child.stdin) child.stdin.on("error", () => commandReceipt("unknown", "CLI 输入投递未确认，不会自动重发"));
 createInterface({ input: child.stderr }).on("line", (line) => {
   const safe = stripTerminalOsc(redact(line)) + "\n";
   process.stderr.write(safe);
@@ -373,6 +425,7 @@ createInterface({ input: child.stderr }).on("line", (line) => {
 child.on("error", () => {
   ctx.isError = true;
   ctx.errorMessage = `无法启动 ${provider} CLI，请检查本机安装与执行路径`;
+  commandReceipt("rejected", ctx.errorMessage);
 });
 
 const rl = createInterface({ input: child.stdout });
@@ -403,6 +456,7 @@ function scheduleStreamFlush() {
 }
 
 rl.on("line", (line) => {
+  if (finalized) return;
   const safeLine = stripTerminalOsc(redact(line));
   const trimmed = safeLine.trim();
   if (!trimmed) return;
@@ -416,7 +470,10 @@ rl.on("line", (line) => {
   }
 
   // Skip high-volume stream_event chunks from raw.log to prevent input_json_delta bloat & split-secret leaks.
-  if (raw.type !== "stream_event") {
+  const incremental = raw.type === "stream_event" ||
+    (provider === "pi" && raw.type === "message_update") ||
+    (provider === "antigravity" && raw.event === "step_update" && raw.step_update?.state !== "DONE");
+  if (!incremental) {
     process.stdout.write(JSON.stringify(raw) + "\n");
   }
 
@@ -438,6 +495,8 @@ rl.on("line", (line) => {
 
   for (const ev of events) {
     if (ev.type === "stream_delta") {
+      if ((ev.textDelta || ev.activeTool) && streamState.thinkingActive) { appendEvent(sessionId, { type: "thinking.end", turnId }); streamState.thinkingActive = false; }
+      if (ev.thinkingDelta) { streamState.thinkingActive = true; appendEvent(sessionId, { type: "thinking", turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" }); }
       if (applyStreamDelta(ev)) hasStreamDelta = true;
       continue;
     }
@@ -489,7 +548,7 @@ rl.on("line", (line) => {
 });
 
 if (cmdSpec.stdinText !== null && child.stdin) {
-  child.stdin.end(cmdSpec.stdinText);
+  child.stdin.end(cmdSpec.stdinText, (error) => commandReceipt(error ? "unknown" : "delivered", error ? "CLI 输入投递未确认，不会自动重发" : ""));
 }
 
 child.on("close", (code, signal) => {
@@ -504,7 +563,8 @@ child.on("close", (code, signal) => {
   }
 });
 
-function finishTurn(code, signal) {
+async function finishTurn(code, signal) {
+  if (!commandDelivery) commandReceipt("unknown", "轮次已结束，但投递未确认；不会自动重发");
   if (finalized) return;
   if (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== turnId) { process.exit(0); return; }
   finalized = true;
@@ -545,6 +605,8 @@ function finishTurn(code, signal) {
   if (status === "failed" && ctx.errorMessage) {
     appendEvent(sessionId, { type: "error", turnId, message: ctx.errorMessage, exitCode: code });
   }
+  const changes = await finishCheckpoint(checkpoint || await checkpointPromise);
+  if (changes) appendEvent(sessionId, { type: "turn.changes", turnId, changes: { ...changes, files: changes.files.map(({ diff, ...f }) => f) } });
 
   const stopCause = status === "failed" ? stopCauseForFailure(finalMsg, stderrTail) : null;
   appendEvent(sessionId, {
@@ -576,15 +638,13 @@ function finishTurn(code, signal) {
 
   const prevMeta = getSessionMeta(sessionId);
   const resolvedSandbox = cmdSpec.sandbox || sandbox || prevMeta?.sandbox || null;
-  const resolvedReadOnly = Boolean(
-    readOnly || resolvedSandbox === "read-only" || resolvedSandbox === "plan"
-  );
+  const resolvedReadOnly = readOnly === true;
   writeMeta({
     nativeSessionId: ctx.nativeSessionId || initialNativeId || null,
     model: ctx.model || model || null,
     effort,
-    permissionMode: effectivePermission,
-    modelTier,
+    permissionMode: effectivePermission, sessionPermissionMode: job.sessionPermissionMode,
+    modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
     customProviderId,
     sandbox: resolvedSandbox,
@@ -623,7 +683,7 @@ function finishTurn(code, signal) {
   });
 
   const exitCode = status === "failed" ? 1 : 0;
-  return Promise.resolve()
+  return Promise.resolve(cleanupPromise)
     .then(() => drainSessionQueue(sessionId, turnId))
     .then(() => { if (job.rootSessionId) return drainDispatchTree(rootSessionId); })
     .then(() => { if (batchId) return launchNextBatchTasks(batchId); })

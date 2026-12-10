@@ -29,7 +29,7 @@ if (!process.env.CLEF_DESKTOP_TEST_BOOTSTRAPPED) {
   const fixtureState = mkdtempSync(join(tmpdir(), "clef-desktop-state-"));
   installFakeClis(fixtureState);
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: { ...process.env, CLEF_HOME: fixtureState, CLEF_CODEX_HOME: join(fixtureState, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureState, "codex-home"), CLEF_DESKTOP_TEST_BOOTSTRAPPED: "1" }, stdio: "inherit",
+    env: { ...process.env, CLEF_HOME: join(fixtureState, ".clef"), CLEF_CODEX_HOME: join(fixtureState, "codex-home"), BRIDGE_CODEX_HOME: join(fixtureState, "codex-home"), CLEF_DESKTOP_TEST_BOOTSTRAPPED: "1" }, stdio: "inherit",
   });
   process.exit(result.status ?? 1);
 }
@@ -184,6 +184,8 @@ assert.deepEqual(addUsage({ total: 100, estimatedOnly: true }, codexDetail.usage
 const workerSource = readFileSync(new URL("../core/worker-exec.mjs", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "").replace(/^#!.*\n/, "");
 async function workerUsage(provider, previous, raw, outcome = {}) {
   let metadata = previous || {};
+  let terminal;
+  const finished = new Promise((resolve) => { terminal = resolve; });
   const child = new EventEmitter(), lines = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdout = new EventEmitter();
@@ -197,9 +199,10 @@ async function workerUsage(provider, previous, raw, outcome = {}) {
     prepareWorkerCommand: async () => ({ cmdSpec: { bin: "fixture", args: [], cwd: root, stdinText: null, sandbox: "read-only" }, childEnv: {}, secrets: [] }),
     readFileSync: () => JSON.stringify({ provider, sessionId: "fixture-worker", turnId: "turn", cwd: root, prompt: "test" }), unlinkSync: noop,
     normalizeProvider: (p) => p, getAdapter: () => ({ descriptor: getDescriptor(provider), parseStreamLine, buildCommand: () => ({ bin: "fixture", args: [], stdinText: null, sandbox: "read-only" }) }),
-    ensureDirs: noop, appendEvent: noop, writeLiveState: noop, launchNextBatchTasks: noop,
+    ensureDirs: noop, appendEvent: noop, writeLiveState: (_, state) => { if (["completed", "failed", "interrupted", "waiting_input"].includes(state.status)) terminal(); }, launchNextBatchTasks: noop,
     readLiveState: () => null, appendLog: noop, sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
     snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: async () => ({}),
+    beginCheckpoint: noop, finishCheckpoint: noop,
     classifyStopCause: () => null, cliAuth: { clearCache: noop },
     getSessionMeta: () => metadata, upsertSessionMeta: (_, patch) => { metadata = { ...metadata, ...patch }; },
     truncateText: (value, length) => String(value || "").slice(0, length), classifyFinalMessageQuestion: () => ({ waitingInput: false }),
@@ -210,6 +213,7 @@ async function workerUsage(provider, previous, raw, outcome = {}) {
     : provider === "claude" ? { type: "result", subtype: "success", result: "done", usage: raw }
     : { event: "result", result: { status: "SUCCESS", response: "done", usage: raw } })));
   child.emit("close", outcome.code ?? 0, outcome.signal || null);
+  await finished;
   return JSON.parse(JSON.stringify(metadata));
 }
 const codexFirst = await workerUsage("codex", null, { input_tokens: 100, cached_input_tokens: 80, output_tokens: 20 });
@@ -313,12 +317,13 @@ const { buildCommand: buildClaudeCmd } = await import("../adapters/claude.mjs");
 // Settings persistence & 0600 mode check in temp fixture
 const testSettingsFile = join(root, "settings.json");
 const defSettings = readSettings(testSettingsFile);
-assert.equal(defSettings.defaultProvider, "codex");
+assert(!Object.hasOwn(defSettings, "defaultProvider"));
 assert.equal(defSettings.providers.codex.allowMasterOrchestration, true);
-const savedSettings = writeSettings({ defaultProvider: "claude", providers: { codex: { effort: "ultra" }, claude: { model: "opus", effort: "xhigh" } } }, testSettingsFile);
-assert.equal(savedSettings.defaultProvider, "claude");
-assert.equal(savedSettings.providers.codex.standard.effort, "ultra");
-assert.equal(savedSettings.providers.claude.standard.model, "opus");
+defSettings.providers.codex.enabled = true;
+const savedSettings = writeSettings({ providers: { codex: { effort: "ultra" }, claude: { enabled: true, model: "opus", effort: "xhigh" } } }, testSettingsFile);
+assert(!Object.hasOwn(savedSettings, "defaultProvider"));
+assert.equal(savedSettings.providers.codex.modelProfiles[0].effort, "ultra");
+assert.equal(savedSettings.providers.claude.modelProfiles[0].model, "opus");
 assert.equal(statSync(testSettingsFile).mode & 0o777, 0o600);
 assert.throws(() => validateSettingsUpdate({ defaultProvider: "bad" }));
 assert.throws(() => validateSettingsUpdate({ providers: { codex: { model: "bad model with spaces" } } }));
@@ -331,18 +336,20 @@ assert(codexWorker.args.includes("mcp_servers.clef.enabled=true"));
 assert(codexWorker.args.includes("mcp_servers.clef.tool_timeout_sec=43200"));
 const codexMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(!codexMaster.args.includes("mcp_servers.clef.enabled=false"));
-assert(codexMaster.args.includes('mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]'));
+const masterMcpEnvVars = JSON.parse(codexMaster.args.find((value) => value.startsWith("mcp_servers.clef.env_vars=")).split("=", 2)[1]);
+assert(masterMcpEnvVars.includes("CLEF_HOME") && masterMcpEnvVars.includes("AGENT_BRIDGE_ROLE"));
+for (const key of ["AGENT_BRIDGE_PORT", "AGENT_BRIDGE_MASTER_SESSION", "CLEF_SESSION_ID", "CLEF_ROOT_ID", "CLEF_TURN_ID"]) assert.equal(masterMcpEnvVars.includes(key), Boolean(process.env[key]));
 const codexReadOnlyMaster = buildCodexCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
 assert(codexReadOnlyMaster.sandbox === "read-only");
-assert(!codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
+assert(codexReadOnlyMaster.args.some((a) => a.includes("mcp_servers.clef.env_vars")));
 const claudeWorker = buildClaudeCmd({ prompt: "hi", cwd, role: "worker", readOnly: false });
-assert(claudeWorker.args.some((a) => a.endsWith("worker-claude-mcp.json")));
+assert(claudeWorker.args.some((a) => /worker-claude-[a-f0-9]{12}-mcp\.json$/.test(a)));
 assert(claudeWorker.args.some((a) => a.includes("mcp__clef__*")));
 const claudeMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: false });
 assert(claudeMaster.args.some((a) => a.endsWith("master-mcp.json")));
 assert(claudeMaster.args.some((a) => a.includes("mcp__clef__*")));
 const claudeRoMaster = buildClaudeCmd({ prompt: "hi", cwd, role: "master", readOnly: true });
-assert(claudeRoMaster.args.some((a) => a.endsWith("empty-mcp.json")));
+assert(JSON.parse(readFileSync(claudeRoMaster.args[claudeRoMaster.args.indexOf("--mcp-config") + 1], "utf8")).mcpServers.clef);
 
 assert.deepEqual(
   validateStartRequest({ provider: "codex", cwd, prompt: " task ", readOnly: true }, defSettings),
@@ -352,8 +359,9 @@ assert.deepEqual(
   validateStartRequest({ provider: "codex", cwd, prompt: "task", readOnly: false, model: "gpt-6.2-sol", effort: "ultra", asMaster: false }, defSettings),
   { provider: "codex", cwd, prompt: "task", readOnly: false, title: "", model: "gpt-6.2-sol", effort: "ultra", asMaster: false }
 );
-for (const extra of ["sandbox", "allowMcp", "sessionId", "fork", "batchId", "masterCaller"]) assert.throws(() => validateStartRequest({ provider: "codex", cwd, prompt: "task", readOnly: true, [extra]: "bad" }, defSettings));
+for (const extra of ["sandbox", "allowMcp", "fork", "batchId", "masterCaller"]) assert.throws(() => validateStartRequest({ provider: "codex", cwd, prompt: "task", readOnly: true, [extra]: "bad" }, defSettings));
 for (const bad of [{ provider: "agy" }, { cwd: "." }, { cwd: join(root, "missing") }, { readOnly: "false" }, { prompt: "" }, { model: "bad model!" }, { effort: "bogus" }, { asMaster: "yes" }]) assert.throws(() => validateStartRequest({ provider: "codex", cwd, prompt: "task", readOnly: false, ...bad }, defSettings));
+assert.equal(validateStartRequest({ provider: "codex", cwd, prompt: "task", sessionId: "client-created-session", clientMessageId: "client-message" }, defSettings).clientMessageId, "client-message");
 const nativeSnapshot = buildSessionsList({ source: "native" });
 assert.equal(nativeSnapshot.runningCount, 0);
 assert.equal(nativeSnapshot.waitingHighCount, 0);

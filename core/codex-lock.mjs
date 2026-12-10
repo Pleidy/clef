@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { BRIDGE_ROOT } from "./store-base.mjs";
 
 export function codexHomes({ home = homedir(), bridgeRoot = BRIDGE_ROOT } = {}) {
-  return [...new Set([process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(bridgeRoot, "codex-home"),
+  const bridgeHome = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(bridgeRoot, "codex-home");
+  return [...new Set([bridgeHome, join(bridgeHome, "api-key"),
     process.env.CODEX_HOME || join(home, ".codex"), join(home, ".codex"), join(home, ".clef", "codex-home")])];
 }
 const LOCK_DIRS = codexHomes().map((dir) => join(dir, "thread-writer-locks"));

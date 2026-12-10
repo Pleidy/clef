@@ -3,25 +3,25 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { APP_ROOT, STATE_DIR, atomicWriteJson } from "../core/store-base.mjs";
+import { APP_ROOT, STATE_DIR, atomicWriteJson, configWritePath, clefMcpEnv } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
-import { quoteShell, resolveCliBin } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 
 export const TESTED_VERSION = "0.2.2-rc.5";
 export const resolveDshBin = (context) => resolveCliBin("dsh", "CLEF_DSH_BIN", context);
-const patchDir = (job) => join(STATE_DIR, "provider-config/dsh", job.sessionId || createHash("sha256").update(`${job.customProvider?.id || "native"}/${job.model || ""}/${job.effort || ""}/${job.permissionMode || "auto"}/${job.role || "worker"}`).digest("hex").slice(0, 20));
+const patchDir = (job) => join(STATE_DIR, "provider-config/dsh", job.sessionId || createHash("sha256").update(`${job.customProvider?.id || "native"}/${job.model || ""}/${job.effort || ""}/${job.permissionMode || "ask"}/${job.role || "worker"}`).digest("hex").slice(0, 20));
 export function uploadPatch(allow = false) {
   return [{ id: "session-log-deepseek", config: { enabled: allow === true } },
     ...(allow ? [] : [{ id: "session-telemetry-otel", config: { mode: "DISABLED" } }])];
 }
 function mcpEntry(nodePath, serverPath, env = {}) {
   return { id: "clef-mcp", name: "@deepseek-ai/dsh-mcp-client", config: { transport: "stdio", serverName: "clef", command: nodePath, args: [serverPath],
-    env: { AGENT_BRIDGE_CALLER: "dsh", ...env }, toolCallTimeoutMs: 43_200_000 } };
+    env: clefMcpEnv({ ...env, AGENT_BRIDGE_CALLER: "dsh" }), toolCallTimeoutMs: 43_200_000 } };
 }
 export function buildCommand(job) {
-  const { prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, cliVersion = TESTED_VERSION, nativeSelection } = job;
-  const permission = resolvePermissionMode(job), preset = permission === "read-only" ? "read-only" : permission === "turbo" ? "danger-full-access" : "workspace-write";
+  const { prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, allowMasterOrchestration = true, cliVersion = TESTED_VERSION, nativeSelection } = job;
+  const permission = resolvePermissionMode(job), preset = job.readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const patch = uploadPatch(allowSessionLogUpload);
   if (customProvider) {
     const route = `clef-${customProvider.id}`, api = { anthropic: "anthropic-messages", "openai-chat": "openai-completions", "openai-responses": "openai-responses" }[customProvider.protocol];
@@ -35,10 +35,11 @@ export function buildCommand(job) {
     patch.push({ id: "agent-default-model", config: { ...selection, ...(effort ? { reasoningEffort: effort } : {}) } });
   }
   const installed = integrationText(join(process.env.DSH_HOME || join(homedir(), ".dsh"), "cordis.patch.yml"));
-  const hasClef = installed.includes("# clef-mcp:begin") || /"id"\s*:\s*"clef-mcp"/.test(installed);
-  if (permission !== "read-only") {
+  const hasClef = hasClefIntegration(installed);
+  if (allowMasterOrchestration !== false) {
     const entry = mcpEntry(process.execPath, join(APP_ROOT, "mcp/server.mjs"), {
-    AGENT_BRIDGE_ROLE: role, CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
+    ...(job.mcpEnvironment || process.env),
+    AGENT_BRIDGE_ROLE: role, AGENT_BRIDGE_MASTER_SESSION: job.masterSessionId || "", CLEF_SESSION_ID: job.sessionId || "", CLEF_ROOT_ID: job.rootSessionId || "", CLEF_TURN_ID: job.turnId || "",
     });
     patch.push(hasClef ? { ...entry, disabled: false } : { insert: [entry] });
   } else if (hasClef) patch.push({ id: "clef-mcp", disabled: true });
@@ -54,9 +55,9 @@ export async function prepareEnv({ job, custom, profile, run, childEnv }) {
   const allowSessionLogUpload = profile.allowSessionLogUpload === true;
   const safeFile = join(STATE_DIR, "provider-config/dsh/upload-policy.json");
   atomicWriteJson(safeFile, uploadPatch(allowSessionLogUpload), { mode: 0o600 });
-  const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 5000, env: childEnv });
+  const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const cliVersion = String(result.stdout).match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0] || "unknown";
-  const model = custom ? job.model || custom.models?.[0] || custom.standard?.model || custom.deep?.model : job.model;
+  const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("dsh 自定义服务商需要指定模型");
   let nativeSelection;
   if (!custom && !model && job.effort) {
@@ -82,10 +83,10 @@ export function parseStreamLine(raw, ctx) {
     out.push({ type: "action", id: raw.callId, kind: raw.tool === "bash" ? "commandExecution" : /write|edit|patch/.test(raw.tool) ? "fileChange" : "toolCall", label: raw.tool, detail: JSON.stringify(raw.input), status: "running" });
   }
   if (raw.type === "tool_result") {
-    const tool = ctx.tools?.[raw.callId] || {}, detail = [raw.result, typeof raw.error === "string" ? raw.error : JSON.stringify(raw.error || "")].filter(Boolean).join("\n");
+    const tool = ctx.tools?.[raw.callId] || {}, detail = [raw.result, raw.error ? typeof raw.error === "string" ? raw.error : JSON.stringify(raw.error) : ""].filter(Boolean).join("\n");
     const denied = /permission|denied|not allowed|approval|sandbox|EACCES/i.test(detail) && raw.status === "error";
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: tool.name, tool_input: tool.input, reason: detail });
-    out.push({ type: "action", id: raw.callId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : /write|edit|patch/.test(tool.name) ? "fileChange" : "toolCall", label: tool.name || "工具调用", detail, status: denied ? "denied" : raw.status });
+    out.push({ type: "action", id: raw.callId, kind: denied ? "deniedAction" : tool.name === "bash" ? "commandExecution" : /write|edit|patch/.test(tool.name) ? "fileChange" : "toolCall", label: tool.name || "工具调用", detail: JSON.stringify(tool.input), output: detail, denied: Boolean(denied), status: denied ? "denied" : raw.status });
   }
   if (raw.type === "status" && raw.phase === "step_end" && raw.usage) {
     ctx.usage = ctx.usage ? Object.fromEntries([...new Set([...Object.keys(ctx.usage), ...Object.keys(raw.usage)])].map((key) => [key, (ctx.usage[key] || 0) + (raw.usage[key] || 0)])) : raw.usage;
@@ -97,18 +98,26 @@ export function parseStreamLine(raw, ctx) {
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} dsh ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
 export async function authProbe({ env, run, settingsReader, installation, home }) {
   const loginCommand = descriptor.loginCommand(undefined, { profile: settingsReader().providers.dsh });
-  try { if (!installation?.version) await run(resolveDshBin({ env, home }), ["--version"], { env, encoding: "utf8", timeout: 3000 });
+  try { if (!installation?.version) await run(resolveDshBin({ env, home }), ["--version"], { env, encoding: "utf8", timeout: 10_000 });
     const loggedIn = Boolean(env.DEEPSEEK_API_KEY);
     return { provider: "dsh", installed: true, loggedIn, status: loggedIn ? "ok" : "unauthenticated", summary: loggedIn ? "已配置原生 API Key" : "尚未配置 dsh headless 凭据", detail: "headless 使用 DEEPSEEK_API_KEY 或 Clef API Key 服务商；原生账号登录仅供 TUI 使用。", canAuthorize: true, loginLabel: "打开原生 CLI", loginCommand };
   } catch (error) { return { provider: "dsh", installed: error.code !== "ENOENT", loggedIn: false, status: error.code === "ENOENT" ? "missing" : "warn", summary: error.code === "ENOENT" ? "未安装 dsh CLI" : "dsh 运行状态暂未确认", detail: "要求 Node ≥24.9；安装后重新检测，也可在 API Key 服务商中配置模型来源。", canAuthorize: error.code !== "ENOENT", loginCommand }; }
 }
 const START = "# clef-mcp:begin", END = "# clef-mcp:end";
-function integrationText(file) { try { return readFileSync(file, "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; } }
+function integrationText(file, tolerant = false) { try { return readFileSync(file, "utf8"); } catch (error) { if (tolerant || error.code === "ENOENT") return ""; throw error; } }
+const hasClefIntegration = (text) => text.includes(START) || /(?:"id"\s*:\s*"clef-mcp"|\bid\s*:\s*['"]?clef-mcp['"]?(?=\s|$))/m.test(text);
 const integration = {
   files: (home) => ({ dsh: join(process.env.DSH_HOME || join(home, ".dsh"), "cordis.patch.yml") }),
-  state: ({ files }) => { const text = integrationText(files.dsh); const enabled = text.includes(START) || /"id"\s*:\s*"clef-mcp"/.test(text); return { mcp: enabled, enabled }; },
+  state: ({ files }) => {
+    const text = integrationText(files.dsh, true), enabled = hasClefIntegration(text);
+    let rows;
+    try { rows = JSON.parse(text); }
+    catch { rows = text.split("\n").flatMap((line) => { try { return [{ insert: JSON.parse(line.match(/^- insert:\s*(\[.*\])$/)?.[1]) }]; } catch { return []; } }); }
+    const server = (Array.isArray(rows) ? rows : []).flatMap((row) => row?.insert || [row]).find((row) => row?.id === "clef-mcp")?.config;
+    return { mcp: enabled, enabled, needsRepair: enabled && !mcpPathsExist(server?.command, server?.args) };
+  },
   async change({ files, enabled, nodePath, serverPath, atomicJson }) {
-    const file = files.dsh, text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
+    const file = configWritePath(files.dsh), text = integrationText(file), row = { insert: [mcpEntry(nodePath, serverPath)] };
     const { readSettings } = await import("../core/store.mjs");
     const policy = uploadPatch(readSettings().providers.dsh.allowSessionLogUpload);
     let json;
@@ -125,14 +134,15 @@ const integration = {
   },
 };
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.dsh, resolveBin: resolveDshBin,
-  id: "dsh", order: 60, aliases: [], label: "dsh", color: "#2563eb", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
+  id: "dsh", order: 60, aliases: [], label: "dsh", color: "#16869b", experimental: true, preview: "开发者预览", binEnv: "CLEF_DSH_BIN", binName: "dsh",
   catalog: { models: ["", "deepseek-v4-pro", "deepseek-flash"], efforts: ["", "off", "low", "high", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: { allowSessionLogUpload: false } },
   normalizeProfile: (src) => ({ allowSessionLogUpload: src.allowSessionLogUpload === true }),
   validateProfile: (cfg) => { if (cfg.allowSessionLogUpload !== undefined && typeof cfg.allowSessionLogUpload !== "boolean") throw new Error("allowSessionLogUpload 必须是布尔值"); return cfg.allowSessionLogUpload === undefined ? {} : { allowSessionLogUpload: cfg.allowSessionLogUpload }; },
   customProtocols: ["anthropic", "openai-chat", "openai-responses"],
-  capabilities: { fork: false, master: true, takeover: "headless", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: false, master: true, takeover: "headless", nativeSessions: false, quota: false, streaming: "block", permissionModes: PERMISSION_MODES },
   successRule: "exitCode", interruptSignal: "SIGTERM", callerWaitStrategy: "blocking", prepareEnv, normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: raw ? addUsage(previous?.usage, normalizeUsage(raw)) : previous?.usage || null }),
   takeoverCommand, loginCommand: (_guard, { profile } = {}) => {

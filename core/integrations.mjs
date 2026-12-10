@@ -1,20 +1,20 @@
 /** Native CLI discovery and narrowly scoped integration changes. No npm dependencies. */
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
-  constants, accessSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
+  chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { APP_ROOT, DATA_ROOT } from "./store-base.mjs";
+import { APP_ROOT, DATA_ROOT, isPidAlive, configWritePath } from "./store-base.mjs";
 import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/index.mjs";
 import { readSettings } from "./store.mjs";
+import { executableExists, resolveCliBin, PROBE_TIMEOUT_MS, probeTimedOut, withEnvProxy } from "./shell.mjs";
 
 const runFile = promisify(execFile);
 const targets = () => PROVIDER_IDS.filter((id) => getDescriptor(id).integration);
 const TTL_MS = 60_000;
-const semver = (value) => String(value).replace(/^v/, "").split(".").map((v) => parseInt(v, 10) || 0);
-const descending = (a, b) => { const x = semver(a), y = semver(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; };
 
 function readObject(file) {
   try {
@@ -28,8 +28,9 @@ function readObject(file) {
 }
 
 function atomicJson(file, value) {
+  file = configWritePath(file);
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const temp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     chmodSync(temp, 0o600);
@@ -46,7 +47,7 @@ export function updatePluginDirs(value, pluginDir, enabled) {
   return next.join(":");
 }
 
-export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataRoot = DATA_ROOT, bridgeRoot, nodePath = process.execPath, environment = process.env, commandRunner = runFile } = {}) {
+export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataRoot = DATA_ROOT, bridgeRoot, nodePath = process.env.CLEF_NODE_PATH || process.execPath, environment = process.env, commandRunner = runFile } = {}) {
   const codeRoot = bridgeRoot || appRoot;
   const stateRoot = bridgeRoot || dataRoot;
   const files = Object.assign({}, ...targets().map((id) => getDescriptor(id).integration.files(home)));
@@ -55,48 +56,39 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
   let cache = null, refresh = null;
   let queue = Promise.resolve();
 
-  function searchDirs() {
-    let versions = [];
-    const nvm = join(home, ".nvm", "versions", "node");
-    try { versions = readdirSync(nvm).sort(descending).map((v) => join(nvm, v, "bin")); } catch {}
-    return [...new Set([dirname(nodePath), join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", ...versions, ...(environment.PATH || "").split(":").filter(Boolean)])];
-  }
-  const cliEnvironment = () => ({ ...environment, PATH: [...new Set([...searchDirs(), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":") });
+  const cliEnvironment = () => withEnvProxy(environment);
 
   function discover() {
-    const dirs = searchDirs();
     const clis = {};
     for (const target of PROVIDER_IDS) {
       const { binName: name, binEnv } = getDescriptor(target);
-      let path = environment[binEnv] || null;
-      for (const dir of dirs) {
-        if (path) break;
-        const candidate = join(dir, name);
-        try { accessSync(candidate, constants.X_OK); if (statSync(candidate).isFile()) { path = candidate; break; } } catch {}
-      }
+      const bin = resolveCliBin(name, binEnv, { env: environment, home });
+      const path = executableExists(bin) ? bin : null;
       clis[target] = { name, path, installed: Boolean(path), version: null, versionPending: Boolean(path) };
     }
     return clis;
   }
 
-  function startProbe() {
+  function startProbe(all = false) {
     if (cache && Date.now() - cache.at < TTL_MS) return;
     cache = { at: Date.now(), clis: discover() };
     const current = cache;
     // Version subprocesses never block the HTTP status path. They share one 60s cache.
-    refresh = Promise.all(visibleProviderIds(readSettings()).map((id) => current.clis[id]).map(async (cli) => {
+    const ids = all ? PROVIDER_IDS : visibleProviderIds(readSettings());
+    for (const id of PROVIDER_IDS) if (!ids.includes(id)) current.clis[id].versionPending = false;
+    refresh = Promise.all(ids.map((id) => current.clis[id]).map(async (cli) => {
       if (!cli.path) return;
       try {
-        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024, env: { ...cliEnvironment(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
+        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024, env: { ...cliEnvironment(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
         const raw = String(result.stdout || "").trim();
         cli.version = raw.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || raw.slice(0, 100) || null;
-      } catch { cli.error = "无法读取版本"; }
+      } catch (error) { cli.error = probeTimedOut(error) ? "检测超时，可重试" : "无法读取版本"; }
       cli.versionPending = false;
-    })).then(() => { refresh = null; });
+    })).then(() => { if (cache === current) refresh = null; });
   }
 
   function state(all = false) {
-    startProbe();
+    startProbe(all);
     const errors = {};
     const read = (key) => { try { return readObject(files[key]); } catch (e) { errors[key] = e.message; return {}; } };
     const targets = Object.fromEntries((all ? PROVIDER_IDS : visibleProviderIds(readSettings())).filter((id) => getDescriptor(id).integration).map((id) => [id, {
@@ -108,18 +100,35 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
 
   async function lock(fn) {
     const lockDir = join(stateRoot, "state", "integrations.lock");
+    const ownerFile = join(lockDir, "pid");
     mkdirSync(dirname(lockDir), { recursive: true });
-    let acquired = false;
+    let acquired = false, inode;
     const deadline = Date.now() + 10_000;
     while (!acquired) {
-      try { mkdirSync(lockDir, { mode: 0o700 }); acquired = true; }
+      try {
+        mkdirSync(lockDir, { mode: 0o700 });
+        inode = statSync(lockDir).ino;
+        writeFileSync(ownerFile, String(process.pid), { mode: 0o600 });
+        acquired = true;
+      }
       catch (e) {
         if (e.code !== "EEXIST") throw e;
+        try {
+          const age = Date.now() - statSync(lockDir).mtimeMs;
+          let owner = 0;
+          try { owner = Number(readFileSync(ownerFile, "utf8")); } catch {}
+          if ((owner > 0 && !isPidAlive(owner)) || age > 60_000) {
+            try { unlinkSync(ownerFile); } catch {}
+            rmdirSync(lockDir);
+          }
+        } catch {}
         if (Date.now() >= deadline) throw new Error("接入配置正在更新，请稍后重试");
         await new Promise((r) => setTimeout(r, 50));
       }
     }
-    try { return await fn(); } finally { rmdirSync(lockDir); }
+    try { return await fn(); } finally {
+      try { if (statSync(lockDir).ino === inode && Number(readFileSync(ownerFile, "utf8")) === process.pid) { unlinkSync(ownerFile); rmdirSync(lockDir); } } catch {}
+    }
   }
 
   const context = () => ({ files, pluginDir, nodePath, serverPath, readObject, atomicJson, commandRunner, cliEnvironment, updatePluginDirs });
@@ -139,10 +148,12 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     return work;
   }
   async function probeVersions() { startProbe(); if (refresh) await refresh; return state(); }
-  return { getState: state, toggle, probeVersions };
+  function resetCache() { cache = null; startProbe(true); }
+  return { getState: state, toggle, probeVersions, resetCache };
 }
 
 const integrations = createIntegrations();
 export const getIntegrations = () => integrations.getState();
 export const toggleIntegration = (target, enabled) => integrations.toggle(target, enabled);
 export const probeIntegrationVersions = () => integrations.probeVersions();
+export const resetIntegrationCache = () => integrations.resetCache();

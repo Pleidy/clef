@@ -122,6 +122,21 @@ try {
   await until(() => topFour.every((id) => store.readLiveState(id)?.status === "completed"), "four top-level tasks completed");
   const topRun = await external.call("agent_run", { provider: "codex", prompt: "same top-level task", cwd: root, master_session_id: "external-master", task_intent: "analysis" });
   assert(!topRun.isError, toolText(topRun)); assert.match(toolText(topRun), /status: completed/);
+  const shared = await external.call("agent_run", { provider: 'codex', prompt: 'v6 build', cwd: root, master_session_id: 'external-master', task_intent: 'analysis', run_id: 'v6-demand-1', run_title: '同一需求', workflow_stage: 'execute', label: '实现模型接入链路' });
+  assert(!shared.isError, toolText(shared));
+  const sharedId = toolText(shared).match(/^session_id: ([^\s]+)/m)[1]; started.push(sharedId);
+  const continuation = await external.call('agent_reply', { session_id: sharedId, prompt: 'v6 fix', background: false, run_id: 'v6-demand-1', workflow_stage: 'execute', label: '修复模型接入问题' });
+  assert(!continuation.isError, toolText(continuation));
+  const newDemand = await external.call('agent_reply', { session_id: sharedId, prompt: 'v6 new requirement', background: false, run_id: 'v6-demand-2', task_intent: 'analysis' });
+  assert(!newDemand.isError, toolText(newDemand));
+  const snapshots = store.parseBridgeEventsIncremental(store.eventsPath(sharedId), 'codex', { allTurns: true }).turns;
+  assert.deepEqual(snapshots.map(turn => turn.runId), ['v6-demand-1', 'v6-demand-1', 'v6-demand-2']);
+  assert.deepEqual(snapshots.map(turn => turn.roleLabel), ['实现模型接入链路', '修复模型接入问题', '']);
+  assert.equal(snapshots[2].workflowStage, '', 'new demand does not inherit the previous stage');
+  const sharedDetail = (await (await fetch(base + '/api/session?id=' + sharedId)).json()).session;
+  assert.equal(sharedDetail.collaborationTurns.length, 3);
+  assert.equal(sharedDetail.collaborationTurns[0].roleLabel, '实现模型接入链路', 'turn snapshots survive session metadata changes');
+  console.log('PASS UI v6 runner/MCP: same-demand resume, new-demand reuse, immutable labels/stages and full collaboration projection');
   const topBatch = await external.call("agent_batch", { provider: "codex", cwd: root, master_session_id: "external-master", task_intent: "analysis", max_parallel: 2,
     tasks: Array.from({ length: 5 }, () => ({ prompt: "FIXTURE_GATE same top-level batch task" })) });
   assert(!topBatch.isError, toolText(topBatch));
@@ -146,13 +161,12 @@ try {
   await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "running"), "platform master has unrestricted top-level dispatch");
   assert(platformWorkers.every((id) => { const meta = store.getSessionMeta(id); return meta.depth === 1 && meta.rootSessionId === id && meta.parentSessionId === platformId && meta.masterSessionId === platformId && tree.readDispatchTree(id).used === 0; }));
   assert.equal(tree.readDispatchTree(platformId), null);
-  assert.deepEqual(runner.activeDescendants(platformId), []);
+  assert.deepEqual(new Set(runner.activeDescendants(platformId)), new Set(platformWorkers));
   const stopMaster = await post(`/api/interrupt?id=${platformId}`);
   assert(stopMaster.data.ok); assert(!stopMaster.data.needsConfirm);
   await until(() => store.readLiveState(platformId)?.status === "interrupted", "master interruption completes");
-  assert(platformWorkers.every((id) => store.readLiveState(id)?.status === "running"), "interrupting a master must not cascade to its Workers");
-  platformWorkers.forEach(release); await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "completed"), "platform Workers continue after master interrupt");
-  console.log("PASS nested top-level baseline: 20 repeated dispatches bypass B/D/allowNested; unidentified callers unrestricted; four starts run; agent_run and batch preserve behavior; master interrupt does not cascade");
+  await until(() => platformWorkers.every((id) => store.readLiveState(id)?.status === "interrupted"), "platform master interruption cascades to its Workers");
+  console.log("PASS nested top-level baseline: 20 repeated dispatches bypass B/D/allowNested; unidentified callers unrestricted; four starts run; agent_run and batch preserve behavior; master interruption cascades");
 
   store.writeSettings({ dispatch: { allowNested: true, budget: 16, maxDepth: 3 } });
   const firstWriter = await start("FIXTURE_GATE first top-level writer", { masterSessionId: "queue-master", conflictPolicy: "queue" });
@@ -199,6 +213,12 @@ try {
   store.writeSettings({ dispatch: { budget: 16, maxDepth: 8 } });
   const recursive = await start('NESTED_FIXTURE {"path":"root"}', { masterSessionId: "recursive-master" });
   await until(() => store.readLiveState(recursive)?.status === "completed", "binary fake CLI completes at quota");
+  // Each worker publishes live completion before its sessions index update.
+  // The parent's wait can therefore finish while a child still holds that lock.
+  await until(() => {
+    const members = Object.values(store.readSessionsIndex().sessions).filter((s) => s.rootSessionId === recursive);
+    return members.length === 17 && members.every((s) => s.status === "completed");
+  }, "all binary descendants publish completion");
   const ledger = tree.readDispatchTree(recursive), members = Object.values(store.readSessionsIndex().sessions).filter((s) => s.rootSessionId === recursive);
   assert.equal(ledger.used, 16); assert.equal(members.length, 17); assert.equal(ledger.limit, 16);
   assert.equal(members.filter((s) => s.depth >= 2).length, 16);
@@ -242,14 +262,12 @@ try {
   const queued = await spawnChild(rootClient, "FIXTURE_GATE queued child");
   assert.equal(store.readLiveState(queued).status, "queued"); assert.equal(store.readLiveState(queued).queueInfo.reason, "dispatch");
   const before = [rootId, child, grand, admitted, admitted2, queued];
-  const confirmation = await post(`/api/interrupt?id=${rootId}`);
-  assert.equal(confirmation.status, 200); assert.equal(confirmation.data.needsConfirm, true); assert.equal(confirmation.data.descendantCount, 5);
-  assert(before.every((id) => store.readLiveState(id).status !== "interrupted"));
-  const interrupted = await post(`/api/interrupt?id=${rootId}&confirm=1`);
+  const interrupted = await post(`/api/interrupt?id=${rootId}`);
+  assert.equal(interrupted.status, 200); assert(!interrupted.data.needsConfirm);
   assert(interrupted.data.ok); assert.equal(interrupted.data.cascadedCount, 5);
   await until(() => before.every((id) => store.readLiveState(id)?.status === "interrupted"), "entire active/queued subtree interrupted");
   await Promise.all(waits);
-  console.log("PASS nested identity/depth/cascade: upward reply/interrupt denied; ancestor prompt refused; D=3; excess concurrency queued; UI confirmation then every descendant interrupted");
+  console.log("PASS nested identity/depth/cascade: upward reply/interrupt denied; ancestor prompt refused; D=3; excess concurrency queued; one-click stop interrupts every descendant");
 
   store.writeSettings({ dispatch: { budget: 2, maxDepth: 3 } });
   const budgetRoot = await start("FIXTURE_GATE budget root", { masterSessionId: "budget-master" }), budgetClient = clientFor(budgetRoot);
@@ -301,11 +319,19 @@ try {
     assert(providerRecords.length); assert(providerRecords.every((r) => r.blocking));
     if (provider === "claude") assert(providerRecords.every((r) => r.timeout === "43200000"));
   }
-  const readonly = await runner.startWorkerSession({ provider: "codex", cwd: root, prompt: "FIXTURE_GATE readonly", permissionMode: "read-only" }); assert(readonly.ok); started.push(readonly.sessionId);
-  await until(() => store.readLiveState(readonly.sessionId)?.status === "running", "readonly running");
-  assert.deepEqual((await clientFor(readonly.sessionId).request("tools/list")).tools, []);
-  release(readonly.sessionId); await until(() => store.readLiveState(readonly.sessionId)?.status === "completed", "readonly completed");
-  console.log("PASS nested adapter roles: all three fake CLIs dispatch with injected identity; Claude headless timeout; explicit disable honored; readonly exposes no clef tools");
+  for (const provider of ["codex", "antigravity"]) {
+    const readonly = await runner.startWorkerSession({ provider, cwd: root, prompt: "FIXTURE_GATE readonly", permissionMode: "ask", readOnly: true }); assert(readonly.ok); started.push(readonly.sessionId);
+    await until(() => store.readLiveState(readonly.sessionId)?.status === "running", "readonly running");
+    const client = clientFor(readonly.sessionId, provider), before = Object.keys(store.readSessionsIndex().sessions).sort(), title = store.getSessionMeta(readonly.sessionId).title;
+    assert(Object.hasOwn(await client.request("initialize"), "instructions"));
+    assert((await client.request("tools/list")).tools.some(t=>t.name==="agent_start"));
+    const delegated=await client.call("agent_start",{provider:"codex",cwd:root,prompt:"original distinct readonly child",task_intent:"analysis"});assert(!delegated.isError,toolText(delegated));
+    const childId=toolText(delegated).match(/^session_id: (\S+)/m)[1];started.push(childId);await until(()=>store.readLiveState(childId)?.status==="completed","readonly task child complete");assert.equal(store.getSessionMeta(childId).permissionMode,"ask");assert(!store.getSessionMeta(childId).readOnly);
+    assert(!(await client.call("agent_name_session",{session_id:childId,title:"readonly task delegates"})).isError);
+    assert.equal(store.getSessionMeta(childId).title,"readonly task delegates");
+    release(readonly.sessionId); await until(() => store.readLiveState(readonly.sessionId)?.status === "completed", "readonly completed");
+  }
+  console.log("PASS nested adapter roles: all three fake CLIs dispatch with identity; single-task readonly Codex/agy retain tools, settings-default delegation and naming");
 } finally {
   for (const client of clients) client.close();
   for (const id of started) if (["queued", "starting", "running", "interrupting"].includes(store.readLiveState(id)?.status)) runner.interruptSession(id);

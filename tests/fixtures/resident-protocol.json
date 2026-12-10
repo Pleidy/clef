@@ -1,0 +1,181 @@
+{
+  "codexVersion": "0.173.0",
+  "source": "codex app-server generate-json-schema --experimental (local, no dialogue)",
+  "methods": {
+    "initialize": {
+      "required": [
+        "clientInfo"
+      ],
+      "fields": [
+        "capabilities",
+        "clientInfo"
+      ]
+    },
+    "thread/start": {
+      "required": [],
+      "fields": [
+        "allowProviderModelFallback",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "baseInstructions",
+        "config",
+        "cwd",
+        "daybreakEnabled",
+        "daybreakProgramPropagationEnrolled",
+        "developerInstructions",
+        "dynamicTools",
+        "environments",
+        "ephemeral",
+        "experimentalRawEvents",
+        "historyMode",
+        "mockExperimentalField",
+        "model",
+        "modelProvider",
+        "multiAgentMode",
+        "permissions",
+        "personality",
+        "projectId",
+        "runtimeWorkspaceRoots",
+        "sandbox",
+        "selectedCapabilityRoots",
+        "serviceName",
+        "serviceTier",
+        "sessionStartSource",
+        "threadSource"
+      ]
+    },
+    "thread/resume": {
+      "required": [
+        "threadId"
+      ],
+      "fields": [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "baseInstructions",
+        "config",
+        "cwd",
+        "developerInstructions",
+        "excludeTurns",
+        "history",
+        "initialTurnsPage",
+        "model",
+        "modelProvider",
+        "path",
+        "permissions",
+        "personality",
+        "runtimeWorkspaceRoots",
+        "sandbox",
+        "serviceTier",
+        "threadId"
+      ]
+    },
+    "thread/read": {
+      "required": [
+        "threadId"
+      ],
+      "fields": [
+        "includeTurns",
+        "threadId"
+      ]
+    },
+    "turn/start": {
+      "required": [
+        "input",
+        "threadId"
+      ],
+      "fields": [
+        "additionalContext",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "clientUserMessageId",
+        "collaborationMode",
+        "cwd",
+        "cyberAccessProgram",
+        "disabledPluginIds",
+        "effort",
+        "environments",
+        "input",
+        "model",
+        "multiAgentMode",
+        "outputSchema",
+        "parentTurnId",
+        "permissions",
+        "personality",
+        "responsesapiClientMetadata",
+        "responsesapiClientMetadataPatch",
+        "rootTurnId",
+        "runtimeWorkspaceRoots",
+        "sandboxPolicy",
+        "serviceTier",
+        "serviceTierForTurn",
+        "summary",
+        "threadId",
+        "toolOutput",
+        "turnTrigger"
+      ]
+    },
+    "turn/steer": {
+      "required": [
+        "expectedTurnId",
+        "input",
+        "threadId"
+      ],
+      "fields": [
+        "additionalContext",
+        "clientUserMessageId",
+        "expectedTurnId",
+        "input",
+        "responsesapiClientMetadata",
+        "responsesapiClientMetadataPatch",
+        "threadId"
+      ]
+    },
+    "turn/interrupt": {
+      "required": [
+        "threadId",
+        "turnId"
+      ],
+      "fields": [
+        "threadId",
+        "turnId"
+      ]
+    },
+    "turn/settings/update": {
+      "required": [
+        "threadId",
+        "turnId"
+      ],
+      "fields": [
+        "approvalsReviewer",
+        "effort",
+        "environments",
+        "model",
+        "serviceTier",
+        "summary",
+        "threadId",
+        "turnId"
+      ]
+    },
+    "thread/fork": {
+      "required": [
+        "threadId"
+      ],
+      "fields": [
+        "threadId",
+        "lastTurnId",
+        "cwd",
+        "model",
+        "approvalPolicy",
+        "sandbox"
+      ]
+    },
+    "thread/compact/start": {
+      "required": [
+        "threadId"
+      ],
+      "fields": [
+        "threadId"
+      ]
+    }
+  }
+}

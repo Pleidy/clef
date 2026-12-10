@@ -1,3 +1,4 @@
+import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { open, readFile, readdir, stat } from "node:fs/promises";
 /**
@@ -10,40 +11,60 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
  *    `--disallowed-tools` destructive blocklist for writable (captures denials in `result.permission_denials`)
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import { EMPTY_MCP_FILE, ensureDirs, ensureMasterMcpFile, ensureWorkerMcpFile, truncateText } from "../core/store-base.mjs";
+import { basename, dirname, join, resolve } from "node:path";
+import { APP_ROOT, STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
+import { execGit } from "../core/git.mjs";
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
-import { resolvePermissionMode } from "../core/permissions.mjs";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { addUsage } from "../core/usage-math.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseClaudeQuota } from "../core/quota-events.mjs";
 
-import { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
-export { CLAUDE_WORKER_DISALLOWED_TOOLS, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS } from "../core/policy.mjs";
+import { CLAUDE_READONLY_ALLOWED_TOOLS } from "../core/policy.mjs";
+export { CLAUDE_READONLY_ALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const CLAUDE_OAUTH_SETTINGS = JSON.stringify({
   apiKeyHelper: "",
   env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: "" },
 });
 
-export function resolveClaudeBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_CLAUDE_BIN) return env.CLEF_CLAUDE_BIN;
-  const candidates = [
-    join(home, ".local", "bin", "claude"),
-    "/usr/local/bin/claude",
-    "/opt/homebrew/bin/claude",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
+export const resolveClaudeBin = (context) => resolveCliBin("claude", "CLEF_CLAUDE_BIN", context);
+
+export function mergedWorkerMcpFile(cwd, writable, repoCwd = "") {
+  const object = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const read = (file) => object(readJsonSafe(file, {}));
+  let project = cwd;
+  try { project = execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim(); } catch {}
+  if (!repoCwd) {
+    try { repoCwd = dirname(realpathSync(resolve(cwd, execGit(["-C", cwd, "rev-parse", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim()))); } catch { repoCwd = project; }
   }
-  return "claude";
+  const roots = [...new Set([repoCwd, project])];
+  const user = read(join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json"));
+  const approvals = roots.map((root) => object(object(user.projects)[root]));
+  const scopes = [...approvals, ...roots.flatMap((root) => [read(join(root, ".claude/settings.json")), read(join(root, ".claude/settings.local.json"))])];
+  const enabled = new Set(approvals.flatMap((scope) => scope.enabledMcpjsonServers || []));
+  const disabled = new Set(scopes.flatMap((scope) => scope.disabledMcpjsonServers || []));
+  const enableAll = approvals.reduce((value, scope) => scope.enableAllProjectMcpServers ?? value, false) === true;
+  const projectServers = Object.assign({}, ...roots.map((root) => object(read(join(root, ".mcp.json")).mcpServers)));
+  const approved = Object.fromEntries(Object.entries(projectServers).filter(([name]) => (enableAll || enabled.has(name)) && !disabled.has(name)));
+  const mcpServers = Object.assign({}, object(user.mcpServers), ...approvals.map((scope) => object(scope.mcpServers)), approved);
+  for (const name of new Set(scopes.flatMap((scope) => scope.disabledMcpServers || []))) delete mcpServers[name];
+  delete mcpServers.clef;
+  delete mcpServers["agent-bridge"];
+  if (writable) mcpServers.clef = workerMcpConfig("claude");
+  const key = createHash("sha1").update(`${cwd}:${writable}`).digest("hex").slice(0, 12);
+  const file = join(STATE_DIR, `worker-claude-${key}-mcp.json`);
+  atomicWriteJson(file, { mcpServers }, { mode: 0o600 });
+  return file;
 }
 
 export function buildCommand({
   mode = "new",
   nativeSessionId = "",
+  forkNativeMessageId = "",
   prompt,
   cwd,
   title = "",
@@ -53,15 +74,17 @@ export function buildCommand({
   customProvider,
   proxyEnv = {},
   model = "",
-  effort = "",
+  effort = "", fast = false, allowMasterOrchestration = true,
   role = "worker",
+  isolation = null,
+  clefInstructions = "",
 }) {
   ensureDirs();
   const bin = resolveClaudeBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly });
-  const isMaster = role === "master" && permission !== "read-only";
-  const isWorkerMcp = role === "worker" && permission !== "read-only";
-  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : isWorkerMcp ? ensureWorkerMcpFile("claude") : EMPTY_MCP_FILE;
+  const isMaster = allowMasterOrchestration && role === "master";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker";
+  const mcpConfigPath = isMaster ? ensureMasterMcpFile() : mergedWorkerMcpFile(cwd || process.cwd(), isWorkerMcp, isolation?.repoCwd);
   const args = [
     "-p",
     "--output-format",
@@ -75,19 +98,16 @@ export function buildCommand({
 
   if (mode === "resume" && nativeSessionId) {
     args.push("--resume", nativeSessionId);
+  } else if (mode === "fork" && nativeSessionId) {
+    args.push("--resume", nativeSessionId, "--fork-session", ...(forkNativeMessageId ? ["--resume-session-at", forkNativeMessageId] : []));
   } else if (title) {
     args.push("-n", title);
   }
 
-  const cliMode = { "read-only": "plan", "accept-edits": "acceptEdits", auto: "auto", turbo: "bypassPermissions" }[permission];
+  const cliMode = readOnly === true ? "plan" : permission === "full-access" ? "bypassPermissions" : "default";
   args.push("--permission-mode", cliMode);
-  if (permission === "read-only") {
-    args.push("--allowed-tools", CLAUDE_READONLY_ALLOWED_TOOLS.join(","));
-  } else if (permission === "accept-edits") {
-    const allowed = [...CLAUDE_WORKER_ALLOWED_TOOLS, ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])];
-    args.push("--allowed-tools", allowed.join(","));
-  } else if (permission === "auto" && (isMaster || isWorkerMcp)) args.push("--allowed-tools", "mcp__clef__*");
-  if (["accept-edits", "auto"].includes(permission)) args.push("--disallowed-tools", CLAUDE_WORKER_DISALLOWED_TOOLS.join(","));
+  if (clefInstructions) args.push("--append-system-prompt", clefInstructions);
+  if (isMaster || isWorkerMcp || readOnly) args.push("--allowed-tools", [...(readOnly ? CLAUDE_READONLY_ALLOWED_TOOLS : []), ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])].join(","));
   if (customProvider) {
     // Keep credentials in childEnv. A fixed helper reads the key from that environment;
     // high-priority empty values override stale user-level API credentials.
@@ -101,6 +121,13 @@ export function buildCommand({
   }
   else if (Object.keys(proxyEnv).length) args.push("--settings", JSON.stringify({ env: proxyEnv }));
 
+  const settingsIndex = args.indexOf("--settings");
+  const settings = settingsIndex < 0 ? {} : JSON.parse(args[settingsIndex + 1]);
+  settings.fastMode = fast;
+  if (permission !== "full-access" || readOnly) settings.hooks = { PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/exec-permission-hook.mjs"))}` }] }] };
+  if (settingsIndex < 0) args.push("--settings", JSON.stringify(settings));
+  else args[settingsIndex + 1] = JSON.stringify(settings);
+
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
 
@@ -111,7 +138,8 @@ export function buildCommand({
     stdinText: String(prompt || ""),
     model: model || null,
     effort: effort || null,
-    sandbox: permission === "read-only" ? "read-only" : cliMode,
+    sandbox: readOnly === true ? "read-only" : cliMode,
+    env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly ? "1" : "0" },
   };
 }
 
@@ -143,10 +171,12 @@ export function parseStreamLine(raw, ctx) {
     if (raw.parent_tool_use_id != null) return out;
     const ev = raw.event;
     if (ev.type === "message_start") {
+      ctx.thinkingMessageId = ev.message?.id || `claude-${(ctx.thinkingSequence = (ctx.thinkingSequence || 0) + 1)}`;
       out.push({ type: "stream_delta", reset: ["text", "thinking", "thinkingTokens", "activeTool"] });
       return out;
     }
     if (ev.type === "content_block_start" && ev.content_block) {
+      if (ev.content_block.type === "thinking") ctx.thinkingBlockId = `${ctx.thinkingMessageId}:${ev.index}`;
       const cb = ev.content_block;
       if (cb.type === "tool_use") {
         out.push({ type: "stream_delta", activeTool: String(cb.name || "tool"), reset: ["thinking", "thinkingTokens"] });
@@ -162,7 +192,7 @@ export function parseStreamLine(raw, ctx) {
       if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
         out.push({ type: "stream_delta", textDelta: d.text });
       } else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking) {
-        out.push({ type: "stream_delta", thinkingDelta: d.thinking });
+        out.push({ type: "stream_delta", thinkingDelta: d.thinking, thinkingId: ctx.thinkingBlockId });
       }
       return out;
     }
@@ -170,11 +200,11 @@ export function parseStreamLine(raw, ctx) {
   }
 
   if (raw.type === "assistant" && Array.isArray(raw.message?.content)) {
-    for (const block of raw.message.content) {
+    for (const [index, block] of raw.message.content.entries()) {
       if (block.type === "thinking") {
         out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens"] });
         if (block.thinking) {
-          out.push({ type: "thinking", text: block.thinking, status: "completed" });
+          out.push({ type: "thinking", id: raw.message.id ? `${raw.message.id}:${index}` : ctx.thinkingBlockId, text: block.thinking, status: "completed" });
         }
       } else if (block.type === "text") {
         out.push({ type: "stream_delta", reset: ["text"] });
@@ -244,6 +274,7 @@ export function parseStreamLine(raw, ctx) {
           kind: isDenied ? "deniedAction" : prev?.kind || "toolCall",
           label: isDenied ? `被拒绝的操作: ${prev?.detail || prev?.label || "tool"}` : prev?.label || "工具完成",
           detail: prev?.detail || "",
+          images: contentImages(Array.isArray(block.content) ? block.content : []),
           output: truncateText(content, 1500),
           denied: isDenied,
           status: isDenied ? "denied" : block.is_error ? "error" : "completed",
@@ -301,7 +332,7 @@ export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, r
     let status;
     try {
       const { stdout } = await run(cmdSpec.bin, ["--settings", cmdSpec.args[cmdSpec.args.indexOf("--settings") + 1] || CLAUDE_OAUTH_SETTINGS, "auth", "status"],
-        { cwd: cmdSpec.cwd, env: childEnv, timeout: 6000, maxBuffer: 128 * 1024, encoding: "utf8" });
+        { cwd: cmdSpec.cwd, env: childEnv, timeout: 10_000, maxBuffer: 128 * 1024, encoding: "utf8" });
       status = JSON.parse(stdout);
     } catch {}
     const validOAuthMethod = !status?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod);
@@ -407,7 +438,7 @@ export async function authProbe({ home, run, settingsReader, env }) {
   try {
     const { stdout = "" } = await run(bin, ["--settings", CLAUDE_OAUTH_SETTINGS, "auth", "status"], {
       env: cleanEnv,
-      timeout: 5000,
+      timeout: 10_000,
       maxBuffer: 128 * 1024,
       encoding: "utf8",
     });
@@ -587,7 +618,8 @@ const integration = {
     const claude = read("claude"), settings = read("settings");
     const dirs = typeof settings.env?.CLAUDE_CODE_PLUGIN_DIRS === "string" ? settings.env.CLAUDE_CODE_PLUGIN_DIRS.split(":") : [];
     const mcp = Boolean(claude.mcpServers?.clef), clefWatch = dirs.includes(pluginDir);
-    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch };
+    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch,
+      needsRepair: mcp && !mcpPathsExist(claude.mcpServers.clef.command, claude.mcpServers.clef.args) };
   },
   async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson, updatePluginDirs, pluginDir }) {
     if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
@@ -597,7 +629,9 @@ const integration = {
     };
     check(readObject(files.settings));
     const alreadyMcp = before.targets.claude.mcp;
-    if ((enabled || alreadyMcp) && !(enabled && alreadyMcp)) {
+    const repair = enabled && before.targets.claude.needsRepair;
+    if (repair) await commandRunner(cli.path, ["mcp", "remove", "-s", "user", "clef"], { encoding: "utf8", timeout: 20_000, env: cliEnvironment() });
+    if ((enabled || alreadyMcp) && (!(enabled && alreadyMcp) || repair)) {
       const args = enabled ? ["mcp", "add", "-s", "user", "clef", "-e", "AGENT_BRIDGE_CALLER=claude", "--", nodePath, serverPath] : ["mcp", "remove", "-s", "user", "clef"];
       await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
     }
@@ -613,13 +647,14 @@ const integration = {
 
 export const descriptor = {
   install: CLI_INSTALL.claude, resolveBin: resolveClaudeBin,
-  id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#d97757", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
+  id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#c66d40", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
   catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
     extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
   customProtocols: ["anthropic"],
-  capabilities: { fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  residentTransport: "stream-json",
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",
+    permissionModes: PERMISSION_MODES },
   normalizeProfile: (src, defaults) => {
     const guard = src.proxyGuard || {};
     return { authMode: src.authMode === "oauth" ? "oauth" : "native_env", proxyGuard: {

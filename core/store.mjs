@@ -4,11 +4,17 @@
  * and incremental byte-offset JSONL event reader.
  */
 
-import { execFileSync } from "node:child_process";
+import { execGit } from "./git.mjs";
+import { collectTurnImages, finishThinking, projectThinking } from "./session-content.mjs";
+import { addUsage } from "./usage-math.mjs";
+import { deleteCheckpoints } from "./checkpoints.mjs";
 import { randomUUID } from "node:crypto";
-import { resolvePermissionMode } from "./permissions.mjs";
+import { normalizeSessionPermissions, resolvePermissionMode } from "./permissions.mjs";
+import { EventEmitter } from "node:events";
+export const sessionChanges = new EventEmitter();
+import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
 import {
-  appendFileSync, closeSync, existsSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync
+  appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
@@ -16,16 +22,17 @@ import { StringDecoder } from "node:string_decoder";
 import { getDescriptor, PROVIDER_IDS, driversForProtocol } from "../adapters/index.mjs";
 import { DISPATCH_DEFAULTS, migrateLineage } from "./dispatch-tree.mjs";
 import {
-  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText
+  CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, DATA_ROOT, BRIDGE_ROOT, DIRECT_DIR, STATE_DIR, SESSIONS_FILE, LIVE_DIR, EVENTS_DIR, LOGS_DIR, QUEUE_DIR, ROTATE_BYTES, BATCHES_DIR, WORKSPACES_DIR, MASTERS_DIR, SETTINGS_FILE, HIDDEN_LEGACY_FILE, CUSTOM_PROVIDER_ID_RE, ensureDirs, withDirLock, atomicWriteJson, readJsonSafe, truncateText, isWorkerAlive, configWritePath
 } from "./store-base.mjs";
 export * from "./store-base.mjs";
 
 export const DEFAULT_SETTINGS = {
-  defaultProvider: "codex",
-  experimentalProviders: false,
+  permissionVersion: 3,
   workspaceConflictPolicy: "queue",
   dispatch: { ...DISPATCH_DEFAULTS },
   customProviders: [],
+  notificationsEnabled: true,
+  residentSessions: { enabled: true, idleMinutes: 10, maxSessions: 8 },
   updater: {
     autoCheck: true,
     autoInstall: false,
@@ -33,24 +40,18 @@ export const DEFAULT_SETTINGS = {
   providers: Object.fromEntries(PROVIDER_IDS.map((key) => {
     const { catalog, defaults } = getDescriptor(key);
     return [key, {
-      deep: { model: catalog.defaultModel, effort: catalog.defaultEffort },
-      standard: { model: catalog.defaultModel, effort: catalog.defaultEffort },
-      guardrails: structuredClone(defaults.guardrails), permissionMode: defaults.permissionMode,
-      defaultCwd: "", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
+      enabled: false,
+      modelProfiles: [{ id: "default", alias: "默认", model: catalog.defaultModel, effort: catalog.defaultEffort,
+        fast: false, guardrails: structuredClone(defaults.guardrails), permissionMode: resolvePermissionMode({ permissionMode: defaults.permissionMode }) }],
+      allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
     }];
   })),
 };
 
 function normalizeProfile(src = {}, def = {}) {
-  const preset = (mode, legacy) => Object.fromEntries(["model", "effort"].map((field) =>
-    [field, src[mode]?.[field] ?? src[legacy]?.[field] ?? src[field] ?? def[mode]?.[field] ?? ""]));
   return {
-    deep: preset("deep", "plan"), standard: preset("standard", "build"),
-    guardrails: { enabled: src.guardrails?.enabled ?? def.guardrails?.enabled ?? true,
-      text: typeof src.guardrails?.text === "string" ? src.guardrails.text : def.guardrails?.text ?? "" },
-    permissionMode: resolvePermissionMode({ permissionMode: src.permissionMode, readOnly: src.readOnly }, def.permissionMode),
-    defaultCwd: typeof src.defaultCwd === "string" ? src.defaultCwd : def.defaultCwd ?? "",
-    allowMasterOrchestration: typeof src.allowMasterOrchestration === "boolean" ? src.allowMasterOrchestration : def.allowMasterOrchestration !== false,
+    modelProfiles: normalizeModelProfiles(src, def),
+    allowMasterOrchestration: src.allowMasterOrchestration ?? def.allowMasterOrchestration ?? true,
   };
 }
 
@@ -62,17 +63,31 @@ export const CALLER_PREFIX = {
   claude: "cc",
   codex: "cx",
   antigravity: "ag",
+  opencode: "oc",
+  pi: "pi",
+  dsh: "ds",
   cli: "ab",
   desktop: "dt",
 };
 
 export function readSettings(settingsPath = SETTINGS_FILE) {
   const raw = readJsonSafe(settingsPath, null);
+  const settings = normalizeSettings(raw);
+  if (raw && (raw.permissionVersion !== 3 || !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled")))) atomicWriteJson(settingsPath, settings, { mode: 0o600 });
+  return settings;
+}
+
+/** Pure migration, also used to audit existing user settings without writing them. */
+export function normalizeSettings(raw) {
+  const migrateEnabled = Boolean(raw && !PROVIDER_IDS.some((id) => Object.hasOwn(raw.providers?.[id] || {}, "enabled")));
   const providers = {};
   for (const key of PROVIDER_IDS) {
     const def = DEFAULT_SETTINGS.providers[key];
     const src = raw?.providers?.[key] || {};
     providers[key] = normalizeProfile(src, def);
+    providers[key].enabled = migrateEnabled
+      ? !getDescriptor(key).experimental || raw.experimentalProviders === true
+      : src.enabled === true;
     const descriptor = getDescriptor(key);
     for (const field of Object.keys(descriptor.defaults.extraProfileFields)) {
       providers[key][field] = src[field] ?? structuredClone(def[field]);
@@ -81,24 +96,35 @@ export function readSettings(settingsPath = SETTINGS_FILE) {
   }
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
     .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
-    .map((p) => ({
-      id: p.id, name: String(p.name || ""), protocol: normalizeCustomProtocol(p.protocol), defaultDriver: p.defaultDriver || legacyDefaultDriver(p.protocol) || driversForProtocol(normalizeCustomProtocol(p.protocol))[0] || "", baseUrl: String(p.baseUrl || ""),
-      apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
-      deep: { model: p.deep?.model ?? p.plan?.model ?? p.model ?? "", effort: p.deep?.effort ?? p.plan?.effort ?? p.effort ?? "" },
-      standard: { model: p.standard?.model ?? p.build?.model ?? p.model ?? "", effort: p.standard?.effort ?? p.build?.effort ?? p.effort ?? "" },
-      guardrails: { enabled: p.guardrails?.enabled !== false, text: typeof p.guardrails?.text === "string" ? p.guardrails.text : "" },
-      ...(p.permissionMode || p.readOnly === true ? { permissionMode: resolvePermissionMode(p) } : {}),
-      ...(typeof p.defaultCwd === "string" && p.defaultCwd ? { defaultCwd: p.defaultCwd } : {}),
-      ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
-      models: Array.isArray(p.models) ? p.models.filter((m) => typeof m === "string") : [],
-    }));
-  const dp = PROVIDER_IDS.includes(raw?.defaultProvider) ? raw.defaultProvider : DEFAULT_SETTINGS.defaultProvider;
+    .map((p) => {
+      const protocol = normalizeCustomProtocol(p.protocol);
+      const defaultDriver = p.defaultDriver ?? legacyDefaultDriver(p.protocol) ?? "";
+      const driverPermission = providers[defaultDriver]?.modelProfiles.find((profile) => profile.id === "default")?.permissionMode;
+      const source = { ...p, permissionMode: resolvePermissionMode({ ...p, permissionMode: p.permissionMode || undefined }, driverPermission),
+        guardrails: { enabled: p.guardrails?.enabled !== false, text: p.guardrails?.text ?? "" } };
+      return {
+        id: p.id, name: String(p.name || ""), enabled: p.enabled !== false, residentSession: p.residentSession !== false,
+        runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
+        apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+        modelProfiles: normalizeModelProfiles(source).map((profile) => ({ ...profile, fast: false })), models: normalizeProviderModels(p.models || []),
+        ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
+      };
+    });
+  for (const custom of customProviders) {
+    if (custom.runMode === "direct") continue;
+    const drivers = driversForProtocol(custom.protocol).filter((id) => providers[id].enabled);
+    if (!custom.defaultDriver) custom.defaultDriver = drivers[0] || "";
+    else if (!drivers.includes(custom.defaultDriver)) custom.defaultDriver = "";
+  }
   const rawUpdater = raw?.updater && typeof raw.updater === "object" ? raw.updater : {};
   const updater = {
     autoCheck: typeof rawUpdater.autoCheck === "boolean" ? rawUpdater.autoCheck : DEFAULT_SETTINGS.updater.autoCheck,
     autoInstall: typeof rawUpdater.autoInstall === "boolean" ? rawUpdater.autoInstall : DEFAULT_SETTINGS.updater.autoInstall,
   };
-  return { defaultProvider: dp, experimentalProviders: raw?.experimentalProviders === true, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater };
+  const residentSessions = { enabled: raw?.residentSessions?.enabled !== false, idleMinutes: Number(raw?.residentSessions?.idleMinutes) > 0 ? Number(raw.residentSessions.idleMinutes) : 10,
+    maxSessions: Number.isInteger(raw?.residentSessions?.maxSessions) && raw.residentSessions.maxSessions > 0 ? raw.residentSessions.maxSessions : 8 };
+  const settings = { permissionVersion: 3, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
+  return settings;
 }
 
 export function sanitizeSettingsForPublic(settings) {
@@ -112,25 +138,29 @@ export function sanitizeSettingsForPublic(settings) {
 
 function mergeProfile(previous, patch) {
   const next = { ...previous, ...patch };
-  for (const mode of ["deep", "standard"]) {
-    const preset = patch[mode] ?? patch[mode === "deep" ? "plan" : "build"];
-    next[mode] = { ...previous[mode], ...preset };
-    for (const field of ["model", "effort"]) {
-      if (typeof patch[field] === "string" && preset?.[field] === undefined) next[mode][field] = patch[field];
+  if (patch.modelProfiles !== undefined) {
+    validateModelProfiles(patch.modelProfiles);
+    next.modelProfiles = normalizeModelProfiles(patch, previous);
+  } else if (["deep", "standard", "plan", "build", "model", "effort", "permissionMode", "readOnly", "guardrails"].some((key) => Object.hasOwn(patch, key))) {
+    const standard = previous.modelProfiles.find((p) => p.id === "default");
+    const deep = previous.modelProfiles.find((p) => p.id === "deep") || standard;
+    const legacy = { ...patch, permissionMode: resolvePermissionMode(patch, standard.permissionMode), guardrails: { ...standard.guardrails, ...patch.guardrails },
+      standard: { model: standard.model, effort: standard.effort, ...patch.standard, ...patch.build },
+      deep: { model: deep.model, effort: deep.effort, ...patch.deep, ...patch.plan } };
+    for (const tier of ["standard", "deep"]) for (const field of ["model", "effort"]) {
+      if (Object.hasOwn(patch, field) && patch[tier]?.[field] === undefined && patch[tier === "deep" ? "plan" : "build"]?.[field] === undefined) legacy[tier][field] = patch[field];
     }
+    next.modelProfiles = [...normalizeModelProfiles(legacy), ...previous.modelProfiles.filter((p) => !["default", "deep"].includes(p.id))];
   }
-  next.permissionMode = resolvePermissionMode(patch, previous.permissionMode);
-  delete next.model; delete next.effort; delete next.readOnly;
-  delete next.plan; delete next.build;
-  next.guardrails = { enabled: true, text: "", ...previous.guardrails, ...patch.guardrails };
+  for (const field of ["deep", "standard", "plan", "build", "model", "effort", "guardrails", "permissionMode", "readOnly", "binPath", "defaultCwd"]) delete next[field];
   if (patch.proxyGuard) next.proxyGuard = { ...previous.proxyGuard, ...patch.proxyGuard };
   return next;
 }
 
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
-  if (typeof next?.experimentalProviders === "boolean") merged.experimentalProviders = next.experimentalProviders;
-  if (PROVIDER_IDS.includes(next?.defaultProvider)) merged.defaultProvider = next.defaultProvider;
+  if (typeof next?.notificationsEnabled === "boolean") merged.notificationsEnabled = next.notificationsEnabled;
+  if (next?.residentSessions) merged.residentSessions = { ...merged.residentSessions, ...next.residentSessions };
   if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
   if (next?.dispatch) merged.dispatch = { ...merged.dispatch, ...next.dispatch };
   for (const key of PROVIDER_IDS) {
@@ -145,17 +175,18 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       if (!CUSTOM_PROVIDER_ID_RE.test(id) || ids.has(id)) throw new Error("自定义服务商 ID 无效或重复");
       ids.add(id);
       const previous = old.get(id);
-      const base = previous || { deep: { model: "", effort: "" }, standard: { model: "", effort: "" }, guardrails: { enabled: true, text: "" } };
-      const item = mergeProfile(base, { ...patch, id, permissionMode: patch.permissionMode || previous?.permissionMode });
-      if (patch.permissionMode === "" || (!patch.permissionMode && !previous?.permissionMode && patch.readOnly !== true)) delete item.permissionMode;
-      if (!item.defaultCwd) delete item.defaultCwd;
+      const base = previous || { enabled: true, modelProfiles: normalizeModelProfiles({}) };
+      const item = mergeProfile(base, { ...patch, id });
+      item.modelProfiles = item.modelProfiles.map((profile) => ({ ...profile, fast: false }));
+      item.models = normalizeProviderModels(item.models || []);
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
-      item.defaultDriver = item.defaultDriver || legacyDefaultDriver(item.protocol) || driversForProtocol(item.protocol)[0] || "";
+      item.runMode = item.runMode === "direct" ? "direct" : "cli";
+      const drivers = driversForProtocol(item.protocol).filter((id) => merged.providers[id].enabled);
+      item.defaultDriver = patch.defaultDriver ?? previous?.defaultDriver ?? drivers[0] ?? "";
       if (!CUSTOM_PROTOCOLS.includes(item.protocol)) throw new Error("无效的服务商协议");
-      const drivers = driversForProtocol(item.protocol);
-      if (typeof item.defaultDriver !== "string" || (item.defaultDriver ? !drivers.includes(item.defaultDriver) : drivers.length > 0)) {
-        throw new Error("默认执行端与服务商协议不匹配");
+      if (item.runMode === "cli" && (typeof item.defaultDriver !== "string" || (item.defaultDriver && !drivers.includes(item.defaultDriver)))) {
+        throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
       }
       item.apiKey = typeof patch.apiKey === "string" && patch.apiKey !== "" ? patch.apiKey : previous?.apiKey || "";
       delete item.hasApiKey; delete item.apiKeyMasked;
@@ -168,25 +199,49 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       autoInstall: typeof next.updater.autoInstall === "boolean" ? next.updater.autoInstall : merged.updater.autoInstall,
     };
   }
+  for (const custom of merged.customProviders) if (custom.defaultDriver && !merged.providers[custom.defaultDriver]?.enabled) custom.defaultDriver = "";
   atomicWriteJson(settingsPath, merged, { mode: 0o600 });
   return readSettings(settingsPath);
 }
 
 /** Git repo name (worktree-aware) or folder name; "无" for scratch/temp/home. */
-export function projectName(cwd) {
-  if (!cwd) return NO_PROJECT;
+// The session list resolves a project name per row on every poll; spawning git each time blocked the
+// monitor for seconds, so names are cached per folder for a few minutes.
+const PROJECT_NAME_TTL_MS = 5 * 60 * 1000;
+const projectNameCache = new Map();
+export function projectInfo(cwd) {
+  if (!cwd) return { name: NO_PROJECT, root: "", exists: false };
   const dir = resolvePath(cwd);
+  const now = Date.now();
+  const hit = projectNameCache.get(dir);
+  if (hit && now - hit.checkedAt < 30_000) return hit.info;
+  const exists = existsSync(dir);
+  const info = !exists ? { name: fallbackProjectName(dir), root: dir, exists: false }
+    : hit?.info.exists && now - hit.at < PROJECT_NAME_TTL_MS ? hit.info : resolveProjectInfo(dir);
+  if (projectNameCache.size > 2000) projectNameCache.clear();
+  projectNameCache.set(dir, { info, at: info === hit?.info ? hit.at : now, checkedAt: now });
+  return info;
+}
+export function projectName(cwd) { return projectInfo(cwd).name; }
+
+function resolveProjectInfo(dir) {
   try {
-    const common = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    const common = execGit(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
     }).trim();
-    if (common) return basename(basename(common) === ".git" ? dirname(common) : common);
+    if (common) {
+      const root = basename(common) === ".git" ? dirname(common) : common;
+      return { name: basename(root), root, exists: true };
+    }
   } catch {}
+  return { name: fallbackProjectName(dir), root: dir, exists: true };
+}
+function fallbackProjectName(dir) {
   const home = homedir();
   const noProject =
-    dir === home ||
+    dir === home || dir.startsWith(join(DATA_ROOT, "scratch") + "/") ||
     dir === "/" ||
     dir.includes("/Library/Application Support/Claude/scratch-workspaces/") ||
     dir.includes("/.gemini/antigravity/scratch") ||
@@ -241,7 +296,7 @@ export function formatSessionTitle({ caller = "cli", cwd = "", masterTitle = "",
 
 export function readSessionsIndex() {
   const index = readJsonSafe(SESSIONS_FILE, { sessions: {} });
-  return { ...index, sessions: Object.fromEntries(Object.entries(index.sessions || {}).map(([id, session]) => [id, migrateLineage(session, index.sessions)])) };
+  return { ...index, permissionVersion: 3, sessions: Object.fromEntries(Object.entries(index.sessions || {}).map(([id, session]) => [id, normalizeSessionPermissions(migrateLineage(session, index.sessions))])) };
 }
 
 export function getSessionMeta(sessionId) {
@@ -267,12 +322,23 @@ export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
     if (expectedTurnId && ((prev.activeTurnId && prev.activeTurnId !== expectedTurnId) ||
         (readLiveState(sessionId)?.turnId && readLiveState(sessionId).turnId !== expectedTurnId))) return prev;
     const live = readLiveState(sessionId);
-    const next = { ...prev, ...patch, sessionId, updatedAtMs: Date.now() };
+    const next = normalizeSessionPermissions({ ...prev, ...patch, permissionVersion: 3, sessionId, updatedAtMs: Date.now() });
     if (expectedTurnId && live?.turnId === expectedTurnId && live.status === "interrupting" && ["starting", "running"].includes(next.status)) next.status = "interrupting";
+    if (next.manualTitle) next.title = next.manualTitle;
+    else if (next.autoTitle) next.title = next.autoTitle;
+    if (isPlatformMaster(next) && (next.manualTitle || next.autoTitle)) next.masterTitle = next.title;
     idx.sessions[sessionId] = next;
     atomicWriteJson(SESSIONS_FILE, idx);
     return next;
   });
+}
+
+export function renameSession(sessionId, title) {
+  if (typeof title !== "string" || title.length > 200) throw Error("标题必须是 200 字符以内的文本");
+  const meta = getSessionMeta(sessionId);
+  if (!meta) throw Error("会话不存在");
+  const autoTitle = meta.autoTitle || (!meta.manualTitle ? meta.title : "") || "新聊天";
+  return upsertSessionMeta(sessionId, { autoTitle, manualTitle: title.trim() || null, title: title.trim() || autoTitle });
 }
 
 export function livePath(sessionId) {
@@ -292,7 +358,35 @@ export function batchPath(batchId) {
 }
 
 export function readLiveState(sessionId) {
-  return readJsonSafe(livePath(sessionId), null);
+  return normalizeSessionPermissions(readJsonSafe(livePath(sessionId), null));
+}
+
+export function isTurnActive(live, meta) {
+  if (live?.status === "queued") return { active: true, status: "queued", pid: null };
+  const now = Date.now();
+  if (["starting", "running", "interrupting"].includes(live?.status) || live?.status === "waiting_input" && live.questionInfo?.nativeInteraction) {
+    const active = live.runMode === "direct" ? true : live.pid ? isWorkerAlive(live.pid, live.sessionId || meta?.sessionId) : now - (live.updatedAtMs || live.turnStartedAtMs || 0) < 30_000;
+    return { active, status: live.status, pid: live.pid || null };
+  }
+  return { active: meta?.status === "starting" && now - (meta.updatedAtMs || meta.turnStartedAtMs || 0) < 30_000 && live?.turnId !== meta.activeTurnId, status: "starting" };
+}
+
+/** Mark only the delivered turn, after acquiring its live lock. */
+export function markQuestionDelivered(sessionId, turnId) {
+  return withDirLock(livePath(sessionId), () => {
+    const live = readLiveState(sessionId);
+    if (!turnId || live?.turnId !== turnId || live.status !== "waiting_input" || !live.questionInfo) return null;
+    if (!live.questionInfo.deliveredAtMs) {
+      live.questionInfo = { ...live.questionInfo, deliveredAtMs: Date.now() };
+      writeLiveState(sessionId, live, { locked: true });
+    }
+    return live.questionInfo;
+  });
+}
+
+export function userDecisionNotice(meta) {
+  const decision = meta?.userDecision;
+  return decision ? `用户已在 Clef 中对该问题作出选择：${decision.choice === "其它" ? `其它：${decision.text}` : decision.text || decision.choice}（已按用户选择续接）` : "";
 }
 
 export function writeLiveState(sessionId, data, { expectedTurnId = data.turnId, allowNewTurn = false, locked = false } = {}) {
@@ -322,11 +416,17 @@ export function sanitizeTerminalValue(value) {
   return value;
 }
 
-function appendRotating(file, text) {
+const commandJournals = new Set();
+function appendRotating(file, text, { events = false } = {}) {
   withDirLock(file, () => {
     let size = 0;
     try { size = statSync(file).size; } catch {}
-    if (size && size + Buffer.byteLength(text) > ROTATE_BYTES) renameSync(file, `${file}.old`);
+    if (size && size + Buffer.byteLength(text) > ROTATE_BYTES) {
+      // v2 is the durable command journal. A cold worker must also recognize a
+      // command accepted by another process before applying legacy rotation.
+      if (events && !commandJournals.has(file) && readFileSync(file, "utf8").includes('"type":"command.')) commandJournals.add(file);
+      if (!commandJournals.has(file)) renameSync(file, `${file}.old`);
+    }
     appendFileSync(file, text, "utf8");
   });
 }
@@ -340,7 +440,13 @@ export function appendLog(sessionId, text) {
 
 export function appendEvent(sessionId, evt) {
   ensureDirs();
-  appendRotating(eventsPath(sessionId), JSON.stringify(sanitizeTerminalValue({ ts: Date.now(), ...evt })) + "\n");
+  const file = eventsPath(sessionId);
+  if (evt.type?.startsWith("command.")) commandJournals.add(file);
+  const record = { ts: Date.now(), ...evt };
+  const attention = evt.type === "turn_complete" && ["completed", "waiting_input"].includes(evt.status) || evt.type === "approval.requested" && !evt.automatic;
+  const records = attention ? [record, { ts: record.ts, type: "session.attention", turnId: evt.turnId, reason: evt.type === "approval.requested" ? evt.interaction ? "waiting_input" : "approval" : evt.status }] : [record];
+  appendRotating(file, records.map((item) => JSON.stringify(sanitizeTerminalValue(item))).join("\n") + "\n", { events: true });
+  sessionChanges.emit("change", sessionId);
 }
 
 export function isPlatformMaster(session) {
@@ -348,7 +454,21 @@ export function isPlatformMaster(session) {
 }
 
 export function canQueueSession(session) {
-  return Boolean(session && !session.readonlyNative && (!session.masterSessionId || isPlatformMaster(session)));
+  return Boolean(session && !session.readonlyNative && !session.legacy);
+}
+
+export function readSessionCommands(sessionId) {
+  return parseBridgeEventsIncremental(eventsPath(sessionId), "", { allTurns: true });
+}
+
+/** A durable claim precedes transport IO. A claimed command is never automatically retried. */
+export function claimSessionCommand(sessionId, clientMessageId) {
+  return withDirLock(`${eventsPath(sessionId)}.commands`, () => {
+    const command = readSessionCommands(sessionId).commands?.find((c) => c.clientMessageId === clientMessageId);
+    if (command?.status !== "accepted") return null;
+    appendEvent(sessionId, { type: "command.dispatching", clientMessageId, ownerPid: process.pid });
+    return command;
+  });
 }
 
 export function queuePath(sessionId) {
@@ -357,24 +477,27 @@ export function queuePath(sessionId) {
 }
 
 export function readQueuedMessages(sessionId) {
-  return readJsonSafe(queuePath(sessionId), []);
+  const journal = readSessionCommands(sessionId);
+  const commands = (journal.commands || []).filter((c) => c.commandType === "send" && c.status === "accepted" && !c.content.inject)
+    .map((c) => ({ id: c.clientMessageId, clientMessageId: c.clientMessageId, prompt: c.content.prompt, attachments: c.content.attachments || [], options: c.content.sessionOptions, queued: c.content.queued, immediate: c.immediate, createdAtMs: c.ts, priority: c.priority || 0 }));
+  return [...readJsonSafe(queuePath(sessionId), []), ...commands].sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.createdAtMs - b.createdAtMs);
 }
 
 export function updateQueue(sessionId, fn) {
   const file = queuePath(sessionId);
   return withDirLock(file, () => {
-    const queue = readQueuedMessages(sessionId);
+    const queue = readJsonSafe(file, []);
     const result = fn(queue);
     atomicWriteJson(file, queue);
     return result;
   });
 }
 
-export function enqueueMessage(sessionId, { prompt, immediate = false } = {}) {
+export function enqueueMessage(sessionId, { prompt, immediate = false, options } = {}) {
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 200_000) throw new Error("排队消息不能为空或超过 200000 字");
   return updateQueue(sessionId, (queue) => {
     if (queue.length >= 20) throw new Error("最多可排队 20 条消息");
-    const item = { id: randomUUID(), prompt, immediate: immediate === true, createdAtMs: Date.now() };
+    const item = { id: randomUUID(), prompt, immediate: immediate === true, ...(options ? { options } : {}), createdAtMs: Date.now() };
     queue.push(item);
     return item;
   });
@@ -438,7 +561,9 @@ export function hideLegacySession(id) {
 export function deleteBridgeSession(sessionId) {
   ensureDirs();
   const live = readLiveState(sessionId);
-  if (["queued", "starting", "running", "interrupting"].includes(live?.status)) return false;
+  const meta = getSessionMeta(sessionId);
+  if (isTurnActive(live, meta).active || hasPendingWorktree(meta)) return false;
+  deleteCheckpoints(sessionId);
   for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
     const path = join(WORKSPACES_DIR, file);
     withDirLock(path, () => {
@@ -458,7 +583,21 @@ export function deleteBridgeSession(sessionId) {
       removed = true;
     }
   });
-  for (const fp of [livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
+  const nativeSessionId = meta?.nativeSessionId || live?.nativeSessionId;
+  try { if ((meta?.provider || live?.provider) === "codex" && nativeSessionId) {
+    const home = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
+    for (const dir of ["sessions", "archived_sessions", "api-key/sessions", "api-key/archived_sessions"]) {
+      const root = join(home, dir);
+      if (!existsSync(root)) continue;
+      if (configWritePath(root) === configWritePath(join(process.env.CODEX_HOME || join(homedir(), ".codex"), dir))) continue;
+      for (const file of readdirSync(root, { recursive: true })) {
+        if (basename(file).startsWith("rollout-") && basename(file).endsWith(`-${nativeSessionId}.jsonl`)) {
+          try { rmSync(join(root, file)); } catch {}
+        }
+      }
+    }
+  } } catch {}
+  for (const fp of [join(DIRECT_DIR, `${sessionId}.json`), livePath(sessionId), eventsPath(sessionId), `${eventsPath(sessionId)}.old`, logPath(sessionId), `${logPath(sessionId)}.old`, queuePath(sessionId)]) {
     try { rmSync(fp, { force: true }); } catch {}
   }
   try {
@@ -474,6 +613,9 @@ export function deleteBridgeSession(sessionId) {
   } catch {}
   return removed;
 }
+
+export const hasPendingWorktree = (meta) => Boolean(meta?.isolation?.worktree && !meta.isolation.cleanedAtMs &&
+  (existsSync(meta.isolation.worktree) || (meta.isolation.repoCwd && existsSync(meta.isolation.repoCwd))));
 
 // ---------------------------------------------------------------------------
 // Tightened Two-Tier Question & Risk Classification (Final Message Only)
@@ -516,7 +658,7 @@ function recoverQuestionBody(body) {
     question: question ? decode(question[1]) : cleanQuestionBody(body),
     options: options ? [...options[1].matchAll(/"((?:\\.|[^"\\])*)"/g)].map((match) => decode(match[1])) : [],
     impact: impact ? decode(impact[1]) : "",
-    risk: body.match(/"risk"\s*:\s*"(normal|high)"/i)?.[1] || "",
+    risk: body.match(/"risk"\s*:\s*"([^"]*)"/i)?.[1],
   };
 }
 
@@ -531,10 +673,11 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
   const hasDenied = Array.isArray(deniedActions) && deniedActions.length > 0;
 
   // 1. Explicit structured <agent_bridge_question risk="normal|high">...</agent_bridge_question>
-  const tagMatch = text.match(/<agent_bridge_question(?:\s+risk=["']?(normal|high)["']?)?\s*>([\s\S]*?)<\/agent_bridge_question>/i);
+  const tagMatch = [...text.matchAll(/<agent_bridge_question(?:\s+[^>]*)?>([\s\S]*?)<\/agent_bridge_question>/gi)].at(-1);
   if (tagMatch) {
-    const declaredRisk = (tagMatch[1] || "").toLowerCase();
-    const rawBody = tagMatch[2].trim();
+    const attributes = tagMatch[0].slice(0, tagMatch[0].indexOf(">"));
+    const declaredRisk = attributes.match(/\srisk\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)?.slice(1).find((value) => value !== undefined) || "";
+    const rawBody = tagMatch[1].trim();
     let parsed = null;
     try {
       parsed = JSON.parse(rawBody);
@@ -544,12 +687,10 @@ export function classifyFinalMessageQuestion(finalText, deniedActions = []) {
     const question = String(parsed?.question || cleanQuestionBody(rawBody) || "等待主会话确认").trim();
     const options = Array.isArray(parsed?.options) ? parsed.options.map((x) => String(x)) : [];
     const impact = String(parsed?.impact || "").trim();
-    const bodyRisk = String(parsed?.risk || "").trim().toLowerCase();
+    const bodyRisk = parsed?.risk;
 
     // Conservative monotonic rule: unknown -> high; high-risk keywords only upgrade
-    let riskLevel = declaredRisk !== "high" && bodyRisk !== "high" &&
-      [declaredRisk, bodyRisk].every((risk) => !risk || risk === "normal") &&
-      (declaredRisk === "normal" || bodyRisk === "normal") ? "normal" : "high";
+    let riskLevel = declaredRisk === "normal" && (bodyRisk === undefined || bodyRisk === "normal") ? "normal" : "high";
     if (HIGH_RISK_RE.test(`${question} ${options.join(" ")} ${impact}`) || hasDenied) {
       riskLevel = "high";
     }
@@ -608,42 +749,150 @@ function applyBridgeEvent(entry, ev) {
       };
       entry.turns.push(t);
       entry.turnById.set(id, t);
-      if (entry.turns.length > 50) {
-        const dropped = entry.turns.splice(0, entry.turns.length - 30);
-        for (const old of dropped) entry.turnById.delete(old.turnId);
-      }
     }
     t.lastActivityAtMs = ts;
     return t;
   };
 
-  if (ev.type === "turn_start") {
-    const t = ensureTurn(turnId);
-    t.status = "running";
-    t.startedAtMs = ts;
-    if (ev.prompt) t.userMessage = truncateText(ev.prompt, 6000);
+  if (ev.type === "session.attention") { entry.attention = { turnId, reason: ev.reason, atMs: ts }; return; }
+  if (ev.type === "project.converted") return;
+  if (ev.type === "turn.snapshot") { Object.assign(ensureTurn(turnId), ev.turn); return; }
+  if (ev.type === "view.rewound") { for (const id of ev.hiddenTurnIds || []) { const turn = entry.turnById.get(id); if (turn && !turn.hidden) { turn.hidden = true; entry.totalTurns--; } } return; }
+  if (ev.type === "checkpoint.restored") { for (const id of ev.turnIds || []) { const turn = entry.turnById.get(id); if (turn) turn.changesRestored = true; } return; }
+  if (ev.type === "context.compacted") { entry.compactions ||= []; entry.compactions.push({ afterTurnId: ev.afterTurnId, ts }); return; }
+  if (ev.type.startsWith("context.") || ev.type === "session.forked") return;
+  if (ev.type === "queue.paused" || ev.type === "queue.resumed") {
+    entry.queuePaused = ev.type === "queue.paused";
+    return;
+  }
+  if (ev.type.startsWith("command.")) {
+    const id = ev.clientMessageId;
+    if (!id) return;
+    if (ev.type === "command.accepted") {
+      if (entry.commands.has(id)) return;
+      const command = { clientMessageId: id, commandType: ev.commandType, content: ev.content || {}, ts, status: "accepted" };
+      if (command.content.immediate) command.priority = ts;
+      entry.commands.set(id, command);
+      if (["send", "resume"].includes(command.commandType)) {
+        entry.queuePaused = false;
+        if (command.content.resumeQueue) return;
+        if (command.content.retryOf) {
+          const previous = entry.turns.find((turn) => turn.clientMessageId === command.content.retryOf) || entry.turns.flatMap((turn) => turn.injections || []).find((item) => item.clientMessageId === command.content.retryOf);
+          if (previous) previous.supersededBy = id;
+        }
+        if (command.content.inject) {
+          const active = entry.turns.find((turn) => turn.turnId === command.content.injectTurnId);
+          if (active) { active.injections ||= []; active.injections.push({ clientMessageId: id, text: command.content.prompt || "", attachments: command.content.attachments || [], status: "accepted", ts }); }
+          return;
+        }
+        const t = ensureTurn(`command-${id}`);
+        Object.assign(t, { clientMessageId: id, commandType: command.commandType, status: "pending", deliveryStatus: "accepted", userMessage: command.content.prompt || "", attachments: command.content.attachments || [], queued: command.content.queued === true,
+          permissionOverrideOnce: command.content.permissionOverrideOnce === true, retryTurnId: command.content.retryTurnId });
+      } else if (command.commandType === "stop") entry.queuePaused = true;
+      return;
+    }
+    const command = entry.commands.get(id);
+    if (!command) return;
+    command.status = ev.type.slice("command.".length);
+    if (ev.ownerPid) command.ownerPid = ev.ownerPid;
+    command.error = ev.error || "";
+    if (ev.result) command.result = ev.result;
+    if (command.content.inject) {
+      const injection = entry.turns.flatMap((turn) => turn.injections || []).find((item) => item.clientMessageId === id);
+      if (injection) { injection.status = command.status; injection.error = command.error; }
+    }
+    const t = entry.turns.find((turn) => turn.clientMessageId === id);
+    if (t) {
+      t.deliveryStatus = command.status;
+      if (command.status === "dispatching") { t.status = "starting"; t.queued = false; }
+      if (command.status === "delivered" && ["pending", "starting"].includes(t.status)) t.status = ev.result?.forkSessionId ? "completed" : "running";
+      if (["rejected", "unknown"].includes(command.status)) { t.status = ev.result?.stopped ? "interrupted" : command.status; t.stoppedBeforeDelivery = ev.result?.stopped === true; t.error = command.error; t.queued = false; }
+    }
+    if (command.status === "delivered") {
+      const target = entry.commands.get(command.content.targetId);
+      const targetTurn = entry.turns.find((turn) => turn.clientMessageId === command.content.targetId);
+      if (command.commandType === "queue-edit" && target) {
+        target.content.prompt = command.content.prompt;
+        if (targetTurn) targetTurn.userMessage = command.content.prompt;
+      }
+      if (command.commandType === "queue-remove" && target) {
+        target.status = "removed";
+        if (targetTurn) targetTurn.status = "removed";
+      }
+      if (command.commandType === "queue-send-now" && target) { target.priority = ts; target.immediate = true; entry.queuePaused = false; }
+      if (command.commandType === "stop") {
+        const last = [...entry.turns].reverse().find((turn) => !["pending", "rejected", "removed"].includes(turn.status));
+        if (last) last.stoppedDescendants = ev.result?.cascadedCount || 0;
+      }
+    }
     return;
   }
 
+  if (ev.type === "turn_start") {
+    ev = { ...ev, permissionMode: resolvePermissionMode({ permissionMode: ev.permissionMode === "chat" ? undefined : ev.permissionMode }) };
+    if (ev.clientMessageId) {
+      const pending = entry.turns.find((turn) => turn.clientMessageId === ev.clientMessageId);
+      if (pending && pending.turnId !== turnId) { entry.turnById.delete(pending.turnId); pending.turnId = turnId; entry.turnById.set(turnId, pending); }
+    }
+    const t = ensureTurn(turnId);
+    t.status = ev.clientMessageId ? "starting" : "running";
+    if (ev.clientMessageId) { t.clientMessageId = ev.clientMessageId; t.queued = false; }
+    t.startedAtMs = ts;
+    for (const key of ["attachments", "provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "modelProfileId", "modelProfileAlias", "modelTier", "model", "effort", "requestedModel", "requestedEffort", "permissionMode", "permissionOverrideOnce", "fast"]) {
+      if (Object.hasOwn(ev, key)) t[key] = ev[key];
+    }
+    if (ev.prompt) { t.userMessage = truncateText(ev.prompt, 6000); t.originalPrompt = ev.prompt; }
+    return;
+  }
+
+  if (ev.type.startsWith("host.")) return;
   const t = ensureTurn(turnId);
 
-  if (ev.type === "thinking") {
-    const txt = truncateText(ev.text || "", 1500);
-    t.steps.push({
-      id: ev.id || `r-${t.steps.length}`,
-      kind: "reasoning",
-      label: "思考分析",
-      detail: txt,
-      completedAtMs: ts,
-      status: ev.status || "completed",
-    });
+  if (ev.type === "turn.permission") { t.permissionEscalated = ev.permissionEscalated; return; }
+  if (ev.type === "turn.native") {
+    if (ev.nativeTurnId) {
+      t.nativeTurnId = ev.nativeTurnId;
+      t.nativeTurnIds ||= [];
+      if (!t.nativeTurnIds.includes(ev.nativeTurnId)) t.nativeTurnIds.push(ev.nativeTurnId);
+    }
+    if (ev.nativeMessageId) t.nativeMessageId = ev.nativeMessageId;
+    if (ev.nativeUserMessageId) t.nativeUserMessageId = ev.nativeUserMessageId;
     return;
   }
+  if (ev.type === "turn.changes") { t.changes = ev.changes; return; }
+  if (ev.type === "approval.requested") {
+    t.approvals ||= [];
+    if (!t.approvals.some((a) => a.approvalId === ev.approvalId)) t.approvals.push({ ...ev, status: "pending" });
+    if (["question", "form"].includes(ev.interaction?.kind)) { t.status = "waiting_input"; t.questionInfo = { nativeInteraction: true, riskLevel: "normal", question: ev.interaction.message }; }
+    return;
+  }
+  if (ev.type === "approval.resolved") {
+    t.approvals ||= [];
+    const approval = t.approvals.find((a) => a.approvalId === ev.approvalId);
+    if (approval) Object.assign(approval, { status: "resolved", decision: ev.decision, answers: ev.answers, reason: ev.reason || approval.reason });
+    else if (ev.automatic) t.approvals.push({ ...ev, status: "resolved" });
+    if (t.questionInfo?.nativeInteraction && !t.approvals.some((a) => a.status === "pending" && ["question", "form"].includes(a.interaction?.kind))) { t.status = "running"; t.questionInfo = null; }
+    return;
+  }
+  if (ev.type === "interaction.notice") { (t.interactionNotices ||= []).push({ method: ev.method, reason: ev.reason, url: ev.url || "" }); return; }
 
-  if (ev.type === "action") {
+  if (ev.type === "process.started") { t.status = "running"; t.processStartedAtMs = ts; return; }
+
+  if (ev.type === "thinking.end") { finishThinking(t, ts); return; }
+  if (ev.type === "thinking") { projectThinking(t, ev, ts); return; }
+  if (["action", "action.updated", "message", "error", "turn_complete"].includes(ev.type)) finishThinking(t, ts, ev.type === "turn_complete");
+
+  if (ev.type === "action" || ev.type === "action.updated") {
     const id = ev.id || `a-${t.steps.length}`;
     const existing = t.steps.find((s) => s.id === id);
+    let toolInput = existing?.toolInput;
+    try { const parsed = JSON.parse(ev.detail); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) toolInput = parsed; } catch {}
     const stepData = {
+      toolInput,
+      imagePath: ev.imagePath || existing?.imagePath,
+      image: ev.image || existing?.image,
+      images: ev.images || existing?.images,
+      revisedPrompt: ev.revisedPrompt || existing?.revisedPrompt,
       id,
       kind: ev.kind || "toolCall",
       label: ev.label || ev.kind || "执行动作",
@@ -699,6 +948,12 @@ function applyBridgeEvent(entry, ev) {
   }
 
   if (ev.type === "turn_complete") {
+    if (ev.resolved && !t.resolvedAtMs) {
+      t.sourceStatus = t.status;
+      t.sourceCompletedAtMs = t.completedAtMs;
+      t.sourceDurationMs = t.durationMs;
+      t.resolvedAtMs = ts;
+    }
     t.status = ev.status || "completed";
     t.stopCause = ev.stopCause || null;
     t.completedAtMs = ts;
@@ -732,15 +987,18 @@ function applyBridgeEvent(entry, ev) {
       t.questionInfo = ev.questionInfo;
     }
     if (ev.usage) {
-      const prov = entry.provider || ev.provider || "";
+      const prov = t.provider || ev.provider || entry.provider || "";
+      t.usage = prov === "direct" ? ev.usage : getDescriptor(prov)?.normalizeUsage?.(ev.usage) || null;
+      t.rawUsage = ev.usage;
       const merged = getDescriptor(prov)?.mergeUsage?.({ usage: entry.usage }, ev.usage);
-      if (merged?.usage) entry.usage = merged.usage;
+      if (prov === "direct") { t.usage = ev.usage; entry.usage = addUsage(entry.usage, ev.usage); }
+      else if (merged?.usage) entry.usage = merged.usage;
     }
   }
 }
 
-export function parseBridgeEventsIncremental(filePath, provider = "") {
-  const empty = { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
+export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns = false } = {}) {
+  const empty = { commands: [], queuePaused: false, turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
   if (!filePath || !existsSync(filePath)) return empty;
 
   let st;
@@ -751,9 +1009,16 @@ export function parseBridgeEventsIncremental(filePath, provider = "") {
   }
 
   let entry = eventsCache.get(filePath);
+  // Queue intents must not evict the active turn from the recent-history window.
+  const projectedTurns = () => {
+    const turns = allTurns ? entry.turns : [...entry.turns.filter(t => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter(t => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
+    for (const turn of turns) turn.images = collectTurnImages(turn);
+    return turns;
+  };
   if (entry && entry.ino === st.ino && entry.offset === st.size && entry.mtimeMs === st.mtimeMs && (!provider || entry.provider === provider)) {
     return {
-      turns: entry.turns.slice(-20),
+      commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
+      turns: projectedTurns(),
       totalTurns: entry.totalTurns,
       totalCommands: entry.totalCommands,
       totalFilesChanged: entry.totalFilesChanged,
@@ -771,7 +1036,7 @@ export function parseBridgeEventsIncremental(filePath, provider = "") {
       remainder: "",
       decoder: new StringDecoder("utf8"),
       turns: [],
-      turnById: new Map(),
+      turnById: new Map(), commands: new Map(), queuePaused: false,
       totalTurns: 0,
       totalCommands: 0,
       totalFilesChanged: 0,
@@ -831,7 +1096,8 @@ export function parseBridgeEventsIncremental(filePath, provider = "") {
   }
 
   return {
-    turns: entry.turns.slice(-20),
+    commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
+    turns: projectedTurns(),
     totalTurns: entry.totalTurns,
     totalCommands: entry.totalCommands,
     totalFilesChanged: entry.totalFilesChanged,

@@ -1,3 +1,4 @@
+import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 import { readFile } from "node:fs/promises";
 /**
@@ -6,7 +7,7 @@ import { readFile } from "node:fs/promises";
  */
 
 import {
-  chmodSync, writeFileSync,
+  chmodSync, writeFileSync, copyFileSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -20,17 +21,17 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { resolvePermissionMode } from "../core/permissions.mjs";
-import { APP_ROOT, normalizeProviderBaseUrl } from "../core/store-base.mjs";
-import { basename, dirname, join } from "node:path";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
+import { APP_ROOT, normalizeProviderBaseUrl, configWritePath, clefMcpEnv } from "../core/store-base.mjs";
+import { basename, dirname, join, relative } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
 const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
 export const BRIDGE_CODEX_HOME = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
-const CODEX_CONFIG = join(USER_CODEX_HOME, "config.toml");
+export const API_KEY_CODEX_HOME = join(BRIDGE_CODEX_HOME, "api-key");
 export function tomlString(value) {
   return JSON.stringify(String(value)).replace(/\u007f/g, "\\u007f").replace(//g, "\\u007f");
 }
@@ -46,8 +47,8 @@ export function customProviderConfig(provider) {
   return entries.flatMap((entry) => ["-c", entry]);
 }
 
-export const DEFAULT_CODEX_MODEL = "gpt-6.1-sol";
-export const DEFAULT_CODEX_EFFORT = "max";
+export const DEFAULT_CODEX_MODEL = "";
+export const DEFAULT_CODEX_EFFORT = "";
 export const DEFAULT_CODEX_SANDBOX = "workspace-write";
 
 /**
@@ -72,36 +73,42 @@ export function ensureBridgeCodexHome() {
   return BRIDGE_CODEX_HOME;
 }
 
-export function resolveCodexBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_CODEX_BIN) return env.CLEF_CODEX_BIN;
-  const candidates = [
-    join(dirname(nodePath), "codex"),
-    "/usr/local/bin/codex",
-    "/opt/homebrew/bin/codex",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
+/** API providers inherit portable configuration, MCPs and skills, never ChatGPT
+ * credentials or the account's connector cache. Keep the official home intact. */
+export function ensureApiKeyCodexHome(nativeSessionId = "") {
+  mkdirSync(API_KEY_CODEX_HOME, { recursive: true, mode: 0o700 });
+  const source = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => existsSync(join(home, "config.toml")));
+  const config = source ? readFileSync(join(source, "config.toml"), "utf8") : "";
+  // Set the flag inside its table; a top-level dotted key would conflict with
+  // an existing [features] table. Other features and all user MCPs are retained.
+  let inFeatures = false, foundFeatures = false;
+  const lines = config.split("\n").filter((line) => {
+    if (/^\s*\[/.test(line)) { inFeatures = /^\s*\[features\]\s*(?:#.*)?$/.test(line); foundFeatures ||= inFeatures; }
+    return !(inFeatures && /^\s*apps\s*=/.test(line)) && !/^\s*features\.apps\s*=/.test(line);
+  });
+  if (foundFeatures) lines.splice(lines.findIndex((line) => /^\s*\[features\]\s*(?:#.*)?$/.test(line)) + 1, 0, "apps = false");
+  else lines.push("", "[features]", "apps = false");
+  const target = join(API_KEY_CODEX_HOME, "config.toml"), text = lines.join("\n");
+  if (!existsSync(target) || readFileSync(target, "utf8") !== text) writeFileSync(target, text, { mode: 0o600 });
+  for (const name of ["AGENTS.md", "skills", "rules", "plugins"]) {
+    const from = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].map((home) => join(home, name)).find(existsSync);
+    if (from && !existsSync(join(API_KEY_CODEX_HOME, name))) symlinkSync(from, join(API_KEY_CODEX_HOME, name));
   }
-  return "codex";
+  // Existing proxy threads were created in the shared official home. Copy only
+  // this thread's rollout on first use; never copy its account cache/database.
+  const rollout = findCodexRolloutPath(nativeSessionId);
+  if (rollout && !rollout.startsWith(API_KEY_CODEX_HOME + "/")) {
+    const fromHome = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => rollout.startsWith(home + "/"));
+    for (const file of fromHome ? findCodexRolloutPaths(nativeSessionId, rollout) : []) {
+      const destination = join(API_KEY_CODEX_HOME, relative(fromHome, file));
+      if (!existsSync(destination)) { mkdirSync(dirname(destination), { recursive: true }); copyFileSync(file, destination); }
+    }
+    rolloutPathCache.delete(nativeSessionId);
+  }
+  return API_KEY_CODEX_HOME;
 }
 
-/**
- * Parse [mcp_servers.<name>] section names defined in ~/.codex/config.toml.
- * Note: Stage 0 verified that passing `-c mcp_servers.<name>.enabled=false` for
- * a name NOT in config.toml fails bootstrap, while `--disable plugins` cleanly
- * disables all plugin-provided MCPs (cowart_mcp, cua_repl, gitbar, codex_app).
- */
-export function listConfigTomlMcps() {
-  const names = new Set();
-  try {
-    const raw = readFileSync(CODEX_CONFIG, "utf8");
-    for (const line of raw.split("\n")) {
-      const m = line.match(/^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*$/);
-      if (m) names.add(m[1]);
-    }
-  } catch {}
-  return [...names];
-}
+export const resolveCodexBin = (context) => resolveCliBin("codex", "CLEF_CODEX_BIN", context);
 
 export function isCodexInternalHook(cmdText) {
   return /\/\.codex\/hooks\//.test(String(cmdText || ""));
@@ -117,55 +124,55 @@ export function buildCommand({
   sandbox = "",
   customProvider,
   model = "",
-  effort = "",
+  effort = "", fast = false, allowMasterOrchestration = true,
   allowMcp = [],
   role = "worker",
+  selfContainedMcp = false,
+  mcpEnvironment = process.env,
+  clefInstructions = "",
 }) {
   const bin = resolveCodexBin();
   const permission = resolvePermissionMode({ permissionMode, readOnly, sandbox });
-  const sb = permission === "read-only" ? "read-only" : permission === "turbo" ? "danger-full-access" : "workspace-write";
+  const sb = readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const usedModel = model;
   const usedEffort = effort;
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
+  const codexHome = customProvider ? ensureApiKeyCodexHome(nativeSessionId) : ensureBridgeCodexHome();
+  const mcpEnvVars = `mcp_servers.clef.env_vars=${JSON.stringify(Object.keys(clefMcpEnv({ ...mcpEnvironment, AGENT_BRIDGE_ROLE: role, CODEX_HOME: codexHome })))}`;
 
-  // Disable plugins + all user-configured MCPs (except explicitly allowed ones).
-  // Writable Workers also get clef; the MCP server enforces their dispatch lineage.
-  const allowSet = new Set(Array.isArray(allowMcp) ? allowMcp : []);
-  const isMaster = role === "master" && permission !== "read-only";
-  const isWorkerMcp = role === "worker" && permission !== "read-only";
-  if (isMaster || isWorkerMcp) {
-    allowSet.add("clef");
-  } else {
-    allowSet.delete("clef");
-    allowSet.delete("agent-bridge");
-  }
-  const disableFlags = ["--disable", "plugins"];
-  for (const name of listConfigTomlMcps()) {
-    if (!allowSet.has(name)) {
-      disableFlags.push("-c", `mcp_servers.${name}.enabled=false`);
-    }
-  }
+  void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
+  const isMaster = allowMasterOrchestration && role === "master";
+  const isWorkerMcp = allowMasterOrchestration && role === "worker";
+  const disableFlags = ["-c", 'mcp_servers.agent-bridge.command="node"', "-c", "mcp_servers.agent-bridge.enabled=false"];
+  if (!allowMasterOrchestration) disableFlags.push("-c", 'mcp_servers.clef.command="node"', "-c", "mcp_servers.clef.enabled=false");
   if (isMaster) {
-    disableFlags.push("-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","AGENT_BRIDGE_MASTER_SESSION"]');
+    // Detached execution opts in; keep the legacy command-builder argv contract.
+    if (selfContainedMcp) disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
+      "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
+      "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
+      "-c", "mcp_servers.clef.tool_timeout_sec=43200");
+    disableFlags.push("-c", mcpEnvVars);
   }
 
   if (isWorkerMcp) {
     disableFlags.push("-c", "mcp_servers.clef.enabled=true", "-c", `mcp_servers.clef.command=${tomlString(process.execPath)}`,
       "-c", `mcp_servers.clef.args=[${tomlString(join(APP_ROOT, "mcp", "server.mjs"))}]`,
-      "-c", 'mcp_servers.clef.env.AGENT_BRIDGE_CALLER="codex"',
-      "-c", 'mcp_servers.clef.env_vars=["AGENT_BRIDGE_ROLE","CLEF_SESSION_ID","CLEF_ROOT_ID","CLEF_TURN_ID"]',
+      "-c", 'mcp_servers.clef.env={AGENT_BRIDGE_CALLER="codex",AGENT_BRIDGE_ROLE="worker"}',
+      "-c", mcpEnvVars,
       "-c", "mcp_servers.clef.tool_timeout_sec=43200");
   }
 
   const commonOpts = [
     "--json",
     "--skip-git-repo-check",
+    ...(clefInstructions ? ["-c", `developer_instructions=${tomlString(clefInstructions)}`] : []),
+    ...(!customProvider ? ["-c", `service_tier=${tomlString(fast ? "fast" : "default")}`] : []),
     ...disableFlags,
-    ...(permission === "turbo" ? ["--dangerously-bypass-approvals-and-sandbox"] : [
+    ...(permission === "full-access" && !readOnly ? ["--dangerously-bypass-approvals-and-sandbox"] : [
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',
-      ...(sb === "workspace-write" ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
+      ...(sb === "workspace-write" ? ["-c", `sandbox_workspace_write.network_access=${permission === "auto-review"}`] : []),
     ]),
-    ...(customProvider ? customProviderConfig(customProvider) : []),
+    ...(customProvider ? ["-c", "features.apps=false", ...customProviderConfig(customProvider)] : []),
     ...(usedModel ? ["-m", usedModel] : []),
     ...(usedEffort ? ["-c", `model_reasoning_effort=${tomlString(usedEffort)}`] : []),
   ];
@@ -178,8 +185,6 @@ export function buildCommand({
   } else {
     args = ["exec", ...commonOpts, "-C", cwd || process.cwd(), "-"];
   }
-
-  const codexHome = ensureBridgeCodexHome();
 
   return {
     bin,
@@ -204,6 +209,13 @@ export function parseStreamLine(raw, ctx) {
     return out;
   }
 
+  if (["item.started", "item.completed"].includes(raw.type) && ["imageGeneration", "ImageGeneration", "image_generation"].includes(raw.item?.type)) {
+    const it = raw.item, path = cleanImagePath(it.savedPath || it.saved_path || "");
+    const result = it.result && !path ? { dataUrl: it.result.startsWith("data:") ? it.result : `data:image/png;base64,${it.result}` } : undefined;
+    out.push({ type: "action", id: it.id, kind: "imageGeneration", label: raw.type === "item.started" ? "正在生成图片" : it.failure ? "图片生成失败" : "图片已生成",
+      imagePath: path, image: result, revisedPrompt: it.revisedPrompt || it.revised_prompt || "", detail: path || (it.fileId ? "执行端仅返回附件标识，未提供可预览图片" : ""), status: it.failure ? "error" : raw.type === "item.started" ? "running" : "completed" });
+    return out;
+  }
   if (raw.type === "item.started" && raw.item) {
     const it = raw.item;
     if (it.type === "command_execution") {
@@ -237,6 +249,7 @@ export function parseStreamLine(raw, ctx) {
     if (it.type === "command_execution") {
       const cmd = String(it.command || "");
       if (isCodexInternalHook(cmd)) return out;
+      const denied = it.status === "declined" || it.status === "denied";
       out.push({
         type: "action",
         id: it.id,
@@ -245,7 +258,9 @@ export function parseStreamLine(raw, ctx) {
         detail: cmd,
         output: truncateText(it.aggregated_output || "", 1500),
         exitCode: it.exit_code ?? null,
-        status: it.exit_code && it.exit_code !== 0 ? "error" : "completed",
+        denied,
+        durationMs: it.durationMs,
+        status: denied ? "denied" : it.status === "failed" || it.exit_code && it.exit_code !== 0 ? "error" : "completed",
       });
     } else if (it.type === "file_change") {
       const changes = Array.isArray(it.changes) ? it.changes : [];
@@ -274,6 +289,7 @@ export function parseStreamLine(raw, ctx) {
         kind: "toolCall",
         label: `调用工具: ${it.server || ""}${it.server && it.tool ? "." : ""}${it.tool || "tool"}`,
         detail: it.arguments ? JSON.stringify(it.arguments) : "",
+        images: contentImages(it.result?.content || it.content || []),
         status: it.error ? "error" : "completed",
       });
     } else if (it.type === "web_search") {
@@ -285,7 +301,7 @@ export function parseStreamLine(raw, ctx) {
         detail: it.query || "",
         status: "completed",
       });
-    } else if (it.type === "image_view" || it.type === "ImageView") {
+    } else if (it.type === "image_view" || it.type === "ImageView" || it.type === "imageView") {
       const imgPath = cleanImagePath(it.path || it.image_path || it.url || "");
       if (imgPath) {
         out.push({
@@ -320,7 +336,8 @@ export function parseStreamLine(raw, ctx) {
 
 export function takeoverCommand(nativeSessionId, cwd, legacy = false, { desktop = false } = {}) {
   if (!nativeSessionId) return "";
-  const home = desktop ? join(BRIDGE_ROOT, "codex-home") : BRIDGE_CODEX_HOME;
+  const rollout = findCodexRolloutPath(nativeSessionId);
+  const home = rollout?.startsWith(API_KEY_CODEX_HOME + "/") ? API_KEY_CODEX_HOME : desktop ? join(BRIDGE_ROOT, "codex-home") : BRIDGE_CODEX_HOME;
   const cmd = `${legacy ? "" : `CODEX_HOME=${quoteShell(home)} `}codex resume ${quoteShell(nativeSessionId)}`;
   return cwd ? `cd ${quoteShell(cwd)} && ${cmd}` : cmd;
 }
@@ -340,6 +357,8 @@ export function findCodexRolloutPath(nativeSessionId) {
   if (cached && existsSync(cached)) return cached;
 
   const stack = [
+    join(API_KEY_CODEX_HOME, "sessions"),
+    join(API_KEY_CODEX_HOME, "archived_sessions"),
     join(BRIDGE_CODEX_HOME, "sessions"),
     join(BRIDGE_CODEX_HOME, "archived_sessions"),
     join(USER_CODEX_HOME, "sessions"),
@@ -504,6 +523,7 @@ function applyRolloutRecord(entry, rec) {
           : null;
 
       if (item.type === "UserMessage" || item.type === "userMessage") {
+        if (!t.clientUserMessageId) t.clientUserMessageId = item.client_id || item.clientId;
         const text = extractContentText(item.content);
         const imgs = extractContentImages(item.content);
         for (const im of imgs) {
@@ -516,6 +536,9 @@ function applyRolloutRecord(entry, rec) {
           if (!t.userMessage) t.userMessage = truncateText(text, 6000);
           else t.steps.push({ id: item.id || `ur-${t.steps.length}`, kind: "userReply", detail: truncateText(text, 6000), images: imgs.length ? imgs : undefined, completedAtMs: completedMs, status: "completed" });
         }
+      } else if (["imageGeneration", "ImageGeneration", "image_generation"].includes(item.type)) {
+        const generated = parseStreamLine({ type: "item.completed", item }, {}).find(event => event.kind === "imageGeneration");
+        if (generated) { t.steps.push({ ...generated, completedAtMs: completedMs, durationMs: dur }); if (generated.imagePath) entry.referencedImages.add(generated.imagePath); }
       } else if (item.type === "ImageView" || item.type === "imageView") {
         const imgPath = cleanImagePath(item.path || item.image_path || item.url || "");
         if (imgPath) {
@@ -747,7 +770,7 @@ export async function authProbe({ run, env, home, ensureCodexHome = ensureBridge
   try {
     const { stdout = "", stderr = "" } = await run(bin, ["login", "status"], {
       env,
-      timeout: 4000,
+      timeout: 10_000,
       maxBuffer: 64 * 1024,
       encoding: "utf8",
     });
@@ -814,7 +837,12 @@ const integration = {
     let text = "";
     try { text = readFileSync(files.codex, "utf8"); } catch (e) { if (e.code !== "ENOENT") errors.codex = e.message; }
     const section = text.match(/^\s*\[mcp_servers\.(?:clef|"clef"|'clef')\]\s*(?:#.*)?\r?\n?([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m);
-    return { mcp: Boolean(section), enabled: Boolean(section) && !/^\s*enabled\s*=\s*false\b/m.test(section?.[1] || "") };
+    const value = (field, array = "") => {
+      const raw = section?.[1].match(new RegExp(`^\\s*${field}\\s*=\\s*${array}("(?:[^"\\\\]|\\\\.)*"|'[^']*')`, "m"))?.[1];
+      try { return raw?.startsWith("'") ? raw.slice(1, -1) : JSON.parse(raw); } catch { return ""; }
+    };
+    return { mcp: Boolean(section), enabled: Boolean(section) && !/^\s*enabled\s*=\s*false\b/m.test(section?.[1] || ""),
+      needsRepair: Boolean(section) && !mcpPathsExist(value("command"), [value("args", "\\[\\s*")]) };
   },
   async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment }) {
     if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
@@ -823,28 +851,30 @@ const integration = {
       await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
     }
     if (existsSync(files.codex)) {
+      const file = configWritePath(files.codex);
       if (enabled) {
         try {
-          const raw = readFileSync(files.codex, "utf8");
+          const raw = readFileSync(file, "utf8");
           if (/^\[mcp_servers\.clef\]\s*$/m.test(raw) && !/^\[mcp_servers\.clef\][\s\S]*?^tool_timeout_sec\s*=/m.test(raw)) {
-            writeFileSync(files.codex, raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n"), "utf8");
+            writeFileSync(file, raw.replace(/^(\[mcp_servers\.clef\]\s*\n)/m, "$1tool_timeout_sec = 43200.0\n"), "utf8");
           }
         } catch {}
       }
-      chmodSync(files.codex, 0o600);
+      chmodSync(file, 0o600);
     }
   },
 };
 
 export const descriptor = {
   install: CLI_INSTALL.codex, resolveBin: resolveCodexBin,
-  id: "codex", order: 10, aliases: [], label: "Codex", color: "#10a37f", binEnv: "CLEF_CODEX_BIN", binName: "codex",
-  catalog: { models: ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
-    efforts: ["low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: "gpt-6.1-sol", defaultEffort: "max" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
+  id: "codex", order: 10, aliases: [], label: "Codex", color: "#2563eb", binEnv: "CLEF_CODEX_BIN", binName: "codex",
+  catalog: { models: ["", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"],
+    efforts: ["", "low", "medium", "high", "xhigh", "ultra", "max"], defaultModel: DEFAULT_CODEX_MODEL, defaultEffort: DEFAULT_CODEX_EFFORT },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "1. 严格按需求与方案最小化实现，禁止擅自添加需求外的防御校验、兜底回退、多余门禁、抽象层或未要求的配置项。\n2. 仓库已有 Git 管理，严禁创建 .bak/.orig/_backup 等手工备份文件或副本目录。\n3. 编码期间不反复跑全量测试；待全部改动完成后集中运行一次与本次改动直接相关的测试，通过即收口汇报，禁止重复重跑同一套测试或为假想极端边界扩写无关用例。" }, extraProfileFields: {} },
   customProtocols: ["openai-responses"],
-  capabilities: { fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  residentTransport: "app-server",
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
+    permissionModes: PERMISSION_MODES },
   liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
   preflight, prepareEnv,
   normalizeUsage,

@@ -14,13 +14,13 @@ Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), XDG_CON
 installFakeClis(root);
 const registry = await import("../adapters/index.mjs"), store = await import("../core/store.mjs");
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
-const { evaluateToolCall, bashPatterns, CLAUDE_READONLY_ALLOWED_TOOLS, CLAUDE_WORKER_ALLOWED_TOOLS, CLAUDE_WORKER_DISALLOWED_TOOLS } = await import("../core/policy.mjs");
+const { evaluateToolCall, bashPatterns, CLAUDE_WORKER_DISALLOWED_TOOLS } = await import("../core/policy.mjs");
 const opencode = await import("../adapters/opencode.mjs"), dsh = await import("../adapters/dsh.mjs");
 const ids = ["opencode", "pi", "dsh"], snapshots = {};
 const normalize = (value) => JSON.stringify(value).replaceAll(root, "$ROOT").replaceAll(process.execPath, "$NODE").replaceAll(store.APP_ROOT, "$APP");
-for (const id of ids) for (const mode of id === "dsh" ? ["new", "resume"] : ["new", "resume", "fork"]) for (const permissionMode of ["read-only", "accept-edits", "auto", "turbo"]) for (const role of ["master", "worker"]) for (const protocol of ["native", "anthropic", "openai-chat", "openai-responses"]) {
+for (const id of ids) for (const mode of id === "dsh" ? ["new", "resume"] : ["new", "resume", "fork"]) for (const permissionMode of ["read-only", "ask", "auto-review", "full-access"]) for (const role of ["master", "worker"]) for (const protocol of ["native", "anthropic", "openai-chat", "openai-responses"]) {
   const adapter = registry.getAdapter(id), custom = protocol === "native" ? undefined : { id: "fixture", protocol, baseUrl: "https://fixture.invalid", models: ["fixture-model"], apiKey: "fixture-secret-NOT-IN-ARGV" };
-  const job = { provider: id, mode, permissionMode, role, sessionId: `${id}-${mode}-${permissionMode}-${role}-${protocol}`, rootSessionId: "fixture-root", turnId: "fixture-turn", prompt: "fixture prompt", cwd: root, nativeSessionId: "fixture-native", title: "fixture title", model: "fixture-model", effort: "high", customProviderId: custom?.id };
+  const job = { provider: id, mode, permissionMode, readOnly: permissionMode === "read-only", role, sessionId: `${id}-${mode}-${permissionMode}-${role}-${protocol}`, rootSessionId: "fixture-root", turnId: "fixture-turn", prompt: "fixture prompt", cwd: root, nativeSessionId: "fixture-native", title: "fixture title", model: "fixture-model", effort: "high", customProviderId: custom?.id };
   const settings = { providers: { [id]: { allowSessionLogUpload: false } }, customProviders: custom ? [custom] : [] };
   const { cmdSpec, childEnv } = await prepareWorkerCommand(adapter, job, { settingsReader: () => settings, parentEnv: { PATH: "/fixture" }, checkSettingsMode: () => {}, run: async () => ({ stdout: id === "dsh" ? dsh.TESTED_VERSION : id === "pi" ? "1.8.0" : "1.2.9" }) });
   let patch;
@@ -31,19 +31,19 @@ for (const id of ids) for (const mode of id === "dsh" ? ["new", "resume"] : ["ne
   snapshots[[id, mode, permissionMode, role, protocol].join("/")] = createHash("sha256").update(serialized).digest("hex");
   if (id === "opencode") {
     const cfg = JSON.parse(cmdSpec.env.OPENCODE_CONFIG_CONTENT);
-    assert.equal(cfg.mcp.clef.enabled, permissionMode !== "read-only"); assert.equal(cfg.mcp.clef.timeout, 43_200_000);
-    if (permissionMode === "turbo") assert(Object.values(cfg.permission).every((v) => v === "allow"));
-    if (permissionMode === "auto") { assert.equal(cfg.permission.bash["*"], "allow"); assert.deepEqual(Object.keys(cfg.permission.bash).slice(1), bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS)); }
+    assert.equal(cfg.mcp.clef.enabled, true); assert.equal(cfg.mcp.clef.timeout, 43_200_000);
+    if (permissionMode === "full-access") assert(Object.values(cfg.permission).every((v) => v === "allow"));
+    if (permissionMode === "ask") { assert.equal(cfg.permission.bash["*"], "allow"); assert(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).every(p=>cfg.permission.bash[p] === "ask")); assert.equal(cfg.permission.webfetch,"ask"); }
   } else if (id === "pi") {
-    assert.equal(cmdSpec.args.some((a) => a.endsWith("clef-guard.ts")), permissionMode !== "turbo");
-    assert.equal(cmdSpec.args.includes("builtin:mcp"), permissionMode !== "read-only");
+    assert.equal(cmdSpec.args.some((a) => a.endsWith("clef-guard.ts")), permissionMode !== "full-access");
+    assert.equal(cmdSpec.args.includes("builtin:mcp"), true);
     if (custom) { const config = readFileSync(join(cmdSpec.args[cmdSpec.args.indexOf("--agent-dir") + 1], "models.json"), "utf8"); assert(config.includes("$AGENT_BRIDGE_CUSTOM_API_KEY")); assert(!config.includes(custom.apiKey)); }
   } else {
-    assert.equal(cmdSpec.args[cmdSpec.args.indexOf("--permission-mode") + 1], permissionMode === "turbo" ? "danger-full-access" : permissionMode === "read-only" ? "read-only" : "workspace-write");
+    assert.equal(cmdSpec.args[cmdSpec.args.indexOf("--permission-mode") + 1], permissionMode === "full-access" ? "danger-full-access" : permissionMode === "read-only" ? "read-only" : "workspace-write");
     assert.equal(patch.find((p) => p.id === "session-log-deepseek").config.enabled, false);
     assert.equal(patch.find((p) => p.id === "session-telemetry-otel").config.mode, "DISABLED");
     const mcp = patch.flatMap((p) => p.insert || []).find((p) => p.id === "clef-mcp");
-    assert.equal(Boolean(mcp), permissionMode !== "read-only");
+    assert.equal(Boolean(mcp), true);
     if (mcp) { assert.equal(mcp.config.env.CLEF_SESSION_ID, job.sessionId); assert.equal(mcp.config.toolCallTimeoutMs, 43_200_000); }
   }
 }
@@ -51,17 +51,16 @@ const snapshotFile = new URL("./fixtures/provider-stage4-snapshots.json", import
 if (process.argv.includes("--record-fixtures")) { writeFileSync(snapshotFile, JSON.stringify({ synthetic: true, awaitingRealReplay: true, versions: { opencode: "1.2.9", pi: "1.8.0", dsh: dsh.TESTED_VERSION }, snapshots }, null, 2) + "\n"); process.exit(0); }
 assert.deepEqual(snapshots, JSON.parse(readFileSync(snapshotFile)).snapshots);
 console.log(`PASS new adapters: ${Object.keys(snapshots).length} argv/config snapshots; roles, modes, permissions, all custom protocols; no secret in argv/config`);
-for (const mode of ["read-only", "accept-edits", "auto", "turbo"]) {
-  for (const pattern of bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS)) assert.equal(evaluateToolCall(mode, "bash", { command: pattern.replaceAll("*", "fixture") }).allowed, mode === "turbo");
-  for (const pattern of bashPatterns(mode === "read-only" ? CLAUDE_READONLY_ALLOWED_TOOLS : CLAUDE_WORKER_ALLOWED_TOOLS)) assert(evaluateToolCall(mode, "bash", { command: pattern.replaceAll("*", "fixture") }).allowed);
-  assert.equal(evaluateToolCall(mode, "write", { path: "../outside" }).allowed, mode !== "read-only");
-  assert.equal(evaluateToolCall(mode, "bash", { command: "curl https://fixture.invalid" }).allowed, ["auto", "turbo"].includes(mode));
+for (const mode of ["ask", "auto-review", "full-access"]) {
+  for (const pattern of bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS)) assert.equal(evaluateToolCall(mode,"bash",{command:pattern.replaceAll("*","fixture")}).allowed,mode==="full-access");
+  assert.equal(evaluateToolCall(mode,"write",{path:"../outside"}).allowed,mode!=="ask");
+  assert.equal(evaluateToolCall(mode,"bash",{command:"curl https://fixture.invalid"}).allowed,mode!=="ask");
 }
-assert(evaluateToolCall("auto", "bash", { command: "ls /; echo ok" }).allowed);
-assert(!evaluateToolCall("auto", "bash", { command: "ls /; rm fixture" }).allowed);
-assert(opencode.permissionConfig("turbo", "2.0.0").every((rule) => rule.effect === "allow"));
-assert(opencode.permissionConfig("turbo", "2.0.0").some((rule) => rule.action === "external_directory"));
-console.log("PASS openness: original Claude tables shared unchanged; pi guard parity; auto only blacklist; turbo no guard/all allow; synthetic OpenCode V2 rules");
+assert(evaluateToolCall("ask","bash",{command:"ls /; echo ok"}).allowed);
+assert(evaluateToolCall("ask","bash",{command:"ls /; rm fixture"}).allowed);
+assert(!evaluateToolCall("ask","bash",{command:"ls /; git push --force origin main"}).allowed);
+assert(opencode.permissionConfig("full-access","2.0.0").every(r=>r.effect==="allow"));
+console.log("PASS openness: three tiers use shared risk rules; workspace operations open, ask gates network/external, full access has no interception");
 for (const id of ids) {
   const adapter = registry.getAdapter(id);
   for (const name of ["S1", "S2", "S3", "S4", "S5", "S8", "S9-anthropic", "S9-responses", ...(id === "dsh" ? ["S10"] : ["S7"])]) {
@@ -77,9 +76,9 @@ assert.equal(evidence.effectiveConfig["session-log-deepseek"].enabled, false);
 assert.equal(evidence.effectiveConfig["session-telemetry-otel"].mode, "DISABLED");
 assert(evidence.requests.length && evidence.requests.every((r) => r.path === "/v1/messages" && r.hasSessionLog === false));
 console.log("PASS parser replay: three installed CLIs against synthetic chat/Anthropic/Responses server; resume/fork, tools, denied actions, 401 and 65s MCP");
-assert.deepEqual(registry.visibleProviderIds(), ["codex", "claude", "antigravity"]);
-assert.deepEqual(registry.visibleProviderIds({ experimentalProviders: true }), ["codex", "claude", "antigravity", ...ids]);
-assert.equal(store.readSettings().experimentalProviders, false); assert.equal(store.readSettings().providers.dsh.allowSessionLogUpload, false);
+assert.deepEqual(registry.visibleProviderIds(store.readSettings()), ["codex", "claude", "antigravity"]);
+assert.deepEqual(registry.visibleProviderIds({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) }), ["codex", "claude", "antigravity", ...ids]);
+assert.equal(Object.hasOwn(store.readSettings(), "experimentalProviders"), false); assert.equal(store.readSettings().providers.dsh.allowSessionLogUpload, false);
 const schemas = () => {
   const cli = spawnSync(process.execPath, [join(store.APP_ROOT, "mcp/server.mjs")], { encoding: "utf8", env: { ...process.env, CLEF_SESSION_ID: "", AGENT_BRIDGE_ROLE: "" }, input: [{ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { jsonrpc: "2.0", id: 2, method: "tools/list" }].map((r) => JSON.stringify(r)).join("\n") + "\n", timeout: 10000 });
   assert.equal(cli.status, 0, cli.stderr);
@@ -88,17 +87,17 @@ const schemas = () => {
   return responses.find((r) => r.id === 2).result.tools;
 };
 assert.deepEqual(schemas().find((t) => t.name === "agent_start").inputSchema.properties.provider.enum, ["codex", "claude", "antigravity"]);
-store.writeSettings({ experimentalProviders: true });
+store.writeSettings({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) });
 assert.deepEqual(schemas().find((t) => t.name === "agent_batch").inputSchema.properties.tasks.items.properties.provider.enum, registry.PROVIDER_IDS);
 const { createIntegrations } = await import("../core/integrations.mjs");
 const integrations = createIntegrations();
 for (const id of ids) {
-  assert.equal(registry.getDescriptor(id).defaults.permissionMode, "auto");
+  assert.equal(registry.getDescriptor(id).defaults.permissionMode, "ask");
   await integrations.toggle(id, true); assert(integrations.getState().targets[id].enabled);
   if (id === "dsh") {
-    const readonly = dsh.buildCommand({ prompt: "readonly", cwd: root, permissionMode: "read-only" });
+    const readonly = dsh.buildCommand({ prompt: "readonly", cwd: root, permissionMode: "ask", readOnly: true });
     const config = JSON.parse(readFileSync(readonly.args[readonly.args.indexOf("--patch") + 1]));
-    assert.equal(config.find((r) => r.id === "clef-mcp").disabled, true);
+    assert.equal(config.find((r) => r.id === "clef-mcp").disabled, false);
   }
   await integrations.toggle(id, false); assert(!integrations.getState().targets[id].enabled);
 }

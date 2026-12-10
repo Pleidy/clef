@@ -4,6 +4,7 @@ import UserNotifications
 import ServiceManagement
 import Carbon
 import Darwin
+import CryptoKit
 
 private let serviceURL = URL(string: "http://127.0.0.1:43917")!
 private let projectRoot: URL = {
@@ -64,6 +65,7 @@ private func deepLinkSessionID(_ url: URL) -> String? {
 
 private func trustedURL(_ url: URL?) -> Bool {
     guard let url = url else { return false }
+    if url.absoluteString == "about:blank" { return true }
     return url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host ?? "") && url.port == 43917
 }
 
@@ -84,63 +86,317 @@ private enum DesktopError: LocalizedError {
     }
 }
 
-private func run(_ executable: URL, _ arguments: [String], environment: [String: String], timeout: Double) throws -> String {
-    let process = Process()
-    let output = Pipe()
-    let errors = Pipe()
-    let done = DispatchSemaphore(value: 0)
+private func run(_ executable: URL, _ arguments: [String], environment: [String: String], timeout: Double, stopAtMarkers: Bool = false) throws -> String {
+    let process = Process(), output = Pipe(), errors = Pipe(), done = DispatchSemaphore(value: 0)
     process.executableURL = executable
     process.arguments = arguments
     process.environment = environment
     process.currentDirectoryURL = projectRoot
+    process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = errors
     process.terminationHandler = { _ in done.signal() }
     try process.run()
-    if done.wait(timeout: .now() + timeout) == .timedOut {
-        process.terminate()
-        if done.wait(timeout: .now() + 2) == .timedOut { kill(process.processIdentifier, SIGKILL) }
-        throw DesktopError.message("启动命令超时")
+    let pid = process.processIdentifier
+    if getpgid(pid) != pid { _ = setpgid(pid, pid) }
+    let ownGroup = getpgid(pid) == pid
+    defer {
+        if ownGroup { kill(-pid, SIGKILL) }
+        else if process.isRunning { kill(pid, SIGKILL) }
+        output.fileHandleForReading.closeFile(); errors.fileHandleForReading.closeFile()
     }
-    let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let errorText = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    var descriptors = [output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor].map { fd -> pollfd in
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        return pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
+    }
+    var captured = [Data(), Data()], buffer = [UInt8](repeating: 0, count: 16 * 1024)
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    var completed = false, completedAt = 0.0
+    while true {
+        _ = poll(&descriptors, nfds_t(descriptors.count), 25)
+        for index in descriptors.indices where descriptors[index].fd >= 0 && descriptors[index].revents != 0 {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptors[index].fd, $0.baseAddress, $0.count) }
+            if count > 0 { captured[index].append(contentsOf: buffer.prefix(count)) }
+            else if count == 0 || (errno != EAGAIN && errno != EINTR) { descriptors[index].fd = -1 }
+        }
+        if stopAtMarkers && String(decoding: captured[0], as: UTF8.self).components(separatedBy: "\0MARK\0").count >= 3 {
+            return String(decoding: captured[0], as: UTF8.self)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !completed && done.wait(timeout: .now()) == .success { completed = true; completedAt = now }
+        // SIGCHLD can interrupt poll before the final pipe bytes are observed.
+        // Drain to EOF or the existing grace deadline, including inherited pipes.
+        if completed && (descriptors.allSatisfy({ $0.fd < 0 }) || now - completedAt > 0.2) { break }
+        if now >= deadline { throw DesktopError.message("启动命令超时") }
+    }
+    let text = String(decoding: captured[0], as: UTF8.self)
+    let errorText = String(decoding: captured[1], as: UTF8.self)
     guard process.terminationStatus == 0 else { throw DesktopError.message(String(errorText.suffix(2000))) }
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+private func environmentWithProxy(_ environment: [String: String]) -> [String: String] {
+    var env = environment
+    func append(_ value: String?, _ other: String?) -> String {
+        let base = value ?? other ?? ""
+        var seen = Set(base.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        let extra = ((other ?? "").components(separatedBy: ",") + ["127.0.0.1", "localhost"]).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        return ([base] + extra).filter { !$0.isEmpty }.joined(separator: ",")
+    }
+    env["NODE_USE_ENV_PROXY"] = "1"
+    env["NO_PROXY"] = append(environment["NO_PROXY"], environment["no_proxy"])
+    env["no_proxy"] = append(environment["no_proxy"], environment["NO_PROXY"])
+    return env
+}
+
+private func loginRuntimeEnvironment(_ shell: String, environment: [String: String]) throws -> [String: String] {
+    var env = environment; env["CLEF_SHELL_PROBE"] = "1"
+    let prefix = ["zsh", "bash", "sh", "ksh"].contains(URL(fileURLWithPath: shell).lastPathComponent) ? "(trap - DEBUG) 2>/dev/null && trap - DEBUG; " : ""
+    let output = try run(URL(fileURLWithPath: shell), ["-ilc", prefix + "printf '\\0MARK\\0'; /usr/bin/env -0; printf '\\0MARK\\0'"], environment: env, timeout: 10, stopAtMarkers: true)
+    let parts = output.components(separatedBy: "\0MARK\0")
+    guard parts.count >= 3 else { throw DesktopError.message("登录 shell 环境检测失败") }
+    var values: [String: String] = [:]
+    for part in parts[1].components(separatedBy: "\0") {
+        guard let at = part.firstIndex(of: "=") else { continue }
+        let key = String(part[..<at])
+        if ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "NODEJS_ORG_MIRROR", "NVM_NODEJS_ORG_MIRROR"].contains(key) { values[key] = String(part[part.index(after: at)...]) }
+    }
+    return values
+}
+private var cachedNodeMirrors: [String: String] = [:]
+
+// BEGIN NODE RUNTIME LOGIC — also compiled by the isolated runtime selftest.
+private func nodeVersionParts(_ value: String) -> [Int] {
+    String(value.drop(while: { $0 == "v" })).split(separator: ".").prefix(3).map { Int($0) ?? 0 }
+}
+
+private func supportedNode(_ value: String) -> Bool {
+    let parts = nodeVersionParts(value)
+    return parts.count == 3 && (parts[0] > 22 || (parts[0] == 22 && parts[1] >= 13))
+}
+
+private struct NodeRelease: Decodable {
+    let version: String
+    let files: [String]
+    let lts: String?
+    enum CodingKeys: String, CodingKey { case version, files, lts }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        version = try values.decode(String.self, forKey: .version)
+        files = try values.decode([String].self, forKey: .files)
+        lts = try? values.decode(String.self, forKey: .lts)
+    }
+}
+
+private func latestNodeLTS(_ data: Data, arch: String) throws -> NodeRelease {
+    let entries = try JSONDecoder().decode([NodeRelease].self, from: data)
+    guard let entry = entries.first(where: { matches($0.version, "^v[0-9]+\\.[0-9]+\\.[0-9]+$") && !($0.lts ?? "").isEmpty && $0.files.contains("osx-\(arch)-tar") && supportedNode($0.version) }) else {
+        throw DesktopError.message("未找到支持本机架构的 Node.js LTS（需要 ≥22.13）")
+    }
+    return entry
+}
+
+private func nodeChecksum(_ text: String, filename: String) throws -> String {
+    for line in text.split(separator: "\n") {
+        let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        if fields.count == 2 && fields[1] == filename && fields[0].count == 64 && fields[0].allSatisfy({ $0.isHexDigit }) { return fields[0].lowercased() }
+    }
+    throw DesktopError.message("官方校验清单中没有 \(filename)")
+}
+
+private func removeOldNodeRuntimes(_ root: URL) {
+    let fm = FileManager.default
+    let current = root.appendingPathComponent("current").resolvingSymlinksInPath().standardizedFileURL
+    for directory in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] {
+        guard directory.lastPathComponent.hasPrefix("v"),
+              directory.resolvingSymlinksInPath().standardizedFileURL.path != current.path,
+              (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+        try? fm.removeItem(at: directory)
+    }
+}
+// END NODE RUNTIME LOGIC
+
+private let nodeArchitecture: String = {
+    #if arch(arm64)
+    return "arm64"
+    #else
+    return "x64"
+    #endif
+}()
+private let nodeRuntimeRoot = dataRoot.appendingPathComponent("runtime")
+
 private func selectNode() throws -> NodeRuntime {
     let started = ProcessInfo.processInfo.systemUptime
     defer { logStartupTiming("desktop.selectNode", since: started) }
-    let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser
+    let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
     let versions = home.appendingPathComponent(".nvm/versions/node")
-    func versionParts(_ value: String) -> [Int] {
-        value.replacingOccurrences(of: "v", with: "").split(separator: ".").prefix(3).map { Int($0) ?? 0 }
+    let names = ((try? fm.contentsOfDirectory(atPath: versions.path)) ?? []).sorted {
+        nodeVersionParts($1).lexicographicallyPrecedes(nodeVersionParts($0))
     }
-    let names = ((try? fm.contentsOfDirectory(atPath: versions.path)) ?? []).sorted { a, b in
-        let x = versionParts(a), y = versionParts(b)
-        for i in 0..<min(x.count, y.count) { if x[i] != y[i] { return x[i] > y[i] } }
-        return x.count > y.count
-    }
+    let managed = nodeRuntimeRoot.appendingPathComponent("current/bin/node")
     var candidates = names.map { versions.appendingPathComponent($0).appendingPathComponent("bin/node") }
-    candidates += [URL(fileURLWithPath: "/opt/homebrew/bin/node"), URL(fileURLWithPath: "/usr/local/bin/node")]
+    candidates += ["/opt/homebrew/bin/node", "/opt/homebrew/opt/node@22/bin/node", "/usr/local/bin/node"].map { URL(fileURLWithPath: $0) }
     candidates += (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent("node") }
-    for candidate in candidates where fm.isExecutableFile(atPath: candidate.path) {
-        var env = ProcessInfo.processInfo.environment
-        let required = [candidate.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin", home.appendingPathComponent(".local/bin").path, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    // Development checkouts keep using the system runtime first.
+    let standalone = Bundle.main.resourceURL?.appendingPathComponent("clef").path == projectRoot.path
+    if standalone { candidates.insert(managed, at: 0) }
+    var checked = Set<String>()
+    func probe(_ candidate: URL, shellEnv: [String: String] = [:]) -> NodeRuntime? {
+        guard checked.insert(candidate.path + (shellEnv.isEmpty ? "" : "\0login")).inserted, fm.isExecutableFile(atPath: candidate.path) else { return nil }
+        var env = environmentWithProxy(ProcessInfo.processInfo.environment)
+        for key in ["__MISE_DIFF", "FNM_MULTISHELL_PATH"] { if let value = shellEnv[key] { env[key] = value } }
+        if let path = shellEnv["PATH"], !path.isEmpty { env["PATH"] = path }
+        let required = ["/opt/homebrew/bin", "/usr/local/bin", home.appendingPathComponent(".local/bin").path, "/usr/bin", "/bin", "/usr/sbin", "/sbin", candidate.deletingLastPathComponent().path]
         var paths: [String] = []
-        for path in required + (env["PATH"] ?? "").split(separator: ":").map(String.init) where !paths.contains(path) { paths.append(path) }
+        for path in (env["PATH"] ?? "").split(separator: ":").map(String.init) + required where !paths.contains(path) { paths.append(path) }
         env["PATH"] = paths.joined(separator: ":")
+        env["CLEF_APP_PATH"] = Bundle.main.bundleURL.path
+        env["CLEF_NODE_PATH"] = candidate.path
         let probeStarted = ProcessInfo.processInfo.systemUptime
-        let version = try? run(candidate, ["-p", "process.versions.node"], environment: env, timeout: 2)
-        let numbers = version.map(versionParts) ?? []
-        let supported = numbers.count >= 2 && (numbers[0] > 22 || (numbers[0] == 22 && numbers[1] >= 5))
+        let version = try? run(candidate, ["-p", "process.versions.node"], environment: env, timeout: 10)
+        let supported = version.map(supportedNode) ?? false
         logStartupTiming("desktop.nodeProbe", since: probeStarted, ["candidate": candidate.path, "version": version ?? "", "supported": supported])
-        if supported {
-            return NodeRuntime(url: candidate, environment: env)
+        if supported { return NodeRuntime(url: candidate, environment: env) }
+        return nil
+    }
+    for candidate in candidates { if let result = probe(candidate) { return result } }
+    // Only consult the login shell when ordinary candidates did not work.
+    let env = ProcessInfo.processInfo.environment
+    let shell = env["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? (getpwuid(getuid())?.pointee.pw_shell.map { String(cString: $0) } ?? "/bin/zsh")
+    if let values = try? loginRuntimeEnvironment(shell, environment: env) {
+        cachedNodeMirrors = values.filter { ["NODEJS_ORG_MIRROR", "NVM_NODEJS_ORG_MIRROR"].contains($0.key) && !$0.value.isEmpty }
+        for dir in (values["PATH"] ?? "").split(separator: ":") {
+            if let result = probe(URL(fileURLWithPath: String(dir)).appendingPathComponent("node"), shellEnv: values) { return result }
         }
     }
-    throw DesktopError.message("未找到 Node.js 22.5 或更新版本。请安装后重新打开 Clef。")
+    if !standalone, let result = probe(managed) { return result }
+    throw DesktopError.message("未找到 Node.js 22.13 或更新版本，或已有 Node 版本过低。")
+}
+
+private final class NodeDownloadResult {
+    let done = DispatchSemaphore(value: 0)
+    var data = Data()
+    var response: URLResponse?
+    var error: Error?
+}
+
+private final class NodeInstaller: NSObject, URLSessionDownloadDelegate {
+    private let stateLock = NSLock()
+    private var task: URLSessionTask?
+    private var downloads: [Int: (destination: URL, result: NodeDownloadResult)] = [:]
+    private var cancelled = false
+    var progress: ((String) -> Void)?
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+    private var mirror: String {
+        let env = ProcessInfo.processInfo.environment
+        return [env["NODEJS_ORG_MIRROR"], env["NVM_NODEJS_ORG_MIRROR"], cachedNodeMirrors["NODEJS_ORG_MIRROR"], cachedNodeMirrors["NVM_NODEJS_ORG_MIRROR"]].compactMap { $0 }.first(where: { !$0.isEmpty })?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "https://nodejs.org/dist"
+    }
+    func cancel() {
+        stateLock.lock(); cancelled = true; task?.cancel(); stateLock.unlock()
+    }
+    private func checkCancelled() throws {
+        stateLock.lock(); let stopped = cancelled; stateLock.unlock()
+        if stopped { throw DesktopError.message("下载已取消") }
+    }
+    private func request(_ url: URL, destination: URL? = nil, timeout: Double = 30) throws -> Data {
+        try checkCancelled()
+        let result = NodeDownloadResult()
+        let next: URLSessionTask
+        if let destination = destination {
+            next = session.downloadTask(with: url)
+            stateLock.lock(); downloads[next.taskIdentifier] = (destination, result); stateLock.unlock()
+        } else {
+            next = session.dataTask(with: url) { data, response, error in
+                result.data = data ?? Data(); result.response = response; result.error = error; result.done.signal()
+            }
+        }
+        stateLock.lock(); task = next; let stopped = cancelled; stateLock.unlock()
+        defer { stateLock.lock(); downloads.removeValue(forKey: next.taskIdentifier); stateLock.unlock() }
+        if stopped { next.cancel(); throw DesktopError.message("下载已取消") }
+        next.resume()
+        if result.done.wait(timeout: .now() + timeout) == .timedOut { next.cancel(); throw DesktopError.message("下载超时，请重试") }
+        try checkCancelled()
+        if let error = result.error { throw error }
+        guard (result.response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw DesktopError.message("下载失败：HTTP \((result.response as? HTTPURLResponse)?.statusCode ?? 0)，请重试")
+        }
+        if url.lastPathComponent == "SHASUMS256.txt", result.response?.url?.scheme != "https" || result.response?.url?.host != "nodejs.org" {
+            throw DesktopError.message("校验清单必须来自 nodejs.org")
+        }
+        return result.data
+    }
+    func latest() throws -> NodeRelease {
+        defer { session.finishTasksAndInvalidate() }
+        guard let url = URL(string: mirror + "/index.json") else { throw DesktopError.message("Node.js 镜像地址无效") }
+        return try latestNodeLTS(request(url), arch: nodeArchitecture)
+    }
+    func install(_ release: NodeRelease) throws {
+        defer { session.finishTasksAndInvalidate() }
+        let fm = FileManager.default
+        try fm.createDirectory(at: nodeRuntimeRoot, withIntermediateDirectories: true)
+        let free = (try fm.attributesOfFileSystem(forPath: nodeRuntimeRoot.path)[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+        guard free >= 200 * 1024 * 1024 else { throw DesktopError.message("磁盘剩余空间不足，至少需要 200MB") }
+        let staging = nodeRuntimeRoot.appendingPathComponent(".staging-" + UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let stem = "node-\(release.version)-darwin-\(nodeArchitecture)", filename = stem + ".tar.gz"
+        let archive = staging.appendingPathComponent(filename), deadline = Date().addingTimeInterval(300)
+        progress?("正在读取官方校验清单…")
+        // The archive mirror is never trusted to supply its own checksum.
+        guard let sumsURL = URL(string: "https://nodejs.org/dist/\(release.version)/SHASUMS256.txt") else { throw DesktopError.message("Node.js 校验地址无效") }
+        let sums = try request(sumsURL)
+        let expected = try nodeChecksum(String(decoding: sums, as: UTF8.self), filename: filename)
+        progress?("正在下载 \(release.version)…")
+        guard let url = URL(string: mirror + "/\(release.version)/" + filename) else { throw DesktopError.message("Node.js 镜像地址无效") }
+        _ = try request(url, destination: archive, timeout: max(1, deadline.timeIntervalSinceNow))
+        progress?("正在校验 SHA-256…")
+        let file = try FileHandle(forReadingFrom: archive)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty { try checkCancelled(); hash.update(data: chunk) }
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == expected else { throw DesktopError.message("Node.js SHA-256 校验失败，请重试") }
+        let extracted = staging.appendingPathComponent("extracted")
+        try fm.createDirectory(at: extracted, withIntermediateDirectories: false)
+        progress?("正在安装并检查 Node.js…")
+        _ = try run(URL(fileURLWithPath: "/usr/bin/tar"), ["--no-xattrs", "-xzf", archive.path, "-C", extracted.path, "--strip-components=1", stem + "/bin/node"], environment: ProcessInfo.processInfo.environment, timeout: 30)
+        let version = try run(extracted.appendingPathComponent("bin/node"), ["-p", "process.versions.node"], environment: ProcessInfo.processInfo.environment, timeout: 10)
+        guard supportedNode(version), "v" + version == release.version else { throw DesktopError.message("下载的 Node.js 无法运行或版本不匹配") }
+        try checkCancelled()
+        let installed = nodeRuntimeRoot.appendingPathComponent(release.version + "-" + UUID().uuidString)
+        let link = nodeRuntimeRoot.appendingPathComponent(".current-" + UUID().uuidString)
+        var switched = false
+        defer { try? fm.removeItem(at: link); if !switched { try? fm.removeItem(at: installed) } }
+        try fm.moveItem(at: extracted, to: installed)
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: installed.lastPathComponent)
+        try checkCancelled()
+        guard Darwin.rename(link.path, nodeRuntimeRoot.appendingPathComponent("current").path) == 0 else { throw DesktopError.message("无法切换托管 Node.js：\(String(cString: strerror(errno)))") }
+        switched = true
+        removeOldNodeRuntimes(nodeRuntimeRoot)
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        stateLock.lock(); let tracked = downloads[downloadTask.taskIdentifier] != nil; stateLock.unlock()
+        guard tracked else { return }
+        let mb = Double(totalBytesWritten) / (1024 * 1024)
+        progress?(totalBytesExpectedToWrite > 0 ? String(format: "正在下载 Node.js… %.0f%%（%.1fMB）", Double(totalBytesWritten) * 100 / Double(totalBytesExpectedToWrite), mb) : String(format: "正在下载 Node.js… %.1fMB", mb))
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        stateLock.lock(); let download = downloads[downloadTask.taskIdentifier]; stateLock.unlock()
+        guard let download = download else { return }
+        do { try FileManager.default.moveItem(at: location, to: download.destination) }
+        catch { download.result.error = error }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        stateLock.lock(); let download = downloads.removeValue(forKey: task.taskIdentifier); stateLock.unlock()
+        guard let download = download else { return }
+        download.result.response = task.response
+        if download.result.error == nil { download.result.error = error }
+        download.result.done.signal()
+    }
 }
 
 private func makeMenuBarIcon() -> NSImage {
@@ -202,6 +458,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var statusItem: NSStatusItem!
     private var runtime: NodeRuntime?
     private var serviceStarting = false
+    private var startupVisible = true
+    private var startupGeneration = UUID()
+    private var runtimeRelease: NodeRelease?
+    private var runtimeInstaller: NodeInstaller?
+    private var runtimeProgressUpdate: DispatchWorkItem?
+    private var pendingRuntimeStatus = ""
     private var pageReady = false
     private var pendingSelection: String?
     private var pendingNewSession = false
@@ -226,7 +488,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         buildStatusItem()
         registerHotKey()
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         showWindow()
         startService(restart: false)
     }
@@ -400,11 +661,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func startService(restart: Bool) {
-        guard !serviceStarting else { return }
+        guard !serviceStarting, runtimeInstaller == nil else { return }
         serviceStarting = true
+        startupGeneration = UUID()
         DispatchQueue.global(qos: .userInitiated).async {
+            var selected: NodeRuntime?
             do {
+                let fm = FileManager.default
+                for name in (try? fm.contentsOfDirectory(atPath: nodeRuntimeRoot.path)) ?? [] where name.hasPrefix(".staging-") {
+                    try? fm.removeItem(at: nodeRuntimeRoot.appendingPathComponent(name))
+                }
                 let runtime = try selectNode()
+                selected = runtime
                 let launcher = projectRoot.appendingPathComponent("monitor/launch.mjs")
                 guard FileManager.default.fileExists(atPath: launcher.path) else { throw DesktopError.message("找不到 \(launcher.path)") }
                 let launchStarted = ProcessInfo.processInfo.systemUptime
@@ -413,12 +681,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 DispatchQueue.main.async {
                     self.runtime = runtime
                     self.serviceStarting = false
+                    self.startupVisible = false
                     self.pageReady = false
                     if restart && trustedURL(self.webView.url) { self.webView.reload() }
                     else { self.webView.load(URLRequest(url: serviceURL)) }
                 }
             } catch {
-                DispatchQueue.main.async { self.serviceStarting = false; self.showError(error.localizedDescription) }
+                let hasNode = selected != nil
+                DispatchQueue.main.async {
+                    self.serviceStarting = false
+                    if hasNode { self.showStartupPage("启动失败：\(error.localizedDescription)\n请检查端口 43917 是否被占用。") }
+                    else { self.showRuntimeSetup(error.localizedDescription) }
+                }
+            }
+        }
+    }
+
+    private func showStartupPage(_ message: String, download: Bool = false, busy: Bool = false) {
+        runtimeProgressUpdate?.cancel(); runtimeProgressUpdate = nil
+        startupVisible = true
+        let escaped = message.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let controls = busy ? "<button onclick=\"location.href='clef-startup://cancel'\">取消下载</button>" :
+            (download ? "<button onclick=\"location.href='clef-startup://download'\">下载 Node.js</button> " : "") + "<button onclick=\"location.href='clef-startup://retry'\">重试</button>"
+        webView.loadHTMLString("""
+        <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+        <style>body{font:15px -apple-system,sans-serif;margin:0;display:grid;place-content:center;height:100vh;padding:0 40px;box-sizing:border-box;line-height:1.7}p{white-space:pre-line}button{font:inherit;padding:7px 18px;margin-right:8px;cursor:pointer}a{color:#4688ee}</style>
+        <h2>Clef</h2><p id="status">\(escaped)</p><div>\(controls)</div>
+        <p>也可使用 <a href="https://nodejs.org/en/download">Node.js 官网安装包</a>，或在终端运行 <code>brew install node</code> 后重试。</p>
+        """, baseURL: nil)
+    }
+
+    private func showRuntimeSetup(_ reason: String) {
+        if let release = runtimeRelease {
+            showStartupPage("\(reason)\n可下载 Node.js \(release.version) LTS（压缩包约 50MB，安装约 110MB）。", download: true)
+            return
+        }
+        showStartupPage("\(reason)\n正在读取最新 LTS 版本…")
+        let generation = startupGeneration
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let release = try NodeInstaller().latest()
+                DispatchQueue.main.async {
+                    guard generation == self.startupGeneration else { return }
+                    self.runtimeRelease = release
+                    self.showRuntimeSetup(reason)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard generation == self.startupGeneration else { return }
+                    self.showStartupPage("\(reason)\n无法读取下载信息：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func updateStartupStatus(_ message: String, installer: NodeInstaller) {
+        pendingRuntimeStatus = message
+        guard runtimeProgressUpdate == nil else { return }
+        let update = DispatchWorkItem { [weak self, weak installer] in
+            guard let app = self else { return }
+            app.runtimeProgressUpdate = nil
+            guard let installer = installer, app.runtimeInstaller === installer,
+                  app.startupVisible, app.webView.url?.absoluteString == "about:blank",
+                  let data = try? JSONSerialization.data(withJSONObject: app.pendingRuntimeStatus, options: [.fragmentsAllowed]),
+                  let value = String(data: data, encoding: .utf8) else { return }
+            app.webView.evaluateJavaScript("(() => { const status = document.getElementById('status'); if (status) status.textContent = \(value); })()", completionHandler: nil)
+        }
+        runtimeProgressUpdate = update
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: update)
+    }
+
+    private func downloadNode() {
+        guard let release = runtimeRelease, runtimeInstaller == nil, !serviceStarting else { return }
+        let installer = NodeInstaller()
+        runtimeInstaller = installer
+        installer.progress = { [weak self, weak installer] message in DispatchQueue.main.async { if let app = self, let installer = installer, app.runtimeInstaller === installer { app.updateStartupStatus(message, installer: installer) } } }
+        showStartupPage("准备下载 Node.js \(release.version)…", busy: true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try installer.install(release)
+                DispatchQueue.main.async { self.runtimeInstaller = nil; self.startService(restart: false) }
+            } catch {
+                DispatchQueue.main.async { self.runtimeInstaller = nil; self.showRuntimeSetup(error.localizedDescription) }
             }
         }
     }
@@ -432,6 +776,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if startupVisible, webView.url?.absoluteString == "about:blank", navigationAction.sourceFrame.isMainFrame, let url = navigationAction.request.url, url.scheme == "clef-startup" {
+            decisionHandler(.cancel)
+            switch url.host {
+            case "download": downloadNode()
+            case "retry": startService(restart: false)
+            case "cancel": runtimeInstaller?.cancel()
+            default: break
+            }
+            return
+        }
         if trustedURL(navigationAction.request.url) { decisionHandler(.allow) }
         else { openExternal(navigationAction.request.url); decisionHandler(.cancel) }
     }
@@ -464,6 +818,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private var pageLoadStarted: TimeInterval?
+    private var showingNavigationError = false
+    private func showNavigationError(_ error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled, !showingNavigationError else { return }
+        pageReady = false
+        showingNavigationError = true
+        let message = error.localizedDescription
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        webView.loadHTMLString("""
+        <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+        <style>body{font:15px -apple-system,sans-serif;padding:48px;line-height:1.6}a{color:#4688ee}</style>
+        <h2>无法加载 Clef</h2><p>\(message)</p><a href="\(serviceURL.absoluteString)">重试连接</a>
+        """, baseURL: serviceURL)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showNavigationError(error)
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
         if ProcessInfo.processInfo.environment["CLEF_STARTUP_TIMING"] == "1" { pageLoadStarted = ProcessInfo.processInfo.systemUptime }
@@ -471,6 +849,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard trustedURL(webView.url) else { return }
+        if showingNavigationError { showingNavigationError = false; return }
+        guard webView.url?.absoluteString != "about:blank" else { return }
         if let started = pageLoadStarted { logStartupTiming("desktop.firstScreen", since: started); pageLoadStarted = nil }
         pageReady = true
         if let id = pendingSelection { pendingSelection = nil; selectSession(id) }
@@ -485,12 +865,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         guard let body = message.body as? [String: Any], let action = body["action"] as? String else { replyHandler(nil, "无效的桌面调用"); return }
         let fields: [String: Set<String>] = [
-            "pickDirectory": ["action"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
+            "getWindowState": ["action"], "pickDirectory": ["action"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
             "updateBadge": ["action", "running", "waitingHigh"], "notify": ["action", "sessionId", "title", "body"],
             "openTerminal": ["action", "sessionId"], "launchCliAuth": ["action", "provider"], "revealInFinder": ["action", "path"], "openWithPreview": ["action", "path"]
         ]
         guard let allowed = fields[action], Set(body.keys).isSubset(of: allowed) else { replyHandler(nil, "未知操作或包含不允许的字段"); return }
         switch action {
+        case "getWindowState": replyHandler(["foreground": NSApp.isActive && window.isKeyWindow], nil)
         case "pickDirectory":
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
@@ -511,13 +892,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             replyHandler(true, nil)
         case "notify":
             guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "无效的会话 ID"); return }
-            let content = UNMutableNotificationContent()
-            content.title = String((body["title"] as? String ?? "Clef").prefix(120))
-            content.body = String((body["body"] as? String ?? "").prefix(500))
-            content.sound = .default
-            content.userInfo = ["sessionId": id]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
-                DispatchQueue.main.async { replyHandler(error == nil, error?.localizedDescription) }
+            guard !(NSApp.isActive && window.isKeyWindow) else { replyHandler(false, nil); return }
+            let center = UNUserNotificationCenter.current()
+            let deliver = {
+                let content = UNMutableNotificationContent()
+                content.title = String((body["title"] as? String ?? "Clef").prefix(120))
+                content.body = String((body["body"] as? String ?? "").prefix(500))
+                content.sound = .default
+                content.userInfo = ["sessionId": id]
+                center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+                    DispatchQueue.main.async { replyHandler(error == nil, error?.localizedDescription) }
+                }
+            }
+            center.getNotificationSettings { settings in
+                if settings.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+                        if granted { deliver() } else { DispatchQueue.main.async { replyHandler(false, error?.localizedDescription) } }
+                    }
+                } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional { deliver() }
+                else { DispatchQueue.main.async { replyHandler(false, nil) } }
             }
         case "openTerminal":
             guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "仅接受有效的 sessionId"); return }
@@ -582,7 +975,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 let file = directory.appendingPathComponent("authorize.command")
                 let path = self.runtime?.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
                 let banner = "echo \(shellQuote("=== Clef · \(title) ==="))\necho \(shellQuote("请按终端/浏览器提示完成授权，完成后返回 Clef 设置页点击刷新图标。"))"
-                let script = "#!/bin/zsh -l\nexport PATH=\(shellQuote(path))\n\(banner)\n\(command)\necho ''\necho \(shellQuote("授权流程已结束，可关闭此窗口并返回 Clef 点击刷新。"))\nexec \"${SHELL:-/bin/zsh}\" -l\n"
+                let script = "#!/bin/zsh -l\nexport PATH=\"$PATH:\"\(shellQuote(path))\n\(banner)\n\(command)\necho ''\necho \(shellQuote("授权流程已结束，可关闭此窗口并返回 Clef 点击刷新。"))\nexec \"${SHELL:-/bin/zsh}\" -l\n"
                 try script.write(to: file, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
                 DispatchQueue.main.async {
@@ -605,7 +998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 let file = directory.appendingPathComponent("takeover.command")
                 let path = self.runtime?.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                let script = "#!/bin/zsh -l\nexport PATH=\(shellQuote(path))\n\(command)\nexec \"${SHELL:-/bin/zsh}\" -l\n"
+                let script = "#!/bin/zsh -l\nexport PATH=\"$PATH:\"\(shellQuote(path))\n\(command)\nexec \"${SHELL:-/bin/zsh}\" -l\n"
                 try script.write(to: file, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
                 DispatchQueue.main.async {

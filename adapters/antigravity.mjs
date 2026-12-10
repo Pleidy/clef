@@ -6,8 +6,8 @@ import { CLI_INSTALL } from "../core/cli-install.mjs";
  *  - Must close stdin immediately (`stdinText: null`, `stdio: ['ignore', 'pipe', 'pipe']`)
  *  - Success is determined by `result` event (`status === 'SUCCESS'`), NOT exit code 0
  *  - `--mode auto` is unavailable on this account; writable mode uses
- *    `--mode accept-edits --sandbox --settings <permissions.allow>` which physically
- *    auto-denies destructive commands (e.g. rm -rf) and reports `result.denied_actions`
+ *    `--mode accept-edits --sandbox --settings <permissions>` with shared irreversible
+ *    command denials, reported in `result.denied_actions`
  *  - Working directory set via spawn cwd + `--add-dir <cwd>`
  */
 
@@ -16,9 +16,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { truncateText } from "../core/store-base.mjs";
-import { resolvePermissionMode } from "../core/permissions.mjs";
+import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
-import { quoteShell } from "../core/shell.mjs";
+import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
+import { bashPatterns, CLAUDE_WORKER_DISALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
 
@@ -52,41 +53,11 @@ const AGY_READONLY_ALLOW = [
 ];
 
 const AGY_WRITABLE_ALLOW = [
-  "write_file(*)",
-  ...AGY_READONLY_ALLOW,
-  "command(git add *)",
-  "command(git commit *)",
-  "command(git checkout *)",
-  "command(git switch *)",
-  "command(npm *)",
-  "command(npx *)",
-  "command(pnpm *)",
-  "command(yarn *)",
-  "command(bun *)",
-  "command(node *)",
-  "command(go *)",
-  "command(python3 *)",
-  "command(pytest *)",
-  "command(make *)",
-  "command(cargo *)",
-  "command(mkdir *)",
-  "command(cp *)",
-  "command(mv *)",
-  "command(curl *)",
+  "write_file(*)", ...AGY_READONLY_ALLOW,
+  ...["git add", "git commit", "git checkout", "git switch", "npm", "npx", "pnpm", "yarn", "bun", "node", "go", "python3", "pytest", "make", "cargo", "mkdir", "cp", "mv", "curl"].map((command) => `command(${command} *)`),
 ];
 
-export function resolveAgyBin({ env = process.env, home = homedir(), nodePath = process.execPath } = {}) {
-  if (env.CLEF_AGY_BIN) return env.CLEF_AGY_BIN;
-  const candidates = [
-    join(home, ".local", "bin", "agy"),
-    "/usr/local/bin/agy",
-    "/opt/homebrew/bin/agy",
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  return "agy";
-}
+export const resolveAgyBin = (context) => resolveCliBin("agy", "CLEF_AGY_BIN", context);
 
 function compareSemver(a, b) {
   const pa = String(a || "").replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -105,7 +76,7 @@ export function detectAgyCapabilities(bin, version, run = (command, args, option
   const key = `${bin}:${version}`;
   if (agyCapabilities.has(key)) return agyCapabilities.get(key);
   let help = "";
-  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
+  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
   const capabilities = {
     disableSlashCommands: /--disable-slash-commands\b/.test(help),
     inputFormatStreamJson: /--input-format\b[^\n]*stream-json/.test(help),
@@ -118,7 +89,7 @@ export function detectAgyCapabilities(bin, version, run = (command, args, option
 export function checkAgyVersion() {
   const bin = resolveAgyBin();
   try {
-    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 5000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
+    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 10_000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
     const m = out.match(/(\d+\.\d+\.\d+)/);
     const version = m ? m[1] : out;
     if (m && compareSemver(version, AGY_MIN_VERSION) < 0) {
@@ -249,7 +220,7 @@ export function buildCommand({
   }
 
   const permission = resolvePermissionMode({ permissionMode, readOnly });
-  if (permission === "read-only") {
+  if (readOnly === true) {
     args.push(
       "--mode",
       "plan",
@@ -257,7 +228,7 @@ export function buildCommand({
       "--settings",
       JSON.stringify({ permissions: { allow: AGY_READONLY_ALLOW } })
     );
-  } else if (permission === "turbo") {
+  } else if (permission === "full-access") {
     args.push("--dangerously-skip-permissions");
   } else {
     args.push(
@@ -265,7 +236,8 @@ export function buildCommand({
       "accept-edits",
       "--sandbox",
       "--settings",
-      JSON.stringify({ permissions: { allow: AGY_WRITABLE_ALLOW } })
+      JSON.stringify({ permissions: { allow: ["write_file(*)", "command(*)"],
+        deny: [...new Set(bashPatterns(CLAUDE_WORKER_DISALLOWED_TOOLS).flatMap((pattern) => pattern.endsWith(" *") ? [pattern.slice(0, -2), pattern] : [pattern]))].map((pattern) => `command(${pattern})`) } })
     );
   }
 
@@ -281,7 +253,7 @@ export function buildCommand({
     env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
     model: resolved.model || null,
     effort: resolved.effort || (effort ? String(effort).trim().toLowerCase() : null),
-    sandbox: permission === "read-only" ? "read-only" : permission === "turbo" ? "bypassPermissions" : "accept-edits+sandbox",
+    sandbox: readOnly === true ? "read-only" : permission === "full-access" ? "bypassPermissions" : "accept-edits+sandbox",
   };
 }
 
@@ -572,7 +544,9 @@ const integration = {
   files: (home) => ({ antigravity: join(home, ".gemini", "config", "mcp_config.json") }),
   state({ read }) {
     const config = read("antigravity");
-    return { mcp: Boolean(config.mcpServers?.clef), enabled: Boolean(config.mcpServers?.clef) && !config.mcpServers.clef.disabled };
+    const server = config.mcpServers?.clef;
+    return { mcp: Boolean(server), enabled: Boolean(server) && !server.disabled,
+      needsRepair: Boolean(server) && !mcpPathsExist(server.command, server.args) };
   },
   async change({ files, enabled, nodePath, serverPath, readObject, atomicJson }) {
     const config = readObject(files.antigravity);
@@ -585,13 +559,14 @@ const integration = {
 };
 
 export const descriptor = {
+  residentTransport: "acp",
   install: CLI_INSTALL.antigravity, resolveBin: resolveAgyBin,
-  id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#4285f4", binEnv: "CLEF_AGY_BIN", binName: "agy",
+  id: "antigravity", order: 30, aliases: ["agy"], label: "Antigravity", shortLabel: "Agy", color: "#138a64", binEnv: "CLEF_AGY_BIN", binName: "agy",
   catalog: { models: [""], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
-  defaults: { permissionMode: "auto", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
+  defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "" }, extraProfileFields: {} },
   customProtocols: [],
-  capabilities: { fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
-    permissionModes: ["read-only", "accept-edits", "auto", "turbo"] },
+  capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fork: false, master: true, takeover: "headless", nativeSessions: false, quota: "active", streaming: "token",
+    permissionModes: PERMISSION_MODES },
   preflight: () => checkAgyVersion(),
   mergeUsage: (previous, raw) => ({ rawUsage: raw || previous?.rawUsage || null }),
   quota: () => {},

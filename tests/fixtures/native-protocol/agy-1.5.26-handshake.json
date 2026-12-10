@@ -1,0 +1,163 @@
+{
+  "provider": "antigravity",
+  "version": "1.5.26",
+  "source": "isolated availability probe",
+  "userMessages": 0,
+  "frames": [
+    {
+      "scenario": "handshake",
+      "direction": "in",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-1",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientInfo": {
+            "name": "clef",
+            "version": "1"
+          },
+          "clientCapabilities": {
+            "fs": {
+              "readTextFile": false,
+              "writeTextFile": false
+            },
+            "terminal": false,
+            "session": {
+              "compaction": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "scenario": "handshake",
+      "direction": "out",
+      "frame": {
+        "jsonrpc": "2.0",
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": true,
+            "load_session": true,
+            "promptCapabilities": {
+              "image": true,
+              "audio": false,
+              "embeddedContext": true
+            },
+            "sessionCapabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "session_capabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "mcpCapabilities": {
+              "http": true
+            },
+            "mcp_capabilities": {
+              "http": true
+            },
+            "auth": {
+              "logout": {}
+            },
+            "_meta": {
+              "antigravity": {
+                "tier": true,
+                "systemPrompt": {
+                  "append": true
+                },
+                "autoReview": true
+              }
+            }
+          },
+          "agentInfo": {
+            "name": "Antigravity ACP Server",
+            "version": "1.5.26"
+          },
+          "authMethods": [
+            {
+              "id": "oauth-personal",
+              "name": "Log in with Google",
+              "description": "Log in with your Google account"
+            },
+            {
+              "id": "oauth-business",
+              "name": "Log in with Gemini Enterprise",
+              "description": "Log in with your Gemini Enterprise account"
+            },
+            {
+              "id": "gemini-api-key",
+              "name": "Gemini API key",
+              "description": "Use an API key with Gemini Developer API"
+            },
+            {
+              "id": "agent-platform",
+              "name": "Gemini Enterprise Agent Platform",
+              "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"
+            }
+          ]
+        },
+        "id": "c-1"
+      }
+    },
+    {
+      "scenario": "handshake",
+      "direction": "in",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-2",
+        "method": "session/new",
+        "params": {
+          "cwd": "<ISOLATED>/work",
+          "mcpServers": []
+        }
+      }
+    },
+    {
+      "scenario": "handshake",
+      "direction": "out",
+      "frame": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32000,
+          "message": "Authentication required"
+        },
+        "id": "c-2"
+      }
+    },
+    {
+      "scenario": "handshake",
+      "direction": "in",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-3",
+        "method": "authenticate",
+        "params": {
+          "methodId": "oauth-personal"
+        }
+      }
+    },
+    {
+      "scenario": "handshake",
+      "direction": "out",
+      "frame": {
+        "jsonrpc": "2.0",
+        "error": {
+          "code": -32800,
+          "message": "Sign-in was cancelled."
+        },
+        "id": "c-3"
+      }
+    }
+  ]
+}

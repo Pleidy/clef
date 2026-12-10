@@ -15,7 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { interruptSession, listSessions, startBatch, startWorkerSession } from "./core/runner.mjs";
-import { readSettings, trackMasterAssociation } from "./core/store.mjs";
+import { trackMasterAssociation } from "./core/store.mjs";
 import { viewSession } from "./core/view.mjs";
 
 const argv = process.argv.slice(2);
@@ -45,7 +45,7 @@ switch (cmd) {
   case "start": {
     const r = await startWorkerSession({
       supersedeWaiting: true,
-      provider: flag("--provider", readSettings().defaultProvider),
+      provider: flag("--provider", ""),
       prompt: readPrompt(),
       cwd: flag("--cwd", process.cwd()),
       title: flag("--title"),
@@ -53,6 +53,7 @@ switch (cmd) {
       readOnly: has("--read-only") ? true : undefined,
       permissionMode: flag("--permission-mode", undefined),
       modelTier: flag("--model-tier", flag("--task-mode", undefined)),
+      modelProfile: flag("--model-profile", undefined), fast: has("--no-fast") ? false : has("--fast") ? true : undefined,
       isolation: flag("--isolation", undefined), conflictPolicy: flag("--conflict-policy", undefined), taskIntent: flag("--task-intent", undefined),
       roleLabel: flag("--label", undefined), runId: flag("--run-id", undefined), runTitle: flag("--run-title", undefined), workflowStage: flag("--workflow-stage", undefined),
       customProviderId: flag("--custom-provider-id", undefined),
@@ -78,6 +79,7 @@ switch (cmd) {
       readOnly: has("--read-only") ? true : undefined,
       permissionMode: flag("--permission-mode", undefined),
       modelTier: flag("--model-tier", flag("--task-mode", undefined)),
+      modelProfile: flag("--model-profile", undefined), fast: has("--no-fast") ? false : has("--fast") ? true : undefined,
       isolation: flag("--isolation", undefined), conflictPolicy: flag("--conflict-policy", undefined), taskIntent: flag("--task-intent", undefined),
       roleLabel: flag("--label", undefined), runId: flag("--run-id", undefined), runTitle: flag("--run-title", undefined), workflowStage: flag("--workflow-stage", undefined),
       customProviderId: flag("--custom-provider-id", undefined),
@@ -102,12 +104,13 @@ switch (cmd) {
     const tasks = JSON.parse(readFileSync(tf, "utf8"));
     const r = await startBatch({
       tasks,
-      provider: flag("--provider", readSettings().defaultProvider),
+      provider: flag("--provider", ""),
       cwd: flag("--cwd", process.cwd()),
       sandbox: flag("--sandbox"),
       readOnly: has("--read-only") ? true : undefined,
       permissionMode: flag("--permission-mode", undefined),
       modelTier: flag("--model-tier", flag("--task-mode", undefined)),
+      modelProfile: flag("--model-profile", undefined), fast: has("--no-fast") ? false : has("--fast") ? true : undefined,
       isolation: flag("--isolation", undefined), conflictPolicy: flag("--conflict-policy", undefined), taskIntent: flag("--task-intent", undefined),
       roleLabel: flag("--label", undefined), runId: flag("--run-id", undefined), runTitle: flag("--run-title", undefined), workflowStage: flag("--workflow-stage", undefined),
       customProviderId: flag("--custom-provider-id", undefined),

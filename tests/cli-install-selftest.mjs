@@ -88,10 +88,11 @@ try {
   states.codex.version = versions.codex; states.codex.auth = false; save();
   console.log("PASS install probes: all six missing/unauthenticated/ok and cached refresh; minimum agy/Node version-unmet; executable PATH/override; working wrappers and unconfirmed minimum stay open");
 
-  store.writeSettings({ experimentalProviders: false });
+  store.writeSettings({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) });
   const payload = providersPayload();
-  assert.equal(payload.providers.length, 3); assert.equal(payload.allProviders.length, 6);
-  assert(payload.allProviders.every((entry) => entry.install)); assert(payload.installActivation.includes("nvm"));
+  assert(!Object.hasOwn(payload, "defaultProvider"));
+  assert.equal(payload.providers.length, 6); assert.equal(payload.allProviders.length, 6);
+  assert(payload.allProviders.every((entry) => entry.install)); assert(payload.installActivation.includes("刷新登录 shell 环境，无需重启"));
   const initial = await (await fetch(`${url}/api/cli-auth?provider=codex&force=1`)).json(); assert.equal(initial.auth.codex.status, "unauthenticated");
   const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].map((key) => [key, ""]));
   const client = mcpClient({ ...authEnv, CLEF_SESSION_ID: "", CLEF_ROOT_ID: "", CLEF_TURN_ID: "", AGENT_BRIDGE_ROLE: "", DEEPSEEK_API_KEY: "" }); clients.push(client);
@@ -128,9 +129,14 @@ try {
   const deadline = Date.now() + 10_000;
   while (store.readLiveState(sessionId)?.status !== "completed" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(store.readLiveState(sessionId)?.status, "completed");
-  console.log("PASS install MCP/API: six auth failures include official commands/docs; missing and old-version diagnostics; batch refuses before spawning; UI re-detection invalidates MCP cache and enables a real fake-CLI start; six settings entries without enabling experimental drivers");
+  console.log("PASS install MCP/API: six auth failures include official commands/docs; missing and old-version diagnostics; batch refuses before spawning; UI re-detection invalidates MCP cache and enables a real fake-CLI start; six settings entries with explicit per-driver enable settings");
 } finally {
   for (const client of clients) client.close();
   server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
-  rmSync(root, { recursive: true, force: true });
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && Object.values(store.readSessionsIndex().sessions).some((meta) => {
+    const pid = store.readLiveState(meta.sessionId)?.pid;
+    return pid && store.isPidAlive(pid);
+  })) await new Promise((resolve) => setTimeout(resolve, 25));
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }

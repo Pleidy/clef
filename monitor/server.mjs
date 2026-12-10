@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { collectTurnImages } from "../core/session-content.mjs";
+import { appendEvent } from "../core/store.mjs";
+import { resumePendingDeletes } from "../core/session-management.mjs";
+import { normalizeTextAttachments } from "../core/text-attachments.mjs";
 /**
  * Unified 0-token Live Monitor HTTP server for Clef.
  *
@@ -12,10 +16,12 @@
  *   POST /api/interrupt        interrupt a running worker by sessionId
  */
 
+import { execGit, gitExecutable, resetGitCache } from "../core/git.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import net from "node:net";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,19 +38,29 @@ const LEGACY_CODEX_DB = join(homedir(), ".codex", "state_5.sqlite");
 let legacyCache = { mtimeMs: 0, size: 0, dbMtimeMs: 0, items: [] };
 import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
 import { PROVIDER_CATALOG, PROVIDER_IDS, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
-import { modelCatalog } from "../core/models.mjs";
+import { recoverDirectSession } from "../core/direct-api.mjs";
+import { ensureHostSupervisor, forgetSessionHost, hostControl, hosts, prepareTerminalTakeover, shutdownSessionHost } from "../core/session-runtime.mjs";
+import { featurePreview, sessionCheckpoint } from "../core/session-features.mjs";
+import { checkpointAvailability } from "../core/checkpoints.mjs";
+import { quoteShell } from "../core/shell.mjs";
+import { testProviderConnection } from "../core/provider-test.mjs";
+import { modelCatalog, createModelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
-import { PERMISSION_MODES } from "../core/permissions.mjs";
-import { resolveSessionOptions } from "../core/runner.mjs";
-import { CUSTOM_PROVIDER_TEMPLATES, CUSTOM_PROTOCOLS, normalizeCustomProtocol, legacyDefaultDriver, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
-import { activeDescendants, interruptSession, startWorkerSession, resolveWaitingSession, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree, queueSessionMessage } from "../core/runner.mjs";
+import { resolvePermissionMode, PERMISSION_LABELS } from "../core/permissions.mjs";
+import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "../core/model-profiles.mjs";
+import { reconcileCommandDeliveries, resolveSessionOptions } from "../core/runner.mjs";
+import { resolveProviderSelection } from "../core/provider-selection.mjs";
+import { CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { activeDescendants, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
-import { canQueueSession, readQueuedMessages, removeQueuedMessage } from "../core/store.mjs";
+import { canQueueSession, readSessionCommands, readQueuedMessages } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
-import { getIntegrations, toggleIntegration } from "../core/integrations.mjs";
+import { getIntegrations, toggleIntegration, resetIntegrationCache } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
 import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
+import { loginShellEnv } from "../core/shell.mjs";
+import { providerInstaller } from "../core/provider-install.mjs";
 import { monitorIdentity } from "../core/monitor-runtime.mjs";
 import { logStartupTiming } from "../core/startup-timing.mjs";
 import { updater } from "../core/updater.mjs";
@@ -57,10 +73,11 @@ import {
   findSessionByNativeId,
   getSessionMeta,
   hideLegacySession,
-  isPidAlive,
+  isWorkerAlive,
+  hasPendingWorktree,
   logPath,
   parseBridgeEventsIncremental,
-  projectName,
+  projectInfo,
   readHiddenLegacySet,
   readJsonSafe,
   readLiveState,
@@ -72,11 +89,12 @@ import {
 } from "../core/store.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+net.setDefaultAutoSelectFamilyAttemptTimeout(1000);
+void loginShellEnv().then(() => { resetIntegrationCache(); }).catch(() => {});
 const PORT = Number(process.env.AGENT_BRIDGE_PORT || 43917);
 const HOST = "127.0.0.1";
 const MONITOR_IDENTITY = monitorIdentity();
 const startupRequests = process.env.CLEF_STARTUP_TIMING === "1" ? new Set() : null;
-const THINKING_GAP_MS = 10_000;
 const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
@@ -188,44 +206,23 @@ function loadLegacyCodexMetas() {
   return items.filter((x) => !hidden.has(x.sessionId));
 }
 
-function isEmptyReasoning(step) {
-  return Boolean(step && step.kind === "reasoning" && step.status !== "running" && !(step.detail || "").trim());
-}
-
 function computeSmartRunningStep(live, turns, now) {
   const lastTurn = turns[turns.length - 1] || null;
   const steps = lastTurn?.steps || [];
-
-  let latestNonEmpty = null;
-  let latestTool = null;
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const st = steps[i];
-    if (!st || isEmptyReasoning(st) || st.kind === "userReply") continue;
-    if (!latestNonEmpty) latestNonEmpty = st;
-    if (st.kind !== "agentMessage" && st.kind !== "reasoning") {
-      latestTool = st;
-      break;
-    }
-  }
-
-  // If a tool is actively running right now
-  if (latestTool && latestTool.status === "running") {
+  const latestTool = steps.findLast(step => step && !["agentMessage", "reasoning", "userReply"].includes(step.kind));
+  const activeTool = steps.findLast(step => step?.status === "running" && !["agentMessage", "reasoning", "userReply"].includes(step.kind));
+  if (activeTool) {
     return {
-      kind: latestTool.kind,
-      label: latestTool.label,
-      startedAtMs: latestTool.startedAtMs || live?.turnStartedAtMs || now,
+      id: activeTool.id, kind: activeTool.kind, label: activeTool.label, status: "running",
+      startedAtMs: activeTool.startedAtMs || live?.turnStartedAtMs || now,
     };
   }
-
-  // Active live stream progress takes priority over recently completed tool fallback
+  const reasoning = steps.findLast(step => step?.kind === "reasoning" && step.status === "running");
+  if (reasoning) return { id: reasoning.id, kind: "thinking", label: "正在思考", status: "running", startedAtMs: reasoning.startedAtMs };
+  // Token totals and a completed tool are not evidence of active reasoning.
   const st = live?.stream;
   const cs = live?.currentStep;
-  const streamSinceMs =
-    cs?.startedAtMs ||
-    latestNonEmpty?.completedAtMs ||
-    lastTurn?.startedAtMs ||
-    live?.turnStartedAtMs ||
-    now;
+  const streamSinceMs = cs?.startedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now;
   if (st && typeof st === "object") {
     if (st.activeTool) {
       return {
@@ -243,41 +240,11 @@ function computeSmartRunningStep(live, turns, now) {
         lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
       };
     }
-    if (Number(st.thinkingTokens) > 0 || st.thinking) {
-      return {
-        kind: "thinking",
-        label: Number(st.thinkingTokens) > 0 ? `思考中 · 约 ${st.thinkingTokens} tokens` : "思考中",
-        startedAtMs: streamSinceMs,
-        lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
-      };
-    }
   }
-
-  // If a tool finished very recently (<10s)
-  if (latestTool && latestTool.completedAtMs && now - latestTool.completedAtMs < THINKING_GAP_MS) {
-    return {
-      kind: latestTool.kind,
-      label: latestTool.label,
-      durationMs: latestTool.durationMs ?? null,
-      startedAtMs: latestTool.completedAtMs,
-    };
-  }
-
-  if (cs && cs.kind !== "thinking" && cs.kind !== "reasoning" && cs.startedAtMs && now - cs.startedAtMs < THINKING_GAP_MS) {
-    return cs;
-  }
-
-  const thinkingSinceMs =
-    latestNonEmpty?.completedAtMs ||
-    cs?.startedAtMs ||
-    lastTurn?.startedAtMs ||
-    live?.turnStartedAtMs ||
-    now;
-
   return {
-    kind: "thinking",
-    label: "思考中",
-    startedAtMs: thinkingSinceMs,
+    kind: "running",
+    label: "进行中",
+    startedAtMs: lastTurn?.processStartedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now,
     lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
   };
 }
@@ -307,18 +274,58 @@ function loadSessionTimeline(meta, live) {
   const sid = meta.sessionId;
   const provider = meta.provider || live?.provider || "codex";
 
+  const evs = parseBridgeEventsIncremental(eventsPath(sid), provider);
   // Lossless Codex native rollout reader (also captures manual `codex resume` turns!)
-  if (getDescriptor(provider)?.liveTimeline && meta.nativeSessionId) {
+  if (getDescriptor(provider)?.liveTimeline && meta.nativeSessionId && !meta.forkPending) {
     const rollout = getDescriptor(provider).liveTimeline(meta.nativeSessionId);
     if (rollout.turns.length || rollout.usage) {
-      return rollout;
+      const last = rollout.turns.at(-1);
+      const complete = evs.turns.findLast((turn) => turn.completedAtMs);
+      if (evs.commands.length || evs.turns.some(turn => turn.nativeTurnId || turn.nativeTurnIds?.length)) {
+        const managed = evs.turns.filter((turn) => turn.clientMessageId || turn.nativeTurnId || turn.nativeTurnIds?.length);
+        const boundary = Math.min(...managed.filter((turn) => turn.provider).map((turn) => turn.processStartedAtMs || turn.startedAtMs));
+        // Identity wins over timestamps: native startup can precede process.started.
+        const matched = new Set(), nativeByJournal = new Map();
+        for (const record of managed) {
+          const history = rollout.turns.filter((turn) => turn.turnId === record.nativeTurnId || record.nativeTurnIds?.includes(turn.turnId));
+          if (!history.length) {
+            const byClient = rollout.turns.find((turn) => turn.clientUserMessageId && turn.clientUserMessageId === record.clientMessageId);
+            if (byClient) history.push(byClient);
+          }
+          for (const turn of history) matched.add(turn);
+          if (history.length) nativeByJournal.set(record, history.at(-1));
+        }
+        const native = rollout.turns.filter((turn) => !matched.has(turn) && turn.startedAtMs < boundary).map((turn) => turn === last && turn.status === "running" && complete && turn.startedAtMs <= complete.completedAtMs + 2000 ? { ...turn, status: complete.status, completedAtMs: complete.completedAtMs, durationMs: complete.durationMs, stoppedDescendants: complete.stoppedDescendants } : turn);
+        const journal = evs.turns.filter((turn) => managed.includes(turn) || turn.startedAtMs >= boundary).map((turn) => {
+          const history = nativeByJournal.get(turn);
+          return history ? { ...turn, nativeTurnId: turn.nativeTurnId || history.turnId, userMessage: turn.userMessage || history.userMessage,
+            steps: [...turn.steps, ...(history.steps || []).filter(step => ["imageView", "imageGeneration"].includes(step.kind) && !turn.steps.some(existing => existing.id === step.id))],
+            finalMessage: turn.finalMessage || history.finalMessage, latestMessage: turn.latestMessage || history.latestMessage } : turn;
+        });
+        const terminal = rollout.turns.filter((turn) => !matched.has(turn) && turn.startedAtMs >= boundary && complete && turn.startedAtMs > complete.completedAtMs + 2000 && !journal.some((record) => ["starting", "running"].includes(record.status)));
+        const turns = [...native, ...journal, ...terminal].sort((a, b) => a.startedAtMs - b.startedAtMs);
+        return { ...evs, turns, totalTurns: turns.length, terminalTurn: terminal.at(-1)?.status === "running", source: "bridge-events+native-history" };
+      }
+      if (last?.status === "running" && complete && last.startedAtMs <= complete.completedAtMs + 2000) {
+        return { ...rollout, turns: [...rollout.turns.slice(0, -1), { ...last, status: complete.status,
+          completedAtMs: complete.completedAtMs, durationMs: complete.durationMs }] };
+      }
+      return { ...rollout, terminalTurn: Boolean(last?.status === "running" && complete && last.startedAtMs > complete.completedAtMs + 2000) };
     }
   }
-  const evs = parseBridgeEventsIncremental(eventsPath(sid), provider);
   return { ...evs, source: "bridge-events" };
 }
 
+function collaborationPromptPreview(prompt, secrets) {
+  let text = String(prompt || "");
+  for (const secret of secrets) text = text.replaceAll(secret, "[REDACTED]");
+  return [...text.replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk-|ghp_|github_pat_)[A-Za-z0-9_.-]+/g, "[REDACTED]")
+    .replace(/\b((?:api[_-]?key|[A-Z_]*(?:TOKEN|SECRET|PASSWORD))["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s，。；,}]+)(?=\s|[，。；,}]|$)/gi, "$1[REDACTED]")].slice(0, 200).join("");
+}
+
 function buildSessionRecord(meta, { includeDetail = false } = {}) {
+  if (meta.runMode === "direct") recoverDirectSession(meta);
   const now = Date.now();
   const sid = meta.sessionId;
   const live = readLiveState(sid);
@@ -336,7 +343,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     status = "starting";
   }
   if (["running", "starting", "interrupting"].includes(status)) {
-    const deadPid = live?.pid && !isPidAlive(live.pid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
+    const deadPid = live?.runMode !== "direct" && live?.pid && !isWorkerAlive(live.pid, sid) && now - (live.updatedAtMs || meta.updatedAtMs || 0) > 4000;
     const neverStarted = status === "starting" && !live && now - (meta.updatedAtMs || 0) > 15_000;
     if (deadPid || neverStarted) status = "failed";
   }
@@ -349,6 +356,15 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     : { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0 };
 
   const lastTurn = timeline.turns[timeline.turns.length - 1] || null;
+  const activeTurnId = status === "starting" && meta.activeTurnId ? meta.activeTurnId : live?.turnId || meta.activeTurnId;
+  // A durable completion can precede the host's atomic live/index updates.
+  // Do not project another empty running turn during that cross-file interval.
+  if (["starting", "running", "interrupting"].includes(status) && lastTurn?.clientMessageId && lastTurn.turnId === activeTurnId && lastTurn.completedAtMs && ["completed", "waiting_input", "interrupted", "failed"].includes(lastTurn.status)) status = lastTurn.status;
+  if (includeDetail) {
+    const available = checkpointAvailability(sid);
+    timeline.turns = timeline.turns.map((t) => t.changes ? { ...t, changes: { ...t.changes, restorable: available[t.turnId] === true && !t.changesRestored } } : t);
+  }
+  if (timeline.commands?.some((c) => ["send", "resume"].includes(c.commandType) && !c.content.queued && !c.content.resumeQueue && ["accepted", "dispatching"].includes(c.status)) && !["running", "interrupting", "queued"].includes(status)) status = "starting";
 
   // If user manually resumed a Codex session in terminal (active within last 15 min), reflect running state
   const rolloutActiveMs = lastTurn?.lastActivityAtMs || lastTurn?.startedAtMs || 0;
@@ -356,7 +372,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     getDescriptor(provider)?.liveTimeline &&
     lastTurn &&
     lastTurn.status === "running" &&
-    status === "completed" &&
+    ["completed", "interrupted", "failed"].includes(status) && timeline.terminalTurn &&
     rolloutActiveMs > 0 &&
     now - rolloutActiveMs < 15 * 60 * 1000
   ) {
@@ -392,6 +408,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   const questionInfo = status === "waiting_input" ? live?.questionInfo || meta.questionInfo || lastTurn?.questionInfo || null : null;
   const deniedActions = live?.deniedActions || lastTurn?.deniedActions || [];
   const cwd = meta.cwd || live?.cwd || "";
+  const project = projectInfo(meta.isolation?.repoCwd || live?.isolation?.repoCwd || cwd);
   const nativeSessionId = meta.nativeSessionId || live?.nativeSessionId || null;
 
   const totalTurns = timeline.totalTurns || Number(meta.totalTurns) || 0;
@@ -404,7 +421,7 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
 
   const resolvedSandbox = meta.sandbox || live?.sandbox || null;
   const isReadOnly = Boolean(
-    meta.readOnly || resolvedSandbox === "read-only" || resolvedSandbox === "plan"
+    meta.readOnly
   );
   const inferredPermissionMode = isReadOnly
     ? "read-only"
@@ -414,20 +431,27 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
         ? "accept-edits"
         : "auto";
 
+  const customProviderName = meta.customProviderName || (meta.customProviderId ? readSettings().customProviders.find((p) => p.id === meta.customProviderId)?.name || "" : "");
   const summary = {
     sessionId: sid,
     nativeSessionId,
     provider,
-    providerLabel: PROVIDER_LABEL[provider] || provider,
+    providerLabel: meta.runMode === "direct" ? `${meta.providerName || "API"} · 直接 API` : customProviderName ? `${customProviderName} · ${PROVIDER_LABEL[provider] || provider}` : PROVIDER_LABEL[provider] || provider,
+    runMode: meta.runMode || "cli", protocol: meta.protocol || "",
     masterCaller,
     masterCallerLabel: CALLER_LABEL[masterCaller] || masterCaller,
     masterSessionId: meta.masterSessionId || live?.masterSessionId || "",
     masterTitle: meta.masterTitle || live?.masterTitle || "",
     title: meta.title || live?.title || sid.slice(0, 8),
+    recordUpdatedAtMs: meta.updatedAtMs || 0, manualTitle: meta.manualTitle || "", pinned: meta.pinned === true, archived: meta.archived === true, noProject: meta.noProject === true,
+    attention: !meta.legacy ? readSessionCommands(sid).attention : null, readAtMs: meta.readAtMs || 0,
     cwd,
-    project: projectName(cwd),
+    project: meta.noProject ? "无" : meta.projectName || project.name, projectRoot: project.root, projectRootExists: project.exists,
     model: meta.model || live?.model || null,
-    effort: meta.effort || live?.effort || null,
+    effort: meta.effort ?? live?.effort ?? "",
+    modelProfileId: meta.modelProfileId || live?.modelProfileId || "default", modelProfileAlias: meta.modelProfileAlias || live?.modelProfileAlias || "默认",
+    requestedModel: meta.requestedModel ?? live?.requestedModel ?? meta.model ?? "", requestedEffort: meta.requestedEffort ?? live?.requestedEffort ?? meta.effort ?? "", fast: meta.fast ?? live?.fast ?? false,
+    customProviderName,
     sandbox: resolvedSandbox,
     readOnly: isReadOnly,
     permissionMode: meta.permissionMode || live?.permissionMode || inferredPermissionMode,
@@ -451,7 +475,12 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     status,
     currentStep,
     questionInfo,
+    activeTurnId: live?.turnId || meta.activeTurnId || null,
+    completedAtMs: live?.completedAtMs || meta.completedAtMs || lastTurn?.completedAtMs || null,
+    userDecision: meta.userDecision || null,
+    resolvedReason: live?.resolvedReason || meta.resolvedReason || null, masterDecision: meta.masterDecision || null,
     lastPreview,
+    images: collectTurnImages(lastTurn || {}, meta.cwd),
     deniedCount: deniedActions.length || meta.deniedActionsCount || 0,
     turnStartedAtMs: live?.turnStartedAtMs || lastTurn?.startedAtMs || meta.turnStartedAtMs || null,
     lastDurationMs: live?.durationMs || lastTurn?.durationMs || meta.lastDurationMs || null,
@@ -463,12 +492,24 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
     lastTurnStepsCount: lastTurn?.steps?.length || 0,
     error: status === "failed" ? live?.error || meta.error || null : null,
     stopCause: live?.stopCause || meta.stopCause || lastTurn?.stopCause || null,
-    takeoverCommand: takeoverFor(provider, nativeSessionId, cwd, Boolean(meta.legacy)),
+    takeoverCommand: meta.residentTransport && nativeSessionId ? [process.execPath, join(APP_ROOT, "core", "session-terminal.mjs"), meta.sessionId].map(quoteShell).join(" ") : takeoverFor(provider, nativeSessionId, cwd, Boolean(meta.legacy)),
     createdAtMs: meta.createdAtMs || meta.updatedAtMs || now,
+    permissionSource: meta.permissionSource || "settings-default",
+    sessionPermissionMode: meta.sessionPermissionMode || live?.sessionPermissionMode || meta.permissionMode,
+    host: live?.host || meta.host || null,
+    compacting: meta.compacting === true,
+    contextUsage: live?.contextUsage || meta.contextUsage || null,
+    forkedFromSessionId: meta.forkedFromSessionId || "", forkedFromTitle: meta.forkedFromTitle || "", forkedFromTurnId: meta.forkedFromTurnId || "",
+    pendingApprovals: timeline.turns.flatMap((turn) => (turn.approvals || []).filter((approval) => approval.status === "pending" && !approval.automatic).map((approval) => ({ ...approval, sessionId: meta.sessionId, sessionTitle: meta.title, permissionLabel: approval.source === "delegation" ? `${PERMISSION_LABELS[approval.permissionMode]} · 本次指定` : `${PERMISSION_LABELS[meta.sessionPermissionMode || meta.permissionMode] || "请求批准"} · ${meta.permissionSource === "explicit" ? "本次指定" : "设置默认"}` }))),
+    capabilities: meta.runMode === "direct" ? { transport: "http", steering: "queue", interrupt: "abort", resume: "replay", approvals: "none", rewind: false, fork: false, compact: false, contextUsage: false, imagePrompts: false } : { ...(live?.capabilities || meta.capabilities || getDescriptor(meta.provider)?.capabilities || {}), rewind: timeline.turns.some((t) => t.changes?.restorable && !t.changesRestored) },
     updatedAtMs: Math.max(meta.updatedAtMs || 0, live?.updatedAtMs || 0, lastTurn?.lastActivityAtMs || 0) || now,
   };
 
   if (!includeDetail) return summary;
+  const promptSecrets = [...new Set([
+    ...Object.entries(process.env).filter(([key, value]) => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i.test(key) && value).map(([, value]) => value),
+    ...readSettings().customProviders.map((item) => item.apiKey).filter(Boolean),
+  ])].sort((a, b) => b.length - a.length);
 
   let liveStream = null;
   if (
@@ -492,7 +533,17 @@ function buildSessionRecord(meta, { includeDetail = false } = {}) {
   return {
     ...summary,
     deniedActions,
-    turns: timeline.turns,
+    turns: timeline.turns.map((turn) => ({ ...turn, images: collectTurnImages(turn, meta.cwd) })), compactions: timeline.compactions || [],
+    collaborationTurns: parseBridgeEventsIncremental(eventsPath(meta.sessionId), provider, { allTurns: true }).turns.map((turn) => ({
+      turnId: turn.turnId, index: turn.index, provider: turn.provider,
+      ...Object.fromEntries(["runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "clientMessageId", "commandType", "deliveryStatus", "queued", "supersededBy", "stoppedBeforeDelivery", "stoppedDescendants", "permissionMode", "permissionOverrideOnce", "retryTurnId", "permissionEscalated", "injections", "approvals"]
+        .filter((key) => Object.hasOwn(turn, key)).map((key) => [key, turn[key]])),
+      status: turn.sourceStatus || turn.status, startedAtMs: turn.startedAtMs,
+      completedAtMs: turn.sourceCompletedAtMs || turn.completedAtMs, durationMs: turn.sourceDurationMs ?? turn.durationMs,
+      usage: turn.usage || null, resolvedAtMs: turn.resolvedAtMs || null, questionInfo: turn.questionInfo,
+      prompt: collaborationPromptPreview(turn.userMessage, promptSecrets),
+      images: collectTurnImages(turn, meta.cwd), summary: (turn.finalMessage || turn.latestMessage || "").slice(0, 1200), currentStep: turn.steps.at(-1) || null,
+    })),
     liveStream,
   };
 }
@@ -506,7 +557,7 @@ function activeRowFilter(sessions) {
 export function buildSessionsList({ masterSessionId = "", scope = "all", provider = "all", caller = "all", statusFilter = "all", source = "all" } = {}) {
   const idx = readSessionsIndex();
   const seenIds = new Set();
-  let metas = Object.values(idx.sessions || {});
+  let metas = Object.values(idx.sessions || {}).filter((m) => !m.deletedUntil);
   for (const meta of metas) {
     seenIds.add(meta.sessionId);
     if (meta.nativeSessionId) seenIds.add(meta.nativeSessionId);
@@ -539,7 +590,8 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
   const desktop = {
     running: allBridge.filter(running).length,
     waitingHigh: allBridge.filter(waitingHigh).length,
-    sessions: allBridge.map((s) => ({ sessionId: s.sessionId, title: s.title, status: s.status, riskLevel: s.questionInfo?.riskLevel || null })),
+    notificationsEnabled: readSettings().notificationsEnabled,
+    sessions: allBridge.map((s) => ({ sessionId: s.sessionId, title: s.title, status: s.status, attention: s.attention, readAtMs: s.readAtMs, riskLevel: s.questionInfo?.riskLevel || null })),
   };
   let bridge = source === "native" ? [] : allBridge;
   if (scope === "current" && masterSessionId) {
@@ -553,11 +605,12 @@ export function buildSessionsList({ masterSessionId = "", scope = "all", provide
   const native = includeNative ? nativeSessions.list({ excludeIds: seenIds, provider, limitPerProvider: 30 }) : { sessions: [], counts: { codex: 0, claude: 0 } };
   const nativeCount = provider === "all" ? Object.values(native.counts).reduce((sum, count) => sum + count, 0) : native.counts[provider] || 0;
   const counts = {
-    all: bridge.length + nativeCount,
-    active: bridge.filter(isActiveRow).length,
-    history: bridge.filter((s) => !isActiveRow(s)).length + nativeCount,
+    all: bridge.filter((s) => !s.archived).length + nativeCount,
+    archived: bridge.filter((s) => s.archived).length,
+    active: bridge.filter((s) => !s.archived && isActiveRow(s)).length,
+    history: bridge.filter((s) => !s.archived && !isActiveRow(s)).length + nativeCount,
   };
-  let sessions = [...bridge, ...native.sessions];
+  let sessions = [...bridge, ...native.sessions].filter((s) => statusFilter === "archived" ? s.archived : !s.archived);
   if (statusFilter === "running" || statusFilter === "active") sessions = sessions.filter(isActiveRow);
   else if (statusFilter === "history") sessions = sessions.filter((s) => !isActiveRow(s));
   sessions.sort((a, b) => {
@@ -580,14 +633,14 @@ function inspectWorktreeDiff(task) {
   let shortstat = "";
   let files = [];
   try {
-    shortstat = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
+    shortstat = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "diff", "--shortstat", task.base || "HEAD"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
     }).trim();
   } catch {}
   try {
-    const raw = execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "status", "--short"], {
+    const raw = execGit(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", task.worktree, "status", "--short"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
@@ -634,15 +687,39 @@ function buildBatchInfo(batchId) {
   };
 }
 
-export async function buildSingleDetail(inputId) {
+export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
+  const candidate = getSessionMeta(inputId) || findSessionByNativeId(inputId);
+  if (candidate) reconcileCommandDeliveries(candidate.sessionId);
+  if (candidate?.masterSessionId) await supersedeWaitingSessions(candidate.masterSessionId);
   let meta = getSessionMeta(inputId) || findSessionByNativeId(inputId);
   if (!meta) {
     meta = loadLegacyCodexMetas().find((m) => m.sessionId === inputId) || null;
   }
   const session = meta ? buildSessionRecord(meta, { includeDetail: true }) : await nativeSessions.detail(inputId);
   if (!session) return null;
+  if (turnId && meta) {
+    session.focusedTurn = parseBridgeEventsIncremental(eventsPath(meta.sessionId), session.provider, { allTurns: true }).turns.find((turn) => turn.turnId === turnId) || null;
+  }
   session.queuedMessages = meta && !session.legacy ? readQueuedMessages(session.sessionId) : [];
   session.canQueue = canQueueSession(session);
+  session.queuePaused = meta ? readSessionCommands(meta.sessionId).queuePaused : false;
+  const journal = meta ? readSessionCommands(meta.sessionId) : null;
+  session.commands = journal?.commands || [];
+  session.delegations = session.commands.filter(command => command.commandType === "delegate").map(command => {
+    const target = command.content.delegation, childId = command.result?.childSessionId, childMeta = childId && getSessionMeta(childId);
+    const child = childMeta && buildSessionRecord(childMeta);
+    return { clientMessageId: command.clientMessageId, prompt: command.content.prompt, target, ts: command.ts,
+      childSessionId: childId || "", status: child ? child.pendingApprovals?.length ? "waiting_approval" : child.status : command.status,
+      title: child?.title || target?.name || "子会话", summary: child && ["completed", "waiting_input", "failed"].includes(child.status) ? child.lastPreview : "",
+      permissionMode: child?.sessionPermissionMode || child?.permissionMode, permissionSource: child?.permissionSource,
+      images: childMeta ? collectTurnImages(parseBridgeEventsIncremental(eventsPath(childId)).turns.at(-1) || {}, childMeta.cwd) : [], error: command.error || child?.error || "" };
+  });
+  session.childResults = Object.values(readSessionsIndex().sessions || {}).filter(child => child.sessionId !== session.sessionId && (child.parentSessionId === session.sessionId || child.masterSessionId === session.sessionId)).map(child => {
+    const record = buildSessionRecord(child);
+    return { sessionId: child.sessionId, title: record.title, status: record.status, images: collectTurnImages(parseBridgeEventsIncremental(eventsPath(child.sessionId)).turns.at(-1) || {}, child.cwd), summary: record.questionInfo?.question || record.lastPreview.split(/<agent_bridge_question\b/i)[0], permissionMode: record.sessionPermissionMode || record.permissionMode, permissionSource: record.permissionSource, provider: record.provider, createdAtMs: child.createdAtMs || child.updatedAtMs, parentTurnId: [...session.turns].reverse().find(turn => turn.startedAtMs <= (child.createdAtMs || child.updatedAtMs))?.turnId || "" };
+  });
+  session.promptHistory = (journal?.turns || session.turns).filter((t) => !t.hidden && !t.queued && t.status !== "removed" && !t.supersededBy && t.commandType !== "resume" && !t.permissionOverrideOnce)
+    .flatMap((t) => [t.originalPrompt || t.userMessage, ...(t.injections || []).filter((i) => !i.supersededBy).map((i) => i.text)]).filter(Boolean);
   if (session.batchId) {
     session.batchInfo = buildBatchInfo(session.batchId);
   }
@@ -650,7 +727,11 @@ export async function buildSingleDetail(inputId) {
   const lastStep = lastTurn?.steps?.[lastTurn.steps.length - 1] || null;
   const etag = [
     session.sessionId,
+    turnId,
     JSON.stringify(session.queuedMessages),
+    JSON.stringify(session.delegations),
+    JSON.stringify(session.childResults),
+    JSON.stringify(session.turns.map(turn => [turn.images, turn.steps.filter(step => step.kind === "reasoning")])),
     JSON.stringify(session.isolation),
     JSON.stringify(session.queueInfo),
     JSON.stringify(session.batchInfo?.tasks?.map((t) => t.cleanedAtMs) || []),
@@ -713,7 +794,7 @@ function validateEffort(effort, provider) {
   return effort;
 }
 function validateProfile(cfg, provider, extra = []) {
-  objectFields(cfg, ["deep", "standard", "plan", "build", "guardrails", "model", "effort", "readOnly", "permissionMode", "defaultCwd", "allowMasterOrchestration", ...extra], "服务商配置");
+  objectFields(cfg, ["deep", "standard", "plan", "build", "guardrails", "model", "effort", "readOnly", "permissionMode", "modelProfiles", "allowMasterOrchestration", ...extra], "服务商配置");
   const out = {};
   for (const mode of ["deep", "standard", "plan", "build"]) if (cfg[mode] !== undefined) {
     objectFields(cfg[mode], ["model", "effort"], mode);
@@ -730,14 +811,21 @@ function validateProfile(cfg, provider, extra = []) {
   if (cfg.model !== undefined) out.model = validateModel(cfg.model);
   if (cfg.effort !== undefined) out.effort = validateEffort(cfg.effort, provider);
   if (cfg.permissionMode !== undefined) {
-    if (!(extra.includes("id") && cfg.permissionMode === "") && !PERMISSION_MODES.includes(cfg.permissionMode)) throw new Error("无效的 permissionMode");
+    if (!(extra.includes("id") && cfg.permissionMode === "")) cfg.permissionMode = resolvePermissionMode(cfg);
     out.permissionMode = cfg.permissionMode;
   }
   for (const key of ["readOnly", "allowMasterOrchestration"]) if (cfg[key] !== undefined) {
     if (!(extra.includes("id") && key === "allowMasterOrchestration" && cfg[key] === null) && typeof cfg[key] !== "boolean") throw new Error(`${key} 必须是布尔值`);
     out[key] = cfg[key];
   }
-  if (cfg.defaultCwd !== undefined) out.defaultCwd = validateDirectoryPath(cfg.defaultCwd, { allowEmpty: true });
+  if (cfg.modelProfiles !== undefined) {
+    validateModelProfiles(cfg.modelProfiles);
+    out.modelProfiles = cfg.modelProfiles.map((p) => {
+      const profile = validateProfile(p, provider, ["id", "alias", "fast"]);
+      if (p.fast !== undefined && typeof p.fast !== "boolean") throw new Error("fast 必须为布尔值");
+      return { ...profile, id: p.id, alias: p.alias.trim(), fast: p.fast ?? false };
+    });
+  }
   return out;
 }
 
@@ -745,15 +833,15 @@ export function providersPayload() {
   const settings = readSettings(), visible = visibleProviderIds(settings);
   const allProviders = PROVIDER_IDS.map((id) => {
       const d = getDescriptor(id);
-      return { id, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, preview: d.preview, install: d.install,
+      return { id, enabled: settings.providers[id].enabled, order: d.order, aliases: d.aliases, label: d.label, shortLabel: d.shortLabel, color: d.color, binName: d.binName, binEnv: d.binEnv, experimental: Boolean(d.experimental), preview: d.preview, install: d.install,
         catalog: d.catalog, defaults: d.defaults, customProtocols: d.customProtocols, capabilities: d.capabilities,
         successRule: d.successRule, interruptSignal: d.interruptSignal, callerWaitStrategy: d.callerWaitStrategy,
         loginCommand: d.loginCommand?.(undefined, { profile: settings.providers[id] }) || "", auth: Boolean(d.authProbe), integration: Boolean(d.integration) };
     });
-  return { ok: true, defaultProvider: settings.defaultProvider, installActivation: INSTALL_ACTIVATION,
+  return { ok: true, installActivation: INSTALL_ACTIVATION,
     providers: allProviders.filter((provider) => visible.includes(provider.id)), allProviders,
-    templates: CUSTOM_PROVIDER_TEMPLATES,
-    protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)), requiresExperimental: driversForProtocol(id).length > 0 && !driversForProtocol(id).some((driver) => visible.includes(driver)) })),
+    templates: [],
+    protocols: CUSTOM_PROTOCOLS.map((id) => ({ id, label: { anthropic: "Anthropic Messages 兼容", "openai-responses": "OpenAI Responses 兼容", "openai-chat": "OpenAI Chat Completions 兼容" }[id], drivers: driversForProtocol(id).filter((driver) => visible.includes(driver)) })),
   };
 }
 
@@ -774,6 +862,10 @@ async function terminalCommand(body) {
     if (typeof session.cwd !== "string" || !isAbsolute(session.cwd) || session.cwd.includes("\0")) throw new Error("需要本地绝对路径");
     const cwd = realpathSync(session.cwd);
     if (!statSync(cwd).isDirectory()) throw new Error("会话目录不存在");
+    if (getSessionMeta(session.sessionId)?.residentTransport) {
+      const ticket = await prepareTerminalTakeover(session.sessionId);
+      return { ok: true, title: `${descriptor.label} 会话接管`, command: [process.execPath, join(APP_ROOT, "core", "session-terminal.mjs"), session.sessionId, ticket].map(quoteShell).join(" ") };
+    }
     return { ok: true, title: `${descriptor.label} 会话接管`,
       command: await descriptor.takeoverCommand(session.nativeSessionId, cwd, session.source === "native" || Boolean(session.legacy), { desktop: true }) };
   }
@@ -782,18 +874,24 @@ async function terminalCommand(body) {
 
 function settingsPayload(settings) {
   return { ok: true, settings: sanitizeSettingsForPublic(settings), catalog: PROVIDER_CATALOG,
-    warnings: settings.customProviders.filter((provider) => !driversForProtocol(provider.protocol).length)
-      .map((provider) => ({ customProviderId: provider.id, message: "暂无兼容执行端" })),
+    warnings: settings.customProviders.filter((provider) => provider.runMode !== "direct" && !driversForProtocol(provider.protocol).some((id) => settings.providers[id].enabled))
+      .map((provider) => ({ customProviderId: provider.id, message: "暂无已启用的兼容执行端；请在 Clef 设置 → 执行端中开启" })),
   };
 }
 
-export function validateSettingsUpdate(body) {
-  objectFields(body, ["defaultProvider", "experimentalProviders", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater"], "设置");
+export function validateSettingsUpdate(body, settings = readSettings()) {
+  objectFields(body, ["notificationsEnabled", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater", "residentSessions"], "设置");
   const out = {};
-  if (body.experimentalProviders !== undefined) {
-    if (typeof body.experimentalProviders !== "boolean") throw new Error("experimentalProviders 必须是布尔值");
-    out.experimentalProviders = body.experimentalProviders;
+  if (body.notificationsEnabled !== undefined) { if (typeof body.notificationsEnabled !== "boolean") throw Error("notificationsEnabled 必须是布尔值"); out.notificationsEnabled = body.notificationsEnabled; }
+  if (body.residentSessions !== undefined) {
+    objectFields(body.residentSessions, ["enabled", "idleMinutes", "maxSessions"], "常驻会话");
+    out.residentSessions = {};
+    for (const [key, value] of Object.entries(body.residentSessions)) {
+      if (key === "enabled" ? typeof value !== "boolean" : typeof value !== "number" || value <= 0 || !Number.isFinite(value) || key === "maxSessions" && !Number.isSafeInteger(value)) throw Error(`residentSessions.${key} 无效`);
+      out.residentSessions[key] = value;
+    }
   }
+  const enabled = (id) => body.providers?.[id]?.enabled ?? settings.providers[id]?.enabled;
   if (body.dispatch !== undefined) {
     objectFields(body.dispatch, ["allowNested", "budget", "maxDepth"], "派发设置");
     out.dispatch = {};
@@ -820,17 +918,14 @@ export function validateSettingsUpdate(body) {
       }
     }
   }
-  if (body.defaultProvider !== undefined) {
-    if (!PROVIDER_IDS.includes(body.defaultProvider)) throw new Error("无效的默认服务商");
-    out.defaultProvider = body.defaultProvider;
-  }
   if (body.providers !== undefined) {
     objectFields(body.providers, PROVIDER_IDS, "providers");
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
       const descriptor = getDescriptor(key);
-      const extra = Object.keys(descriptor.defaults.extraProfileFields);
+      const extra = ["enabled", ...Object.keys(descriptor.defaults.extraProfileFields)];
       const next = validateProfile(cfg, key, extra);
+      if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
       for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
       Object.assign(next, descriptor.validateProfile?.(cfg));
       out.providers[key] = next;
@@ -840,24 +935,40 @@ export function validateSettingsUpdate(body) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "protocol", "baseUrl", "apiKey", "models", "defaultDriver"];
+      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode", "residentSession"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
-      const driver = protocol === "openai-chat" ? cfg?.defaultDriver || driversForProtocol(protocol)[0] || "" : cfg?.defaultDriver ?? legacyDefaultDriver(protocol);
-      const next = validateProfile(cfg, driver, extra);
+      const runMode = cfg?.runMode ?? "cli";
+      if (!["cli", "direct"].includes(runMode)) throw new Error("无效的运行方式");
+      const driver = cfg?.defaultDriver ?? driversForProtocol(protocol).find(enabled) ?? "";
+      const next = validateProfile(cfg, runMode === "direct" ? "" : driver, extra);
+      if (cfg.residentSession !== undefined) {
+        if (typeof cfg.residentSession !== "boolean") throw Error("residentSession 必须是布尔值");
+        next.residentSession = cfg.residentSession;
+      }
       if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || PROVIDER_IDS.includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
       if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
       if (typeof cfg.name !== "string" || !cfg.name.trim() || cfg.name.length > 80) throw new Error("服务商名称必须为 1–80 字符");
       if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new Error("无效的服务商协议");
-      const drivers = driversForProtocol(protocol);
-      if (typeof driver !== "string" || (driver ? !drivers.includes(driver) : drivers.length > 0)) throw new Error("默认执行端与服务商协议不匹配");
-      next.name = cfg.name.trim(); next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
+      const drivers = driversForProtocol(protocol).filter(enabled);
+      if (runMode === "cli" && (typeof driver !== "string" || (driver && !drivers.includes(driver)))) throw new Error("驱动 CLI 与服务商协议不匹配或尚未启用；请在 Clef 设置 → 执行端中开启");
+      if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须为布尔值");
+      next.enabled = cfg.enabled ?? true;
+      next.name = cfg.name.trim(); next.runMode = runMode; next.protocol = protocol; next.defaultDriver = driver; next.baseUrl = validateProviderBaseUrl(cfg.baseUrl);
       if (cfg.apiKey !== undefined) {
         if (typeof cfg.apiKey !== "string" || cfg.apiKey.length > 4096 || /[\x00-\x20\x7f]/.test(cfg.apiKey)) throw new Error("API Key 格式无效");
         next.apiKey = cfg.apiKey;
       }
       if (cfg.models !== undefined) {
         if (!Array.isArray(cfg.models) || cfg.models.length > 1000) throw new Error("models 必须为模型名称数组");
-        next.models = cfg.models.map(validateModel);
+        next.models = normalizeProviderModels(cfg.models.map((m) => {
+          if (typeof m === "string") return validateModel(m);
+          objectFields(m, ["id", "label", "contextWindow", "efforts"], "模型");
+          validateModel(m.id);
+          if (m.label !== undefined && typeof m.label !== "string") throw new Error("模型显示名必须为文本");
+          if (m.contextWindow != null && (!Number.isInteger(m.contextWindow) || m.contextWindow < 1)) throw new Error("上下文窗口必须为空或正整数");
+          if (m.efforts !== undefined && (!Array.isArray(m.efforts) || m.efforts.some((e) => typeof e !== "string" || !/^[a-z]{1,16}$/.test(e)))) throw new Error("思考等级必须为文本数组");
+          return m;
+        }));
       }
       return next;
     });
@@ -866,23 +977,25 @@ export function validateSettingsUpdate(body) {
 }
 
 export function validateStartRequest(body, settings = readSettings()) {
-  objectFields(body, ["provider", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
-  if (!PROVIDER_IDS.includes(body.provider)) throw new Error("无效的执行端");
-  if (typeof body.prompt !== "string" || !body.prompt.trim() || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
+  objectFields(body, ["noProject", "attachments", "sessionId", "clientMessageId", "provider", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "prompt", "cwd", "readOnly", "title", "model", "effort", "asMaster"], "新建会话");
+  const attachments = normalizeTextAttachments(body.attachments);
+  if (body.noProject !== undefined && typeof body.noProject !== "boolean") throw Error("noProject 必须是布尔值");
+  if (typeof body.prompt !== "string" || !body.prompt.trim() && !attachments.length || body.prompt.length > 100_000) throw new Error("任务指令不能为空且不能超过 100000 字符");
   if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 200)) throw new Error("标题必须是 200 字符以内的文本");
   if (body.model !== undefined) validateModel(body.model);
-  if (body.effort !== undefined) validateEffort(body.effort, body.provider);
-  const resolved = resolveSessionOptions(body, { settings });
-  const profile = body.customProviderId ? { ...settings.providers[body.provider], ...settings.customProviders.find((p) => p.id === body.customProviderId) } : settings.providers[body.provider];
-  const asMaster = body.asMaster !== undefined ? body.asMaster : profile.allowMasterOrchestration !== false;
+  const selection = resolveProviderSelection({ ...body, provider: body.provider === "direct" ? undefined : body.provider }, { settings });
+  if (body.effort !== undefined) validateEffort(body.effort, selection.custom?.runMode === "direct" || !body.provider ? "" : selection.provider);
+  if (selection.custom?.runMode === "direct") return { ...body, customProviderId: selection.customProviderId, prompt: body.prompt.trim(), provider: "direct", cwd: "", noProject: true, asMaster: true, title: (body.title || "").trim() };
+  const resolved = resolveSessionOptions({ ...body, customProviderId: selection.customProviderId }, { settings });
+  const asMaster = body.asMaster !== undefined ? body.asMaster : true;
   if (typeof asMaster !== "boolean") throw new Error("asMaster 必须是布尔值");
-  return { ...body, provider: resolved.provider, prompt: body.prompt.trim(), cwd: validateDirectoryPath(body.cwd, { allowEmpty: false }),
+  return { ...body, provider: resolved.provider, ...(resolved.customProviderId ? { customProviderId: resolved.customProviderId } : {}), prompt: body.prompt.trim(), cwd: body.noProject ? "" : validateDirectoryPath(body.cwd, { allowEmpty: false }),
     title: (body.title || "").trim(), asMaster,
     // Default resolution remains exclusively in runner; omitted model/effort stay omitted.
   };
 }
 
-function readJsonBody(req, maxBytes = 128 * 1024) {
+function readJsonBody(req, maxBytes = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -1105,6 +1218,13 @@ function verifyMutationAuth(req, res, { requireJson = false } = {}) {
   return true;
 }
 
+import { submitNewSessionCommand, submitSessionCommand } from "../core/session-commands.mjs";
+import { createSessionStream } from "../core/session-stream.mjs";
+const sessionStream = createSessionStream({ list: buildSessionsList, detail: buildSingleDetail });
+resumePendingDeletes();
+for (const meta of Object.values(readSessionsIndex().sessions || {})) {
+  if (!meta.legacy && readQueuedMessages(meta.sessionId).length && !readSessionCommands(meta.sessionId).queuePaused) appendEvent(meta.sessionId, { type: "queue.paused", reason: "monitor-restarted" });
+}
 export const server = createServer(async (req, res) => {
   try {
   // Block DNS rebinding on every endpoint by strictly checking Host header
@@ -1156,20 +1276,41 @@ export const server = createServer(async (req, res) => {
       return sendJson(res, result, result.ok ? 200 : 400);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
-  if (req.method === "POST" && ["/api/queue", "/api/queue/remove"].includes(p)) {
+  if (req.method === "GET" && ["/api/sessions/checkpoint", "/api/sessions/restore-preview"].includes(p)) {
+    try {
+      const sessionId = url.searchParams.get("sessionId"), turnId = url.searchParams.get("turnId");
+      if (!getSessionMeta(sessionId)) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+      const result = p.endsWith("restore-preview") ? featurePreview(sessionId, url.searchParams.get("type") || "undo", turnId) : { ok: true, changes: await sessionCheckpoint(sessionId, turnId) };
+      let safe = JSON.stringify(result);
+      for (const secret of readSettings().customProviders.map((p) => p.apiKey).filter(Boolean)) safe = safe.split(secret).join("[REDACTED]");
+      return sendJson(res, JSON.parse(safe));
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "POST" && p === "/api/session/rename") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["id", "title", "clientMessageId"], "重命名");
+      const result = await submitSessionCommand({ sessionId: body.id, title: body.title, type: "session-rename", clientMessageId: body.clientMessageId }, { waitForDispatch: true });
+      return sendJson(res, result, result.ok ? 200 : 400);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/stream") return sessionStream.connect(req, res, url.searchParams);
+  if (req.method === "POST" && ["/api/sessions/command", "/api/reply", "/api/queue", "/api/queue/remove", "/api/interrupt"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: p !== "/api/interrupt" })) return;
+    try {
       const body = await readJsonBody(req);
-      objectFields(body, p === "/api/queue" ? ["sessionId", "prompt", "immediate"] : ["sessionId", "id"], "排队请求");
-      const meta = getSessionMeta(body.sessionId);
-      if (!canQueueSession(meta)) return sendJson(res, { ok: false, error: "该子会话由外部主会话控制，运行中请等待主会话续接" }, 409);
-      if (p === "/api/queue/remove") {
-        const removed = removeQueuedMessage(body.sessionId, body.id);
-        return sendJson(res, { ok: true, removed, queuedMessages: readQueuedMessages(body.sessionId) });
+      objectFields(body, ["delegation", "title", "value", "location", "name", "initGit", "inPlace", "attachments", "start", "sessionId", "id", "clientMessageId", "type", "prompt", "targetId", "targetTurnId", "confirmed", "resume", "immediate", "queue", "approvalId", "decision", "answers", "retryOf", "retryTurnId", "choice", "questionTurnId", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "会话命令");
+      const sessionId = body.sessionId || (p === "/api/queue/remove" ? undefined : body.id) || url.searchParams.get("id");
+      const type = p === "/api/interrupt" ? "stop" : p === "/api/queue/remove" ? "queue-remove" : body.type || (body.resume ? "resume" : "send");
+      if (body.start) {
+        const start = validateStartRequest({ ...body.start, sessionId, clientMessageId: body.clientMessageId });
+        if (body.delegation) start.delegation = body.delegation;
+        const result = await submitNewSessionCommand(start);
+        return sendJson(res, result, result.ok ? 202 : 400);
       }
-      if (body.immediate !== undefined && typeof body.immediate !== "boolean") throw new Error("immediate 必须是布尔值");
-      const result = await queueSessionMessage(body);
-      return sendJson(res, result, result.ok ? 200 : 409);
+      const result = await submitSessionCommand({ ...body, sessionId, type, targetId: body.targetId || (p === "/api/queue/remove" ? body.id : undefined) }, { waitForDispatch: p !== "/api/sessions/command" || type.startsWith("session-") || ["notification-claim", "project-convert"].includes(type) });
+      return sendJson(res, result, result.ok ? p === "/api/sessions/command" ? 202 : 200 : result.conflict ? 409 : 400);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
   if (req.method === "GET" && p === "/api/status") {
@@ -1181,7 +1322,7 @@ export const server = createServer(async (req, res) => {
     });
     const list = Array.isArray(snap.sessions) ? snap.sessions : [];
     const pickPriority = (s) => {
-      if (s.status === "waiting_input" && s.riskLevel === "high") return 0;
+      if (s.status === "waiting_input" && s.questionInfo?.riskLevel === "high") return 0;
       if (["running", "starting", "interrupting"].includes(s.status)) return 1;
       if (s.status === "waiting_input") return 2;
       return 3;
@@ -1203,7 +1344,7 @@ export const server = createServer(async (req, res) => {
         title: s.title || "",
         status: s.status || "",
         provider: s.provider || "",
-        riskLevel: s.riskLevel || "",
+        riskLevel: s.questionInfo?.riskLevel || "",
       })),
     });
   }
@@ -1216,6 +1357,7 @@ export const server = createServer(async (req, res) => {
     const etag = url.searchParams.get("etag") || "";
     const source = url.searchParams.get("source") || "all";
     if (!["all", "bridge", "native"].includes(source)) return sendJson(res, { error: "无效的 source" }, 400);
+    await supersedeWaitingSessions(masterSessionId);
     const snap = buildSessionsList({ masterSessionId, scope, provider, caller, statusFilter, source });
     if (etag && etag === snap.etag) {
       return sendJson(res, { unchanged: true, etag: snap.etag });
@@ -1226,7 +1368,7 @@ export const server = createServer(async (req, res) => {
     const id = (url.searchParams.get("id") || "").trim();
     const etag = url.searchParams.get("etag") || "";
     if (!id) return sendJson(res, { error: "missing id" }, 400);
-    const det = await buildSingleDetail(id);
+    const det = await buildSingleDetail(id, { turnId: url.searchParams.get("turnId") || "" });
     if (!det) return sendJson(res, { error: "not found" }, 404);
     if (etag && etag === det.etag) {
       return sendJson(res, { sessionId: det.sessionId, unchanged: true, etag: det.etag });
@@ -1289,6 +1431,7 @@ export const server = createServer(async (req, res) => {
     if (!info) return sendJson(res, { error: "not found" }, 404);
     return sendJson(res, { ok: true, batch: info });
   }
+  if (req.method === "GET" && p === "/api/project-info") return sendJson(res, projectInfo(url.searchParams.get("cwd") || ""));
   if (req.method === "GET" && p === "/api/bridge-info") {
     const idx = readSessionsIndex();
     let batchCount = 0;
@@ -1300,9 +1443,13 @@ export const server = createServer(async (req, res) => {
       appRoot: APP_ROOT,
       dataRoot: DATA_ROOT,
       codexHome: BRIDGE_CODEX_HOME,
+      nodePath: process.env.CLEF_NODE_PATH || process.execPath,
+      nodeVersion: process.versions.node,
+      gitAvailable: Boolean(gitExecutable()),
       sessionsCount: Object.keys(idx.sessions || {}).length,
       batchesCount: batchCount,
       authHardened: true,
+      capabilities: Object.fromEntries(PROVIDER_IDS.map((id) => [id, Object.values(idx.sessions || {}).find((s) => s.provider === id && s.host?.status === "resident")?.capabilities || getDescriptor(id).capabilities])),
     });
   }
   if (req.method === "GET" && p === "/api/updater") {
@@ -1335,8 +1482,10 @@ export const server = createServer(async (req, res) => {
     try {
       const provider = (url.searchParams.get("provider") || "").trim();
       const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
-      if (force) cliAuth.clearCache(provider);
-      const data = await cliAuth.inspect({ provider, force });
+      const all = url.searchParams.get("all") === "1";
+      const shellEnv = force ? loginShellEnv({ refresh: true }) : undefined;
+      if (force) { await shellEnv.catch(() => {}); resetGitCache(); cliAuth.clearCache(provider); resetIntegrationCache(); }
+      const data = await cliAuth.inspect({ provider, force, all, shellEnv });
       return sendJson(res, { ok: true, ...data });
     } catch (error) {
       return sendJson(res, { ok: false, error: error.message }, 400);
@@ -1352,6 +1501,26 @@ export const server = createServer(async (req, res) => {
       return sendJson(res, { ok: true, ...(refresh ? await modelCatalog.refresh(options) : modelCatalog.get(options)) });
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
+  if (req.method === "POST" && ["/api/provider/test", "/api/provider/models"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req);
+      objectFields(body, ["provider"], "服务商请求");
+      const settings = readSettings();
+      const input = validateSettingsUpdate({ customProviders: [body.provider] }, settings).customProviders[0];
+      const previous = settings.customProviders.find((entry) => entry.id === input.id);
+      const config = { ...previous, ...input, id: input.id || "draft", runMode: input.runMode || "cli",
+        apiKey: input.apiKey || previous?.apiKey || "", modelProfiles: normalizeModelProfiles({ ...previous, ...input }) };
+      if (p.endsWith("/test")) {
+        const result = await testProviderConnection(config);
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      const catalog = createModelCatalog({ settingsReader: () => ({ ...settings, customProviders: [config] }) });
+      const result = await catalog.refresh({ customProviderId: config.id });
+      const entry = result.catalog[config.id];
+      return sendJson(res, { ok: !entry.error, models: entry.models, error: entry.error }, entry.error ? 400 : 200);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "POST" && p === "/api/proxy-test") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
@@ -1365,6 +1534,25 @@ export const server = createServer(async (req, res) => {
   if (req.method === "GET" && p === "/api/providers") {
     return sendJson(res, providersPayload());
   }
+  if (req.method === "POST" && p === "/api/providers/enable") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try { const result = await providerInstaller.enable(await readJsonBody(req, 4096)); return sendJson(res, result, result.ok ? 200 : 409); }
+    catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/providers/latest") {
+    try { return sendJson(res, { ok: true, latest: await providerInstaller.latest(url.searchParams.get("provider")) }); }
+    catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/providers/tasks") return sendJson(res, { ok: true, tasks: providerInstaller.list() });
+  if (req.method === "POST" && ["/api/providers/install-plan", "/api/providers/install", "/api/providers/install-cancel"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      if (p.endsWith("install-plan")) return sendJson(res, { ok: true, plan: await providerInstaller.plan(body) });
+      if (p.endsWith("install-cancel")) { objectFields(body, ["id"], "安装任务"); return sendJson(res, { ok: true, task: providerInstaller.cancel(body.id) }); }
+      return sendJson(res, { ok: true, task: await providerInstaller.start(body) });
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
   if (req.method === "GET" && p === "/api/settings") {
     return sendJson(res, settingsPayload(readSettings()));
   }
@@ -1372,7 +1560,16 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const patch = validateSettingsUpdate(await readJsonBody(req));
+      for (const [id, profile] of Object.entries(patch.providers || {})) if (profile.enabled === true && !readSettings().providers[id].enabled) {
+        const result = await providerInstaller.checkEnable(id);
+        if (!result.ok) return sendJson(res, result, 409);
+      }
       const settings = writeSettings(patch);
+      for (const entry of Object.values(hosts())) {
+        const custom = settings.customProviders.find((p) => p.id === getSessionMeta(entry.sessionId)?.customProviderId);
+        if (!settings.residentSessions.enabled || custom?.residentSession === false) hostControl(entry.sessionId, { type: "shutdown" });
+      }
+      resetIntegrationCache();
       cliAuth.clearCache();
       return sendJson(res, settingsPayload(settings));
     } catch (e) {
@@ -1414,62 +1611,11 @@ export const server = createServer(async (req, res) => {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const body = validateStartRequest(await readJsonBody(req));
-      const role = body.asMaster ? "master" : "worker";
-      const result = await startWorkerSession({
-        provider: body.provider,
-        prompt: body.prompt,
-        cwd: body.cwd,
-        readOnly: body.readOnly,
-        permissionMode: body.permissionMode,
-        modelTier: body.modelTier, taskMode: body.taskMode,
-        isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
-        runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage,
-        customProviderId: body.customProviderId,
-        title: body.title,
-        model: body.model,
-        effort: body.effort,
-        role,
-        masterCaller: body.provider,
-        waitForCompletion: false,
-      });
+      const result = await submitNewSessionCommand(body, { waitForDispatch: true });
       return sendJson(res, result, result.ok ? 200 : 400);
     } catch (e) {
       return sendJson(res, { ok: false, error: String(e.message || e) }, 400);
     }
-  }
-  if (req.method === "POST" && p === "/api/reply") {
-    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
-    readJsonBody(req)
-      .then(async (body) => {
-        objectFields(body, ["id", "prompt", "customProviderId", "modelTier", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "续接请求");
-        if (body.fork !== undefined && typeof body.fork !== "boolean") throw new Error("fork 必须是布尔值");
-        const id = String(body.id || url.searchParams.get("id") || "").trim();
-        const prompt = String(body.prompt || "").trim();
-        if (!id || !prompt) return sendJson(res, { ok: false, error: "缺少 id 或回复内容" }, 400);
-        const meta = getSessionMeta(id) || findSessionByNativeId(id);
-        if (!meta) {
-          return sendJson(res, { ok: false, error: "旧桥历史会话暂不支持直接续接，请点「复制接管命令」在终端恢复。" }, 400);
-        }
-        const rec = buildSessionRecord(meta, { includeDetail: false });
-        if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
-          return sendJson(res, { ok: false, error: "该会话正在运行中，请等本轮完成后再续接。" }, 409);
-        }
-        const r = await startWorkerSession({
-          sessionId: meta.sessionId,
-          prompt,
-          customProviderId: body.customProviderId !== undefined ? body.customProviderId : meta.customProviderId,
-          modelTier: body.modelTier, taskMode: body.taskMode,
-          isolation: body.isolation, conflictPolicy: body.conflictPolicy, taskIntent: body.taskIntent, roleLabel: body.roleLabel || body.label,
-          runId: body.runId, runTitle: body.runTitle, workflowStage: body.workflowStage, permissionMode: body.permissionMode,
-          model: body.model, effort: body.effort, readOnly: body.readOnly, fork: body.fork,
-          role: rec.sessionRole === "master" && !rec.readOnly ? "master" : "worker",
-          masterCaller: meta.masterCaller || "cli",
-          waitForCompletion: false,
-        });
-        return sendJson(res, r, r.ok ? 200 : 400);
-      })
-      .catch((e) => sendJson(res, { ok: false, error: String(e.message || e) }, 400));
-    return;
   }
   if (req.method === "POST" && p === "/api/clear-history") {
     if (!verifyMutationAuth(req, res)) return;
@@ -1479,9 +1625,9 @@ export const server = createServer(async (req, res) => {
     const isActiveRow = activeRowFilter([...bridge, ...legacy]);
     let clearedCount = 0;
     for (const rec of bridge) {
-      if (isActiveRow(rec)) continue;
-      deleteBridgeSession(rec.sessionId);
-      clearedCount += 1;
+      if (isActiveRow(rec) || activeDescendants(rec.sessionId).length) continue;
+      if (!await shutdownSessionHost(rec.sessionId)) continue;
+      if (deleteBridgeSession(rec.sessionId)) { if (hosts()[rec.sessionId]) forgetSessionHost(rec.sessionId); clearedCount += 1; }
     }
     for (const rec of legacy) {
       if (isActiveRow(rec)) continue;
@@ -1490,23 +1636,18 @@ export const server = createServer(async (req, res) => {
     }
     return sendJson(res, { ok: true, clearedCount });
   }
-  if (req.method === "POST" && p === "/api/interrupt") {
-    if (!verifyMutationAuth(req, res)) return;
-    const id = (url.searchParams.get("id") || "").trim();
-    if (!id) return sendJson(res, { error: "missing id" }, 400);
-    const count = activeDescendants(id).length;
-    if (count && url.searchParams.get("confirm") !== "1") return sendJson(res, { ok: true, needsConfirm: true, descendantCount: count, message: `同时中断 ${count} 个子会话` });
-    const r = interruptSession(id);
-    return sendJson(res, r, r.ok ? 200 : 400);
-  }
   if (req.method === "POST" && p === "/api/dispatch-budget") {
-    if (!verifyMutationAuth(req, res)) return;
-    const body = await readJsonBody(req);
-    const meta = getSessionMeta(body.sessionId);
-    if (!meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
-    if (isDispatchMaster(meta)) return sendJson(res, { ok: false, error: "请选择需要追加额度的 Worker 子树" }, 400);
-    const r = addDispatchBudget(meta.rootSessionId);
-    return sendJson(res, r, r.ok ? 200 : 400);
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    try {
+      const body = await readJsonBody(req, 4096);
+      objectFields(body, ["sessionId"], "追加派发额度请求");
+      if (typeof body.sessionId !== "string" || !body.sessionId.trim()) throw new Error("sessionId 无效");
+      const meta = getSessionMeta(body.sessionId);
+      if (!meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+      if (isDispatchMaster(meta)) return sendJson(res, { ok: false, error: "请选择需要追加额度的 Worker 子树" }, 400);
+      const r = addDispatchBudget(meta.rootSessionId);
+      return sendJson(res, r, r.ok ? 200 : 400);
+    } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
   if (req.method === "POST" && p === "/api/delete") {
     if (!verifyMutationAuth(req, res)) return;
@@ -1514,12 +1655,14 @@ export const server = createServer(async (req, res) => {
     if (!id) return sendJson(res, { error: "missing id" }, 400);
     const meta = getSessionMeta(id) || findSessionByNativeId(id);
     if (meta) {
+      if (hasPendingWorktree(meta)) return sendJson(res, { ok: false, error: "请先合并或放弃工作树，再删除会话。" }, 409);
       const rec = buildSessionRecord(meta, { includeDetail: false });
       if (["queued", "running", "starting", "interrupting"].includes(rec.status)) {
         return sendJson(res, { ok: false, error: "运行中的会话不可删除，请先等待结束或手动终止。" }, 409);
       }
-      deleteBridgeSession(meta.sessionId);
-      return sendJson(res, { ok: true, deleted: meta.sessionId, legacy: false });
+      if (activeDescendants(meta.sessionId).length) return sendJson(res, { ok: false, error: "会话仍有活动子会话，请先结束子树再删除。" }, 409);
+      const result = await submitSessionCommand({ sessionId: meta.sessionId, type: "session-delete" }, { waitForDispatch: true });
+      return sendJson(res, { ...result, deleted: meta.sessionId, legacy: false }, result.ok ? 200 : 409);
     }
     const legacyMeta = loadLegacyCodexMetas().find((m) => m.sessionId === id);
     if (legacyMeta) {
@@ -1562,6 +1705,7 @@ function cleanupPidFile() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) server.listen(PORT, HOST, () => {
+  if (Object.values(hosts()).some((entry) => !entry.requestedClose || entry.status === "terminal")) ensureHostSupervisor();
   try {
     mkdirSync(dirname(MONITOR_PID_FILE), { recursive: true });
     writeFileSync(MONITOR_PID_FILE, String(process.pid) + "\n", "utf8");

@@ -27,7 +27,7 @@ function clockInZone(now, hour, minute, zone) {
 }
 
 export function parseResetTime(text, now = Date.now()) {
-  const relative = text.match(/\b(?:in|after)\s+((?:\d+(?:\.\d+)?\s*[dhms]\s*)+)/i);
+  const relative = text.match(/\b(?:in|after)\s+((?:\d+(?:\.\d+)?\s*(?:[dhm](?!s)|s)\s*)+)/i);
   if (relative) {
     let ms = 0;
     for (const [, amount, unit] of relative[1].matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/gi)) ms += Number(amount) * ({ d: 86400, h: 3600, m: 60, s: 1 }[unit.toLowerCase()]) * 1000;

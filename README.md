@@ -1,173 +1,140 @@
+<div align="center">
+
 # Clef
 
-<p>
-  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
-</p>
+**One master session, many coding agents.**<br>
+A local orchestrator, MCP server and macOS app that lets one AI session dispatch, watch and steer
+**Codex, Claude Code, Antigravity, OpenCode, pi and dsh**, with zero-token waiting.
 
-A local MCP bridge, live collaboration monitor, and native macOS app for **Codex, Claude Code, Antigravity (`agy`), OpenCode, pi, and dsh**. Clef's bridge and monitor have no external npm dependencies; install your chosen CLIs separately.
+**English** · [简体中文](README.zh-CN.md)
 
-## Execution Drivers × Model Sources
+[![Version](https://img.shields.io/badge/version-1.1.0-2563eb)](https://github.com/Pleidy/clef/releases)
+![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
+![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
+![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-16a34a)
 
-Choose these two independently:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/Pleidy/clef/releases/download/readme-assets/hub-dark.png">
+  <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/hub.png" alt="Clef board: a master session dispatching five child sessions across four CLIs" width="100%">
+</picture>
 
-- **Execution driver**: the CLI that runs tools, manages context, and resumes the session.
-- **Model source**: that CLI's local account/configuration, or a custom API Key provider saved in Clef.
+</div>
 
-For example, Claude Code can execute a task using DeepSeek's Anthropic-compatible API; OpenCode or pi can execute the same task using DeepSeek's OpenAI Chat-compatible API. A provider's **default driver** selects a compatible CLI. When several drivers match, the new-session form lets you choose; a local CLI source already identifies its driver.
+## Why Clef
 
-### Supported Drivers
-
-All six support new sessions, resume, Master orchestration, and the four Clef permission modes. Streaming below describes what Clef receives from the CLI.
-
-| Driver | Fork | Master | Terminal takeover | Streaming | Permissions |
-| --- | --- | --- | --- | --- | --- |
-| Codex | Yes | Yes | TUI | Completed blocks | All four |
-| Claude Code | No | Yes | TUI | Token deltas | All four |
-| Antigravity (`agy`) | No | Yes | Headless CLI | Token deltas | All four |
-| OpenCode | Yes | Yes | TUI | Completed blocks | All four |
-| pi | Yes | Yes | TUI | Token deltas | All four |
-| dsh · Developer Preview | No | Yes | Headless CLI | Completed blocks | All four |
-
-OpenCode, pi, and dsh appear after you enable **Settings → General → Experimental drivers** (`experimentalProviders`, default `false`). Their new-session entries, sidebar filters, settings/integration entries, and MCP provider enums follow this switch. Existing sessions remain available.
-
-dsh requires **Node.js ≥24.9** for its CLI. **Allow dsh to upload session logs** defaults to **off**; Clef explicitly disables its session-log upload and session telemetry until you opt in. It is labeled Developer Preview without an extra confirmation dialog.
-
-### Custom Providers & DeepSeek
-
-In Settings, select **+ Add API Key provider → DeepSeek** to create a draft with:
-
-- Protocol `anthropic`, Base URL `https://api.deepseek.com/anthropic`, default driver `claude`.
-- Models `deepseek-v4-pro` / `deepseek-flash`.
-- An empty API Key field: enter your own Key locally and save.
-
-Alternatively, choose `openai-chat`, Base URL `https://api.deepseek.com`, and OpenCode or pi as the default driver after enabling experimental drivers. Clef normalizes the OpenAI endpoint path. Model availability depends on your API provider/account.
-
-| Saved protocol | API | Compatible drivers |
-| --- | --- | --- |
-| `anthropic` | Anthropic Messages | Claude Code, OpenCode, pi, dsh |
-| `openai-responses` | OpenAI Responses | Codex, OpenCode, pi, dsh |
-| `openai-chat` | OpenAI Chat Completions | OpenCode, pi, dsh |
-
-A custom provider stores its protocol and `defaultDriver` separately; the selected driver must support that protocol. Legacy `openai` entries migrate automatically to `openai-responses`. Missing legacy defaults resolve to Codex for Responses and Claude for Anthropic; Chat uses the first compatible driver. API Keys stay in local settings and child environments, with environment references in generated CLI configuration. They are excluded from argv and redacted from worker logs.
-
-## Permissions: Follow Your Configuration
-
-New drivers default to **Auto**, following your configured preference. **Standard / Worker** and **Deep Thinking** are independent model/effort presets; either can plan or build and neither selects execution permissions.
-
-| Mode | Behavior |
+| | |
 | --- | --- |
-| Read-only | Read tools/commands; no Clef orchestration MCP. |
-| Accept-edits | Editing tools; shell commands follow the existing allow/deny tables. |
-| Auto | Follow the driver configuration; OpenCode/pi apply only the existing destructive-command deny table. |
-| Turbo | Fully open execution: pi loads no guard, OpenCode allows all permissions including external directories/doom loops, dsh uses `danger-full-access`. |
+| **Six executors, one interface** | Codex, Claude Code, Antigravity (`agy`), OpenCode, pi and dsh share one session model, permission modes and MCP tools. |
+| **Zero-token waiting** | Workers run detached; the master blocks on one `agent_wait` call and wakes when results are ready. |
+| **Live collaboration board** | Every round becomes a flow graph: who is doing what, for how long, at what cost, and what needs your decision. |
+| **Bring your own models** | Drive a local CLI with an Anthropic, OpenAI Responses or OpenAI Chat compatible API, or chat with it directly. |
+| **Safe parallelism** | Per-checkout write locks, FIFO queueing or Git worktrees, bounded nested dispatch and cascading interrupts. |
+| **Local, no dependencies** | Plain Node.js, a native Swift app, and all state under `~/.clef`. |
 
-Codex, Claude Code, and Antigravity retain their existing mappings. dsh maps Auto/Accept-edits to `workspace-write` and Read-only to `read-only`, with no interactive approval in headless execution. Clef adds no default system sandbox, directory allowlist, or permission ceiling. A denied operation appears in session details with **Resume with Turbo**, which resumes that session using your explicit permission choice.
+## Quick start
 
-Each driver/custom provider also offers editable, optional first-turn Guardrails. `agent_review` inherits permissions and adds an analysis instruction; choose Read-only explicitly when that is the desired execution mode.
-
-## Nested Dispatch & Workspace Coordination
-
-Each Worker dispatched directly by a Master or user is the **root of its own dispatch tree**, at depth 1. Its descendants inherit that root. General settings default to nested dispatch **on**, a budget of **16 descendants per tree**, and maximum depth **3 counted from the Master**. The root itself consumes no budget.
-
-- Descendants may dispatch distinct subtasks. Normalized prompt hashes reject an unchanged task forwarded from any ancestor, with guidance to work directly or split it differently.
-- Workers may send replies/interrupts only to their own descendants. Results flow upward through completion and `agent_wait`; a finished turn cannot keep dispatching through a leftover MCP process.
-- When the budget is exhausted, the tool returns a normal message asking the model to finish the remaining work itself. The relevant Worker node shows **Dispatched n/B**; **Add 8 slots** extends that subtree's budget.
-- Interrupting a Worker cascades through its subtree; the UI confirms the number of affected child sessions.
-
-The Master's own top-level dispatches **do not consume nested budget and are not subject to nested depth, repeated-prompt, or tree concurrency rules**. Existing `agent_batch` parallelism and workspace conflict behavior still apply. Stopping a Master does not introduce a new cascade to all its Workers.
-
-A Worker and its descendants share the tree's workspace write lock, avoiding a parent-waits-for-child deadlock. Different top-level Workers, even under the same Master, follow `workspaceConflictPolicy`: FIFO queue by default, or independent Git worktrees when configured. Non-Git directories queue. Without a conflict a session edits the checkout directly and no worktree is created; writable `agent_batch` tasks (`isolation: auto`) get their own worktree only if another session is writing to the same checkout when they launch. Master, Read-only, and analysis turns retain their existing writer-slot behavior. Descendant parallelism uses the existing `maxParallel`; excess tasks queue.
-
-Git worktrees live in `<repository>/.clef/worktrees/<name>` on `clef/<task-slug>-<short-id>` branches. Clef adds `.clef/` to the common Git directory's `info/exclude`, without changing `.gitignore`. A worktree starts from the source checkout's latest commit and preserves subdirectory mappings; uncommitted source changes stay in that checkout and produce a visible notice. Metadata records the source branch and commit. Descendants share their root Worker's worktree; top-level batch tasks get separate worktrees.
-
-Session details and hub cards offer **Merge back to <baseBranch>** and **Discard worktree**, with confirmation showing commits and changed files. Merge commits pending worktree changes first, requires the source checkout to be on its recorded branch with no uncommitted changes in affected files, and uses `git merge --no-ff`. Conflicts abort the merge and report their files. A successful merge removes the worktree and branch. Confirmed discard removes both too, losing pending changes and unmerged commits. Continuing a session recreates its worktree from the latest base branch; an existing branch/path gets a suffix. Codex, Antigravity, and dsh receive the shared Git metadata directory as an additional writable directory in their writable sandbox modes, so Workers can commit inside linked worktrees.
-
-## Hub, Split View & Settings
-
-The **hub** draws each collaboration round as a flow: numbered stages, fan-out/join connectors, parallel groups, driver colors, and running/queued/completed/confirmation states. **Needs your attention** aggregates user questions across rounds; ordinary Master confirmations use a small amber pill. Historical rounds expand into compact flows, narrow layouts stack vertically, and nested tasks appear beneath their Worker tree with budget information. Questions render as readable text and options.
-
-The sidebar uses compact two-line Master cards. Its group count equals the number of visible cards. Driver filter buttons wrap onto multiple lines, and status counts occupy a separate row.
-
-**Split view** has up to four independent live panes. Its label shows exactly the open-pane count; opening zero panes displays an empty state. Use **Split current round** or add/replace panes explicitly. Layout, maximize, and close operations preserve the other panes' content and scroll position.
-
-**Settings → General** contains the default driver, workspace conflict policy, experimental-driver switch, and nested dispatch settings. Driver tabs contain presets, permissions, authentication, and Guardrails; **MCP integrations** installs Clef into the chosen CLI. Existing Claude proxy preferences and Codex/Claude passive quota readings remain available; Antigravity also supports active quota refresh.
-
-## Requirements & Installation
-
-- macOS 13+ for the desktop app; Apple Silicon release bundles, or build from source on Intel.
-- Node.js 22.5+ for Clef; dsh's CLI needs Node.js ≥24.9.
-- At least one supported CLI installed. `CLEF_CODEX_BIN`, `CLEF_CLAUDE_BIN`, `CLEF_AGY_BIN`, `CLEF_OPENCODE_BIN`, `CLEF_PI_BIN`, and `CLEF_DSH_BIN` can select executables; new adapters also search PATH.
-
-Download an available `Clef-vX.Y.Z-macos-arm64.zip` from [GitHub Releases](https://github.com/Pleidy/clef/releases), unzip, and move `Clef.app` to `/Applications/`. For ad-hoc signed releases, use **System Settings → Privacy & Security → Open Anyway** if needed. To build and install from source:
-
-```bash
-git clone https://github.com/Pleidy/clef.git
-cd clef
-bash desktop/build.sh --install
-open -a /Applications/Clef.app
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh | sh
 ```
 
-Run `bash desktop/build.sh` without `--install` to compile only. The build reads `package.json` for the app version. Runtime settings, credentials, indexes, and logs live under `~/.clef/` (or `CLEF_HOME`), separate from the checkout and app bundle; settings containing credentials use mode 0600.
+1. Open **Clef.app** and switch on your CLIs in **Settings → 执行端** (missing ones can be installed there).
+2. In **Settings → 多端 MCP 接入**, add Clef to the CLI that will act as master.
+3. Start from **新聊天**, or ask your agent to delegate:
+   > *Use Clef to have Codex implement the order state machine while Claude Code reviews the payment design.*
 
-## MCP Tools & Daily Commands
+Requires macOS 13+ on Apple Silicon (Intel from source) and Node.js 22.13+. If Node is missing, Clef offers a
+one-click download and never upgrades it silently.
+
+## Use it from any CLI
+
+Any supported CLI can be the master. These examples come from a demo project.
+
+| Claude Code delegates in parallel | Codex asks for a cross-review | Antigravity runs a batch |
+| :---: | :---: | :---: |
+| <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/cli-claude.png" alt="Claude Code starting Codex and Antigravity workers through Clef"> | <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/cli-codex.png" alt="Codex requesting a Claude Code review through Clef"> | <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/cli-antigravity.png" alt="Antigravity running a parallel batch and merging a worktree"> |
+
+## The app
+
+| Live sessions | New chat |
+| :---: | :---: |
+| <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/live.png" alt="Live view with running child sessions and a pending question"> | <img src="https://github.com/Pleidy/clef/releases/download/readme-assets/new-chat.png" alt="New chat with the executor picker open"> |
+
+Each master session has three views: **主会话** (chat), **中控版面** (board) and **实时会话** (live). The board
+draws one round per requirement: the master's main line, one card per child turn with its CLI, state, duration and
+tokens, and pending questions you can answer in one click. It fits any pane width.
+
+## Executors and API providers
+
+| Executor | Fork | Takeover | Streaming | Notes |
+| --- | :---: | --- | --- | --- |
+| Codex | ✓ | TUI | Blocks | Fast mode |
+| Claude Code | — | TUI | Tokens | Fast mode |
+| Antigravity (`agy`) | — | Headless | Tokens | |
+| OpenCode | ✓ | TUI | Blocks | |
+| pi | ✓ | TUI | Tokens | |
+| dsh · preview | — | Headless | Blocks | Node.js 24.9+ |
+
+**API providers (服务商代理端)** add your own endpoint and key. In **CLI** mode a compatible executor runs your
+models with its full toolset; in **direct** mode Clef holds a text-only chat.
+
+| Protocol | Compatible executors |
+| --- | --- |
+| `anthropic` | Claude Code, OpenCode, pi, dsh |
+| `openai-responses` | Codex, OpenCode, pi, dsh |
+| `openai-chat` | OpenCode, pi, dsh |
+
+Masters can address a provider by saved ID or by name (`provider: "my-gateway"`). IDs match first, duplicate names
+are rejected, and errors list what is available.
+
+## Profiles and permissions
+
+- **Model profiles.** Each executor and provider has a 默认 profile plus named ones (for example 深度), fixing model,
+  effort, fast mode, permission mode and first-turn guardrails. Masters pick one with `model_profile`.
+- **Fast mode** exists only for the official Codex and Claude Code, never for API providers.
+- **Permission modes:** Read-only, Accept edits, **Auto** (default; a shared deny table blocks irreversible commands
+  such as `git reset --hard`, force pushes and `sudo`) and Turbo (fully open). Clef adds no hidden sandbox or limits.
+
+## Parallel work, safely
+
+- **Nested dispatch:** each worker is the root of its own tree, with 16 descendants and depth 3 by default.
+  Interrupts cascade through the subtree.
+- **Write locks** per checkout; a worker and its descendants share one, so parents never deadlock on children.
+- **Conflicts** queue (FIFO) or get their own Git worktree under `<repo>/.clef/worktrees/`. Merging back previews
+  commits, merges with `--no-ff` and aborts cleanly on conflicts.
+
+## MCP tools
 
 | Tool | Purpose |
 | --- | --- |
-| `agent_start` | Start/resume a detached Worker; return session/turn IDs, monitor link, and wait command. |
-| `agent_run` | Run a Worker turn synchronously and return its result. |
-| `agent_reply` | Resume a session with a follow-up or confirmation decision. |
-| `agent_review` | Deep-model analysis/review with inherited permissions. |
-| `agent_batch` | Run parallel tasks, worktree isolation, and queued slots; can resume `tasks[].session_id`. |
-| `agent_merge_worktree` | Preview commits/diff; merge into the recorded base branch after user confirmation and clean up. |
-| `agent_discard_worktree` | Preview pending changes/unmerged commits; discard the worktree and branch after confirmation. |
-| `agent_wait` | One blocking, zero-model-token wait for sessions/a batch; default 12h, maximum 24h. |
-| `agent_view` | Inspect execution steps/results on demand. |
-| `agent_list_sessions` | List managed sessions and status. |
-| `agent_name_session` | Rename a session. |
-| `agent_interrupt` | Interrupt a Worker and its subtree using each driver's signal. |
-| `agent_check_update` | Check releases; `apply: true` explicitly requests installation/restart. |
+| `agent_start` / `agent_run` | Start or resume a worker, in the background or waiting for the result. |
+| `agent_reply` | Follow up, or answer a worker's question. |
+| `agent_review` | Deep review, preferring a different executor from the caller. |
+| `agent_batch` | Parallel tasks with isolation and queueing. |
+| `agent_wait` | One blocking, zero-token wait for sessions or a batch. |
+| `agent_view` / `agent_list_sessions` | Inspect steps; list sessions, profiles and providers (no keys). |
+| `agent_resolve_waiting` | Close a question the master already handled. |
+| `agent_interrupt` | Stop a worker and its subtree. |
+| `agent_merge_worktree` / `agent_discard_worktree` | Merge or discard a worktree after confirmation. |
+| `agent_name_session` / `agent_check_update` | Rename a session; check for updates. |
 
-Writable Workers receive Clef MCP; Read-only sessions do not. Headless Workers and the new drivers use blocking waits. Interactive Claude Masters keep background-bash waiting. When a client supplies an MCP progress token, `agent_wait` sends progress every 30 seconds. Workers run detached and survive an MCP restart. Antigravity's native long-wait timeout still needs a real CLI validation.
+Keep one `run_id` per requirement so its dispatch, review, fixes and acceptance appear as one round. To register
+Clef by hand, run `node /path/to/clef/mcp/server.mjs` as an MCP server.
 
-```bash
-node monitor/launch.mjs --restart
-node cli.mjs <start|reply|batch|interrupt|list|view>
+The same engine works without MCP:
+
+```sh
+node cli.mjs start --provider codex --cwd ./repo --prompt "Add retry tests for the payment client"
+node cli.mjs reply <sessionId> --prompt "Also cover the timeout path"
+node core/wait.mjs <sessionId>:<turnId>
 ```
 
-The monitor uses `http://127.0.0.1:43917` by default; restart targets only its listening process. Use `model_tier: "deep" | "standard"` / `--model-tier` for presets. Legacy `plan/build` and `task_mode` remain readable; saved settings use `deep/standard`. `agent_wait` and `wait.mjs` accept `sessionId:turnId` for a specific turn. `run_id`, `run_title`, and `workflow_stage` group collaboration rounds.
+## Install from source
 
-## Adding a Driver
-
-Add one `.mjs` file under `adapters/` that exports a `descriptor`, `buildCommand`, and `parseStreamLine`. The registry discovers files automatically and drives settings, UI, MCP enums, and supported hooks—no central provider list to edit. The descriptor declares identity, `order` (new drivers follow 30), optional `shortLabel`, color, defaults, protocols, capabilities, success rule, interrupt signal, and auth/model/integration hooks. See [OpenCode](adapters/opencode.mjs), [pi](adapters/pi.mjs), [dsh](adapters/dsh.mjs), and [the registry test](tests/registry-selftest.mjs). A driver without `order` sorts last; optional `experimental: true` follows the General switch.
-
-## Tests & Manual Model Validation
-
-```bash
-node tests/run-regressions.mjs
+```sh
+git clone https://github.com/Pleidy/clef.git && cd clef
+bash desktop/build.sh --standalone --install
 ```
 
-The runner discovers all selftests/smoke scripts and isolates HOME, Clef state, CLI configuration, and XDG directories. Its 13 scripts include 144 frozen legacy snapshots, 256 new-driver argv/config snapshots, protocol migration, nested dispatch, UI, and MCP progress. Regressions use fake CLIs; provider JSONL fixtures marked **synthetic, awaiting real replay** came from installed CLIs talking to a local synthetic API. They do not demonstrate real-model/account compatibility.
-
-Browser smoke defaults to system Chrome. Optionally select a compatible Chrome/headless-shell binary and append a JSON array of arguments; no extra arguments are enabled by default:
-
-```bash
-CLEF_TEST_CHROME_BIN=/path/to/chrome-headless-shell \
-CLEF_TEST_CHROME_ARGS='[]' \
-node tests/run-regressions.mjs
-```
-
-Smoke screenshots and test logs stay in the printed temporary directories. For real-model validation, select the installed CLI and explicitly supply `CLEF_LIVE_API_KEY` through your local credential workflow (do not put a Key in argv, shell history, or the repository):
-
-```bash
-export CLEF_PI_BIN=/path/to/pi
-node tests/fixtures/provider-live.mjs pi anthropic https://api.deepseek.com/anthropic deepseek-flash S1
-node tests/fixtures/provider-live.mjs pi openai-chat https://api.deepseek.com deepseek-flash S3
-```
-
-Arguments are `<driver> <protocol> <baseUrl> <model> [scene]`. Replace `pi` with `opencode` or `dsh` and set the corresponding binEnv. The script creates a new HOME/XDG/state, never reads native account credentials, and redacts the explicit Key from output. S1 also checks resume/fork; S3 checks fully open file/tool execution; S4 / S4-read-only check refusal; S5 checks a deliberately invalid Key; S6 prints a CLI PID for SIGTERM; S8 exercises >60s waits with fake child Workers. Use a source/Key/model that supports Responses for `openai-responses`.
-
-The remaining real-Key, native login/takeover, dsh upload network audit, OpenCode V2, and Antigravity long-wait checks are listed in the [implementation log](docs/impl-log.md#阶段-4p2-实测--p3-opencode--p4-pi--p5-dsh). The dsh upload evidence currently covers effective configuration and local native-route requests, not a real DeepSeek network audit.
-
-## Updates & Releases
-
-Check for updates from the sidebar version, Settings → Version Updates, the macOS menus, or `agent_check_update`. Available releases support checksum/signature verification and app replacement; source installs support the existing Git update path. Release automation lives in [scripts/release.sh](scripts/release.sh) and requires a separate maintainer action; editing the version or building locally does not publish a release.
+Source builds need the Xcode Command Line Tools (`xcode-select --install`). Release archives are on the [Releases](https://github.com/Pleidy/clef/releases) page. Executables come from your
+login-shell `PATH` or `CLEF_CODEX_BIN`, `CLEF_CLAUDE_BIN`, `CLEF_AGY_BIN` and so on; state lives in `~/.clef` (`CLEF_HOME`).
+New executors are a single file in [`adapters/`](adapters/) exporting `descriptor`, `buildCommand` and `parseStreamLine`.

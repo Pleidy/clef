@@ -7,13 +7,15 @@ APP_BUNDLE="$BUILD_DIR/Clef.app"
 INSTALL_APP="/Applications/Clef.app"
 INSTALL=false
 STANDALONE=false
+UPDATE_FAVICON=false
 
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=true ;;
     --standalone) STANDALONE=true ;;
+    --update-favicon) UPDATE_FAVICON=true ;;
     *)
-      echo "Usage: bash desktop/build.sh [--install] [--standalone]" >&2
+      echo "Usage: bash desktop/build.sh [--install] [--standalone] [--update-favicon]" >&2
       exit 2
       ;;
   esac
@@ -33,7 +35,11 @@ xcrun swiftc -swift-version 5 -warnings-as-errors -O -sdk "$SDK_PATH" -target "$
 
 xcrun swiftc -swift-version 5 -warnings-as-errors -O -sdk "$SDK_PATH" -target "$TARGET_ARCH-apple-macosx13.0" -module-cache-path "$BUILD_DIR/ModuleCache" \
   "$DESKTOP_DIR/Sources/icon.swift" -o "$BUILD_DIR/draw-icon" -framework AppKit
-"$BUILD_DIR/draw-icon" "$BUILD_DIR/AppIcon.png" "$PROJECT_ROOT/monitor/favicon.png"
+if [ "$UPDATE_FAVICON" = true ] || [ ! -f "$PROJECT_ROOT/monitor/favicon.png" ]; then
+  "$BUILD_DIR/draw-icon" "$BUILD_DIR/AppIcon.png" "$PROJECT_ROOT/monitor/favicon.png"
+else
+  "$BUILD_DIR/draw-icon" "$BUILD_DIR/AppIcon.png"
+fi
 
 for SIZE in 16 32 128 256 512; do
   sips -z "$SIZE" "$SIZE" "$BUILD_DIR/AppIcon.png" --out "$BUILD_DIR/AppIcon.iconset/icon_${SIZE}x${SIZE}.png" >/dev/null
