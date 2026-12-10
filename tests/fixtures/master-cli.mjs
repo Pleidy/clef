@@ -16,7 +16,7 @@ export async function runMasterFixture({ provider, args, finish }) {
     const entry = patches.flatMap((item) => item.insert || [item]).find((item) => item.id === "clef-mcp");
     identity = entry.config.env;
   } else if (provider === "pi") {
-    const pluginUrl = new URL("../../adapters/pi/clef-mcp.ts", import.meta.url);
+    const pluginUrl = new URL("../../adapters/pi/clef-mcp.js", import.meta.url);
     const { default: plugin } = await import(pluginUrl.href);
     plugin({ registerMcpServer(name, config) { assert.equal(name, "clef"); identity = config.env; } });
   }

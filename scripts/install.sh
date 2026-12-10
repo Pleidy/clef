@@ -14,6 +14,7 @@ fi
 stage=$(mktemp -d "$destination/.clef-install.XXXXXX")
 old_app="$destination/.Clef.app.old-$$"
 installed=false
+old_mode=
 remove_install_dir() {
   chmod -R u+rwX "$1" 2>/dev/null || true
   rm -r "$1" 2>/dev/null || true
@@ -23,6 +24,13 @@ cleanup() {
   trap - EXIT
   if [ "$installed" = false ] && [ -e "$old_app" ] && [ ! -e "$destination/Clef.app" ]; then
     mv "$old_app" "$destination/Clef.app" || echo "恢复旧版本失败，旧包位于 $old_app" >&2
+  fi
+  if [ -n "$old_mode" ]; then
+    if [ -d "$old_app" ]; then
+      chmod "$old_mode" "$old_app" || echo "恢复旧版本权限失败：$old_app" >&2
+    elif [ "$installed" = false ] && [ -d "$destination/Clef.app" ]; then
+      chmod "$old_mode" "$destination/Clef.app" || echo "恢复旧版本权限失败：$destination/Clef.app" >&2
+    fi
   fi
   remove_install_dir "$stage"
   exit "$status"
@@ -49,7 +57,16 @@ if pgrep -x Clef >/dev/null 2>&1; then
   echo "Clef 正在运行，请先退出 Clef 后重新安装。" >&2
   exit 1
 fi
-if [ -e "$destination/Clef.app" ]; then mv "$destination/Clef.app" "$old_app"; fi
+current_app="$destination/Clef.app"
+if [ -e "$current_app" ]; then
+  # macOS can require write access on a directory being renamed. Keep its
+  # original mode for rollback and leave symlink targets alone.
+  if [ -d "$current_app" ] && [ ! -L "$current_app" ] && [ ! -w "$current_app" ]; then
+    original_mode=$(stat -f '%Lp' "$current_app")
+    if chmod u+w "$current_app" 2>/dev/null; then old_mode=$original_mode; fi
+  fi
+  mv "$current_app" "$old_app"
+fi
 mv "$stage/extracted/Clef.app" "$destination/Clef.app"
 installed=true
 if [ -e "$old_app" ]; then remove_install_dir "$old_app"; fi

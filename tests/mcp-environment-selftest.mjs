@@ -15,7 +15,7 @@ const store=await import('../core/store.mjs'), runtime=await import('../core/ses
 const {clefMcpEnv,atomicWriteJson}=await import('../core/store-base.mjs');
 const {getAdapter}=await import('../adapters/index.mjs');
 const {persistentCommand}=await import('../core/session-protocols.mjs'),{AcpTransport}=await import('../core/session-protocols-extra.mjs');
-const {default:piMcp}=await import('../adapters/pi/clef-mcp.ts');
+const {default:piMcp}=await import('../adapters/pi/clef-mcp.js');
 const providers=['codex','claude','opencode','antigravity','pi','dsh'];store.writeSettings({providers:Object.fromEntries(providers.map(id=>[id,{enabled:true}]))});
 const work=join(root,'work');mkdirSync(work);const clients=[],report={passed:false,providers:{}};
 const picked=(env)=>Object.fromEntries(Object.entries(env).filter(([,value])=>typeof value==='string'&&value!==''));

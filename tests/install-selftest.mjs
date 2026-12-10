@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -40,23 +40,24 @@ if(name==='mv') {
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 for (const tool of ["uname", "curl", "ditto", "codesign", "pgrep", "mv"]) writeFileSync(join(bin, tool), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(mock)} ${quote(tool)} "$@"\n`, { mode: 0o700 });
 const run = promisify(execFile);
-for (const mode of ["fresh", "replace", "signature", "rollback", "running", "fallback", "badtag", "readonly", "interrupted"]) {
+for (const mode of ["fresh", "replace", "signature", "rollback", "running", "fallback", "badtag", "readonly", "readonly-rollback", "interrupted"]) {
   const home = join(root, mode); mkdirSync(home);
   const destination = join(home, mode === "fallback" ? "Applications" : "SystemApplications");
   const system = mode === "fallback" ? join(home, "unavailable/Applications") : destination;
   mkdirSync(destination);
   const app = join(destination, "Clef.app"), existing = mode !== "fresh";
   if (existing) { mkdirSync(app); writeFileSync(join(app, "old-only"), "old"); }
-  if (mode === "readonly") { const { chmodSync } = await import("node:fs"); chmodSync(join(app, "old-only"), 0o400); chmodSync(app, 0o500); }
-  const failed = ["signature", "rollback", "running", "badtag", "interrupted"].includes(mode);
+  if (mode === "readonly" || mode === "readonly-rollback") { const { chmodSync } = await import("node:fs"); chmodSync(join(app, "old-only"), 0o400); chmodSync(app, 0o500); }
+  const failed = ["signature", "rollback", "readonly-rollback", "running", "badtag", "interrupted"].includes(mode);
   const env = { ...process.env, HOME: home, PATH: bin + ":/usr/bin:/bin", FIXTURE_APPLICATIONS: system,
-    FIXTURE_BAD_SIGNATURE: mode === "signature" ? "1" : "0", FIXTURE_FAIL_MOVE: mode === "rollback" ? "1" : "0", FIXTURE_RUNNING: mode === "running" ? "1" : "0",
+    FIXTURE_BAD_SIGNATURE: mode === "signature" ? "1" : "0", FIXTURE_FAIL_MOVE: ["rollback", "readonly-rollback"].includes(mode) ? "1" : "0", FIXTURE_RUNNING: mode === "running" ? "1" : "0",
     FIXTURE_RELEASE_TAG: mode === "badtag" ? "releases" : "v1.1.0", FIXTURE_INTERRUPT: mode === "interrupted" ? "1" : "0" };
   let failure;
   try { await run("/bin/sh", [script], { env, timeout: 15_000 }); } catch (error) { failure = error; }
   assert.equal(Boolean(failure), failed, `${mode}: ${failure?.stderr || ""}`);
   assert.equal(existsSync(join(app, "old-only")), failed && mode !== "interrupted", mode);
   assert.equal(existsSync(join(app, "new-file")), !failed || mode === "interrupted", mode);
+  if (mode === "readonly-rollback") assert.equal(statSync(app).mode & 0o777, 0o500, "restore read-only bundle mode after failed replacement");
   if (mode === "interrupted") {
     const old = readdirSync(destination).find((name) => name.startsWith(".Clef.app.old-"));
     assert(old && existsSync(join(destination, old, "old-only")), "interrupt preserves the old package beside the new one, never inside it");

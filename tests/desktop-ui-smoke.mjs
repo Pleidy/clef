@@ -73,7 +73,7 @@ try {
   await new Promise((r) => server.listen(port, "127.0.0.1", r));
   const profile = mkdtempSync(join(tmpdir(), "agent-bridge-ui-"));
   // macOS Chrome needs the login HOME; its profile and every Clef/CLI path stay temporary.
-  chrome = spawn(chromePath, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--single-process", "--in-process-gpu", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { env: { ...process.env, HOME: chromeHome }, stdio: ["ignore", "ignore", "pipe"] });
+  chrome = spawn(chromePath, ["--headless=new", "--use-mock-keychain", "--password-store=basic", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", ...JSON.parse(process.env.CLEF_TEST_CHROME_ARGS || "[]"), `--user-data-dir=${profile}`, "about:blank"], { env: { ...process.env, HOME: chromeHome }, stdio: ["ignore", "ignore", "pipe"] });
   let chromeErrors = "";
   chrome.stderr.on("data", (b) => { chromeErrors = (chromeErrors + b).slice(-8000); });
   const activePort = join(profile, "DevToolsActivePort");
