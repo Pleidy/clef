@@ -19,6 +19,7 @@ import { APP_ROOT, STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, en
 import { execGit } from "../core/git.mjs";
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
+import { claudeProxyEnv } from "../core/proxy-guard.mjs";
 import { addUsage } from "../core/usage-math.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseClaudeQuota } from "../core/quota-events.mjs";
@@ -73,6 +74,7 @@ export function buildCommand({
   authMode = "native_env",
   customProvider,
   proxyEnv = {},
+  cliEnv = process.env,
   model = "",
   effort = "", fast = false, allowMasterOrchestration = true,
   role = "worker",
@@ -80,7 +82,7 @@ export function buildCommand({
   clefInstructions = "",
 }) {
   ensureDirs();
-  const bin = resolveClaudeBin();
+  const bin = resolveClaudeBin({ env: cliEnv });
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   const isMaster = allowMasterOrchestration && role === "master";
   const isWorkerMcp = allowMasterOrchestration && role === "worker";
@@ -116,8 +118,7 @@ export function buildCommand({
       apiKeyHelper: "/usr/bin/printenv AGENT_BRIDGE_CUSTOM_API_KEY",
     }));
   } else if (authMode === "oauth") {
-    const oauthBase = JSON.parse(CLAUDE_OAUTH_SETTINGS);
-    args.push("--settings", JSON.stringify({ ...oauthBase, env: { ...oauthBase.env, ...proxyEnv } }));
+    args.push("--settings", oauthSettings(proxyEnv));
   }
   else if (Object.keys(proxyEnv).length) args.push("--settings", JSON.stringify({ env: proxyEnv }));
 
@@ -312,17 +313,32 @@ export function takeoverCommand(nativeSessionId, cwd) {
 const AUTH_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
+function oauthSettings(proxyEnv) {
+  const settings = JSON.parse(CLAUDE_OAUTH_SETTINGS);
+  return JSON.stringify({ ...settings, env: { ...settings.env, ...proxyEnv } });
+}
+
+function isolateClaudeAuth(env, oauth) {
+  for (const key of AUTH_ENV) delete env[key];
+  if (oauth) env.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+}
+
+function isClaudeOAuth(status) {
+  return status?.loggedIn === true && !status.apiKeySource &&
+    (!status.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod));
+}
+
 export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, run }) {
   if ((job.role === "worker" || job.headless) && resolvePermissionMode(job) !== "read-only") childEnv.MCP_TOOL_TIMEOUT = "43200000";
   let proxyEnv = {};
   const oauth = !custom && profile.authMode === "oauth";
   {
-    if (custom || oauth) for (const key of AUTH_ENV) delete childEnv[key];
+    if (custom || oauth) isolateClaudeAuth(childEnv, oauth);
     if (custom) {
       childEnv.ANTHROPIC_BASE_URL = custom.baseUrl;
       childEnv.ANTHROPIC_AUTH_TOKEN = custom.apiKey;
       childEnv.ANTHROPIC_API_KEY = "";
-    } else if (oauth) childEnv.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+    }
     const guard = await proxyCheck(profile.proxyGuard);
     proxyEnv = guard.env;
     Object.assign(childEnv, proxyEnv);
@@ -335,8 +351,7 @@ export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, r
         { cwd: cmdSpec.cwd, env: childEnv, timeout: 10_000, maxBuffer: 128 * 1024, encoding: "utf8" });
       status = JSON.parse(stdout);
     } catch {}
-    const validOAuthMethod = !status?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod);
-    if (status?.loggedIn !== true || status?.apiKeySource || !validOAuthMethod) {
+    if (!isClaudeOAuth(status)) {
       throw new Error("本机尚未登录官方 Claude OAuth，请先在终端运行 claude auth login 后重试");
     }
   }
@@ -356,29 +371,25 @@ export function normalizeUsage(raw) {
 function extractHost(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
   try {
-    return new URL(rawUrl.trim()).host || "";
+    const url = new URL(rawUrl.trim());
+    return ["http:", "https:"].includes(url.protocol) ? url.host : "";
   } catch {
     return "";
   }
 }
 
-function readClaudeRelayHint(home) {
-  try {
-    const file = join(home, ".claude", "settings.json");
-    if (!existsSync(file)) return { relayHost: "", hasRelayCreds: false };
-    const cfg = JSON.parse(readFileSync(file, "utf8"));
-    const env = cfg?.env && typeof cfg.env === "object" ? cfg.env : {};
-    const baseUrl = typeof env.ANTHROPIC_BASE_URL === "string" ? env.ANTHROPIC_BASE_URL.trim() : "";
-    const host = extractHost(baseUrl);
-    const isThirdPartyHost = Boolean(host && host !== "api.anthropic.com");
-    const hasRelayCreds = Boolean(
-      (typeof env.ANTHROPIC_AUTH_TOKEN === "string" && env.ANTHROPIC_AUTH_TOKEN.trim()) ||
-      (typeof env.ANTHROPIC_API_KEY === "string" && env.ANTHROPIC_API_KEY.trim())
-    );
-    return { relayHost: isThirdPartyHost ? host : "", hasRelayCreds };
-  } catch {
-    return { relayHost: "", hasRelayCreds: false };
-  }
+function nativeClaudeConfig(home, env) {
+  let settings = {};
+  try { settings = JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") return { invalid: true }; }
+  const effective = { ...env, ...settings?.env };
+  const host = extractHost(effective.ANTHROPIC_BASE_URL);
+  const credentials = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"]
+    .some((key) => typeof effective[key] === "string" && effective[key].trim());
+  const cloud = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+    .some((key) => /^(?:1|true)$/i.test(effective[key] || ""));
+  return { relayHost: host && host !== "api.anthropic.com" ? host : "", credentials: credentials || Boolean(settings?.apiKeyHelper?.trim?.()) || cloud };
 }
 
 function sanitizeHttpProxyUrl(raw, desktop = false) {
@@ -422,112 +433,43 @@ const CLAUDE_STRIP_ENV = [
 ];
 
 export async function authProbe({ home, run, settingsReader, env }) {
+  const profile = settingsReader().providers?.claude || {};
+  const oauthOnly = profile.authMode === "oauth";
   const bin = resolveClaudeBin({ env, home });
-  const settings = settingsReader();
-  const claudeCfg = settings.providers?.claude || {};
-  const { relayHost, hasRelayCreds } = readClaudeRelayHint(home);
-  const loginCommand = buildClaudeOAuthLoginCommand(claudeCfg.proxyGuard);
-
-  const cleanEnv = { ...env };
-  for (const key of CLAUDE_STRIP_ENV) delete cleanEnv[key];
-  cleanEnv.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-
-  let oauthStatus = null;
-  let missing = false;
-  let probeUnknown = false;
+  const base = { provider: "claude", installed: true, loggedIn: false, oauthLoggedIn: false, method: "none",
+    canAuthorize: true, loginCommand: buildClaudeOAuthLoginCommand(profile.proxyGuard), loginLabel: "发起官方 OAuth 授权" };
+  const childEnv = { ...env };
+  const proxyEnv = claudeProxyEnv(profile.proxyGuard);
+  const args = [];
+  if (oauthOnly) {
+    isolateClaudeAuth(childEnv, true);
+    args.push("--settings", oauthSettings(proxyEnv));
+  } else if (Object.keys(proxyEnv).length) args.push("--settings", JSON.stringify({ env: proxyEnv }));
+  Object.assign(childEnv, proxyEnv);
+  let result;
   try {
-    const { stdout = "" } = await run(bin, ["--settings", CLAUDE_OAUTH_SETTINGS, "auth", "status"], {
-      env: cleanEnv,
-      timeout: 10_000,
-      maxBuffer: 128 * 1024,
-      encoding: "utf8",
-    });
-    oauthStatus = JSON.parse(stdout);
-  } catch (err) {
-    if (err?.code === "ENOENT") missing = true;
-    else if (err?.stdout) {
-      try { oauthStatus = JSON.parse(err.stdout); } catch {}
-    }
-    probeUnknown = !missing && !oauthStatus;
+    result = await run(bin, [...args, "auth", "status"], { env: childEnv, cwd: home, timeout: 10_000, maxBuffer: 128 * 1024, encoding: "utf8" });
+  } catch (error) {
+    if (error.code === "ENOENT") return { ...base, status: "missing", installed: false, canAuthorize: false, summary: "未安装 Claude Code CLI" };
+    result = error;
   }
-
-  if (missing) {
-    return {
-      provider: "claude",
-      installed: false,
-      loggedIn: false,
-      oauthLoggedIn: false,
-      relayHost,
-      status: "missing",
-      method: "none",
-      summary: "未安装 Claude Code CLI",
-      detail: "请先安装 claude CLI 后再刷新检测。",
-      loginCommand,
-      loginLabel: "发起官方 OAuth 授权",
-      canAuthorize: false,
-    };
+  let status;
+  try { status = JSON.parse(result.stdout); } catch {}
+  const oauth = isClaudeOAuth(status);
+  if (!oauthOnly) {
+    const local = nativeClaudeConfig(home, childEnv);
+    if (local.relayHost) return { ...base, method: "relay", relayHost: local.relayHost, status: "ok",
+      summary: "已配置中转", detail: "沿用 Claude Code 的本机中转，连接由实际请求验证。" };
+    if (!oauth && (local.credentials || status?.loggedIn === true)) return { ...base, method: "native_env", status: "ok",
+      summary: "已配置本机认证", detail: "Claude Code 将使用当前环境、凭据助手或云服务商配置。" };
+    if (local.invalid && !oauth) return { ...base, status: "warn", summary: "Claude Code 本机配置暂无法解析" };
   }
-
-  const validOAuthMethod = !oauthStatus?.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(oauthStatus.authMethod);
-  const oauthLoggedIn = oauthStatus?.loggedIn === true && !oauthStatus?.apiKeySource && validOAuthMethod;
-  const authMode = claudeCfg.authMode === "oauth" ? "oauth" : "native_env";
-
-  if (oauthLoggedIn) {
-    const usingRelay = authMode !== "oauth" && (relayHost || hasRelayCreds);
-    return {
-      provider: "claude",
-      installed: true,
-      loggedIn: true,
-      oauthLoggedIn: true,
-      relayHost,
-      status: usingRelay ? "warn" : "ok",
-      method: "oauth",
-      summary: usingRelay ? "官方 OAuth 已就绪（当前仍为环境配置模式）" : "已授权（官方 OAuth 订阅）",
-      detail: usingRelay
-        ? `已检测到本机官方 OAuth 登录态，但当前模式沿用 ~/.claude/settings.json（${relayHost || "中转凭据"}）。建议在下方切换为「官方 OAuth 订阅」。`
-        : "使用官方订阅 OAuth 凭据，启动时自动屏蔽中转环境变量。",
-      loginCommand,
-      loginLabel: "重新授权",
-      canAuthorize: true,
-    };
-  }
-
-  if (authMode !== "oauth" && (relayHost || hasRelayCreds)) {
-    return {
-      provider: "claude",
-      installed: true,
-      loggedIn: false,
-      oauthLoggedIn: false,
-      relayHost,
-      status: "warn",
-      method: "relay_env",
-      summary: "检测到中转环境变量覆盖，官方 OAuth 尚未授权",
-      detail: `当前 ~/.claude/settings.json 指向 ${relayHost || "第三方 API 凭据"}。点击右侧按钮将自动隔离中转并拉起官方浏览器授权，不修改你的原配置文件。`,
-      loginCommand,
-      loginLabel: "发起官方 OAuth 授权",
-      canAuthorize: true,
-    };
-  }
-
-  if (authMode !== "oauth" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((key) => env[key])) {
-    return { provider: "claude", installed: true, loggedIn: true, status: "ok", method: "native_env", summary: "本机环境认证已配置", detail: "CLI 将使用本机环境中的认证配置；未远端校验密钥。", canAuthorize: true, loginCommand, loginLabel: "发起官方 OAuth 授权" };
-  }
-  return {
-    provider: "claude",
-    installed: true,
-    loggedIn: false,
-    oauthLoggedIn: false,
-    relayHost: "",
-    status: probeUnknown ? "warn" : "unauthenticated",
-    method: "none",
-    summary: probeUnknown ? "Claude Code 授权暂未确认" : "尚未授权 Claude Code CLI",
-    detail: probeUnknown ? "授权探测失败或超时，请重新检测。" : "无需安装 Claude 桌面版，点击右侧按钮将拉起浏览器完成官方 OAuth 登录。",
-    loginCommand,
-    loginLabel: "发起官方 OAuth 授权",
-    canAuthorize: true,
-  };
+  if (oauth) return { ...base, status: "ok", loggedIn: true, oauthLoggedIn: true, method: "oauth",
+    summary: "已授权（官方 OAuth 订阅）", detail: "Claude Code 已确认本机账号登录。", loginLabel: "重新授权" };
+  return { ...base, status: status ? "unauthenticated" : "warn",
+    summary: status ? "尚未授权 Claude Code CLI" : "Claude Code 认证状态暂未确认",
+    detail: oauthOnly ? "当前选择了官方 OAuth 订阅。" : "当前使用本机 CLI 配置，可在终端运行 claude auth status 核对。" };
 }
-
 
 async function readClaudeModelCatalogCache(home, item, validModel) {
   const dir = join(home, ".claude/cache/model-catalog");

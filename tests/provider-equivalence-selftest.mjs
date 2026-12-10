@@ -19,6 +19,7 @@ writeFileSync(join(root, ".codex/config.toml"), "[mcp_servers.clef]\n[mcp_server
 const registry = await import("../adapters/index.mjs");
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
 const { normalizeUsage, addUsage } = await import("../core/usage.mjs");
+const agyCapabilities = (await import("../adapters/antigravity.mjs")).checkAgyVersion().capabilities;
 const nestedFixture = new URL("./fixtures/provider-equivalence-nested.json", import.meta.url);
 const { APP_ROOT } = await import("../core/store-base.mjs");
 const actual = {};
@@ -41,7 +42,7 @@ for (const provider of ["codex", "claude", "antigravity"]) {
           const custom = { id: "fixture-provider", protocol: provider === "codex" ? "openai-responses" : "anthropic", baseUrl: "https://fixture.invalid", apiKey: "fixture-key" };
           const settings = { providers: { claude: { authMode: auth === "oauth" ? "oauth" : "native_env", proxyGuard: { enabled: false } } }, customProviders: [custom] };
           const result = await prepareWorkerCommand(registry.getAdapter(provider), {
-            provider, permissionMode, readOnly: permissionMode === "read-only", mode, role, cwd: root, prompt: "fixture prompt", title: "fixture title",
+            provider, capabilities: agyCapabilities, permissionMode, readOnly: permissionMode === "read-only", mode, role, cwd: root, prompt: "fixture prompt", title: "fixture title",
             nativeSessionId: "fixture-session", model: "fixture-model", effort: "high", allowMcp: ["fixture", "clef"],
             customProviderId: auth === "custom" ? custom.id : "",
           }, {

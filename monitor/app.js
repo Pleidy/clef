@@ -3093,7 +3093,7 @@
   function renderInstallGuideHtml(provider, inline = false) {
     const info = providerInfo(provider), install = info?.install, auth = state.cliAuth?.[provider];
     if (!install) return "";
-    const status = ({ missing: "未安装", "version-unmet": "版本不满足", unauthenticated: "未登录/未配置认证", ok: "可用", warn: "暂未确认" })[auth?.status] || "正在检测";
+    const status = ({ missing: "未安装", "version-unmet": "版本不满足", unauthenticated: "未登录/未配置认证", ok: configuredAuthLabel(auth, "可用"), warn: "暂未确认" })[auth?.status] || "正在检测";
     const command = (label, text) => `<div class="install-command"><span>${esc(label)}</span><code>${esc(text)}</code><button type="button" class="copy-btn" data-action="copy" data-text="${esc(text)}">复制</button></div>`;
     const body = `<div class="install-status">${esc(status)}${auth?.version ? ` · CLI ${esc(auth.version)}` : ""} · 已测试 ${esc(install.testedVersion)}</div>
       <ul class="install-requirements">${(auth?.requirements || []).map((entry) => `<li>${entry.ok === true ? "✓" : entry.ok === false ? "✗" : "·"} ${esc(entry.label)}</li>`).join("")}${install.requirements.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>
@@ -3684,6 +3684,10 @@
     const parts = (value) => String(value).split(/[.-]/).slice(0, 3).map(Number), x = parts(a), y = parts(b);
     return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (a.includes("-") ? b.includes("-") ? 0 : -1 : b.includes("-") ? 1 : 0);
   }
+  function configuredAuthLabel(auth, fallback) {
+    if (auth?.method === "relay") return "已配置中转";
+    return ["api_key", "native_env"].includes(auth?.method) ? "已配置认证" : fallback;
+  }
   function renderCliOverview() {
     const table = $("settings-cli-table"), ids = settingsProviderIds();
     if (!table) return;
@@ -3697,7 +3701,7 @@
       const task = state.cliTasks.filter((item) => item.provider === id && !item.completedAtMs).at(-1), checking = state.cliChecking.has(id), busy = checking || Boolean(task);
       const status = checking ? "checking" : task ? task.action === "update" ? "updating" : "installing" : auth?.status || "unknown";
       const dependency = cliDependencyUnmet(auth);
-      const label = task?.state === "checking" || task?.phase === "checking" ? "重新检测中…" : ({ checking: "检测中…", updating: "更新中…", installing: "安装中…", ok: "已授权", unauthenticated: "未登录", missing: "未安装", "version-unmet": dependency ? "Node 版本过低" : "CLI 版本过低", warn: "暂未确认", unknown: "尚未检测" })[status];
+      const label = task?.state === "checking" || task?.phase === "checking" ? "重新检测中…" : ({ checking: "检测中…", updating: "更新中…", installing: "安装中…", ok: configuredAuthLabel(auth, "已授权"), unauthenticated: "未登录", missing: "未安装", "version-unmet": dependency ? "Node 版本过低" : "CLI 版本过低", warn: "暂未确认", unknown: "尚未检测" })[status];
       const tone = status === "ok" ? "good" : busy ? "busy" : ["unauthenticated", "warn", "version-unmet"].includes(status) ? "warn" : "";
       const latest = state.cliLatest[id], matchingSource = !latest?.source || latest.source === auth?.installSource;
       const newer = matchingSource && latest?.version && auth?.version && compareCliVersions(latest.version, auth.version) > 0;
@@ -3929,7 +3933,7 @@
   function renderUpdaterBadges() {
     const u = state.updater;
     const hasUpdate = Boolean(u?.hasUpdate);
-    const curVer = u?.currentVersion || "1.1.0";
+    const curVer = u?.currentVersion || "1.1.1";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
     const navBadge = $("snav-update-badge");
     if (navBadge) {
@@ -3988,7 +3992,7 @@
         <div>
           <div class="scard-title">版本与自动更新</div>
           <div class="updater-ver-row">
-            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.0")}</span>
+            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.1")}</span>
             ${u.hasUpdate
               ? `<span class="updater-ver-pill is-new">可更新至 v${esc(u.latestVersion)}</span>`
               : `<span>${u.latestVersion ? `已是最新（v${esc(u.latestVersion)}）` : "尚未发布远端 Release"}</span>`}

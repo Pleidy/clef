@@ -59,9 +59,10 @@ try {
   await launch(); const changed = await health();
   assert.notEqual(changed.pid, current.pid); assert.notEqual(changed.fingerprint, current.fingerprint); current = changed;
   const pkg = JSON.parse(readFileSync(join(root, "package.json")));
-  pkg.version = "1.1.1"; writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
+  const [major, minor, patch] = pkg.version.split(".").map(Number);
+  pkg.version = `${major}.${minor}.${patch + 1}`; writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
   await launch(); const upgraded = await health();
-  assert.notEqual(upgraded.pid, current.pid); assert.equal(upgraded.version, "1.1.1"); current = upgraded;
+  assert.notEqual(upgraded.pid, current.pid); assert.equal(upgraded.version, pkg.version); current = upgraded;
   assert.doesNotThrow(() => process.kill(worker.pid, 0));
   console.log(`PASS monitor: reuse matching service; restart changed fingerprint/version; detached worker survives; ${fixtureProcesses ? "sandbox fixture ps/lsof" : "real ps/lsof"}`);
 } finally {

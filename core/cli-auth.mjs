@@ -15,7 +15,7 @@ import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/ind
 import { readSettings, STATE_DIR, atomicWriteJson, readJsonSafe, withDirLock } from "./store.mjs";
 import { quotaReader } from "./quota.mjs";
 import { probeInstallation } from "./cli-install.mjs";
-import { loginShellEnv, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
+import { cliExecutionEnv, loginShellEnv, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
 
 const runAsync = promisify(execFile);
 const authProviders = () => PROVIDER_IDS.filter((id) => getDescriptor(id).authProbe);
@@ -56,9 +56,10 @@ export function createCliAuth({
           try { return await run(bin, args, { ...options, timeout: Math.max(options.timeout ?? 0, PROBE_TIMEOUT_MS) }); }
           catch (error) { if (probeTimedOut(error)) timedOut = true; throw error; }
         };
-        const installation = await probeInstallation(descriptor, { run: probeRun, env, home });
+        const executionEnv = cliExecutionEnv(env);
+        const installation = await probeInstallation(descriptor, { run: probeRun, env: executionEnv, home });
         const data = ["missing", "version-unmet"].includes(installation.status) || timedOut ? installation : {
-          ...installation, ...await descriptor.authProbe({ home, run: probeRun, settingsReader, ensureCodexHome, env, now, stateDir, previousOk, installation }),
+          ...installation, ...await descriptor.authProbe({ home, run: probeRun, settingsReader, ensureCodexHome, env: executionEnv, now, stateDir, previousOk, installation }),
         };
         if (timedOut) data.summary = "检测超时，可重试";
         if (shellError && data.status === "missing") Object.assign(data, { status: "warn", summary: shellError.message });
@@ -78,7 +79,7 @@ export function createCliAuth({
       const targets = provider ? [provider] : (all ? PROVIDER_IDS : visibleProviderIds(settingsReader())).filter((id) => getDescriptor(id).authProbe);
       const entries = await Promise.all(targets.map(async (key) => [key, await probeOne(key, force, shellError)]));
       const records = quota.inspect({ force });
-      return { auth: Object.fromEntries(entries.map(([key, data]) => [key, { ...data, quotas: records.filter((r) => r.provider === key) }])), quotas: records, checkedAtMs: now() };
+      return { auth: Object.fromEntries(entries.map(([key, data]) => [key, { ...data, quotas: ["relay", "native_env", "api_key"].includes(data.method) ? [] : records.filter((r) => r.provider === key) }])), quotas: records, checkedAtMs: now() };
     },
     clearCache(provider = "") {
       provider ? cache.delete(provider) : cache.clear();

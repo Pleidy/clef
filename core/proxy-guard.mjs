@@ -36,6 +36,12 @@ export function checkProxyTcp(url, timeoutMs = 1800) {
   });
 }
 
+export function claudeProxyEnv(guard) {
+  if (!guard?.enabled) return {};
+  return { HTTP_PROXY: guard.proxyUrl, http_proxy: guard.proxyUrl, HTTPS_PROXY: guard.proxyUrl, https_proxy: guard.proxyUrl,
+    NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1" };
+}
+
 export function createProxyGuard({ tcpCheck = checkProxyTcp, run = execFileAsync, now = Date.now } = {}) {
   const cache = new Map();
   return async function checkClaudeProxyGuard(input, { testRegion = false } = {}) {
@@ -63,10 +69,7 @@ export function createProxyGuard({ tcpCheck = checkProxyTcp, run = execFileAsync
         throw new Error(`Claude 代理出口地区 ${region} 不符合地区门禁，已拒绝启动`);
       }
     }
-    return { ok: true, enabled: true, region, env: {
-      HTTP_PROXY: guard.proxyUrl, http_proxy: guard.proxyUrl, HTTPS_PROXY: guard.proxyUrl, https_proxy: guard.proxyUrl,
-      NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1",
-    } };
+    return { ok: true, enabled: true, region, env: claudeProxyEnv(guard) };
   };
 }
 

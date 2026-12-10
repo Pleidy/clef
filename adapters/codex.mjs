@@ -10,26 +10,28 @@ import {
   chmodSync, writeFileSync, copyFileSync,
   closeSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
+  readlinkSync,
+  renameSync,
   readFileSync,
   readSync,
   statSync,
   symlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
+import { parse as parseToml } from "./vendor/smol-toml-1.9.1/parse.js";
+import { createHash, randomUUID } from "node:crypto";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { APP_ROOT, normalizeProviderBaseUrl, configWritePath, clefMcpEnv } from "../core/store-base.mjs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BRIDGE_ROOT, truncateText } from "../core/store-base.mjs";
 import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { observeQuota, parseCodexQuota } from "../core/quota-events.mjs";
 
-const USER_CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
+const userCodexHome = (env = process.env, home = homedir()) => env.CODEX_HOME || join(home, ".codex");
 export const BRIDGE_CODEX_HOME = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
 export const API_KEY_CODEX_HOME = join(BRIDGE_CODEX_HOME, "api-key");
 export function tomlString(value) {
@@ -56,18 +58,22 @@ export const DEFAULT_CODEX_SANDBOX = "workspace-write";
  * auth.json and config.toml via symlinks, keeping state_5.sqlite, sessions/,
  * hooks, and writer locks completely separate from Codex Desktop (~/.codex/).
  */
-export function ensureBridgeCodexHome() {
+export function ensureBridgeCodexHome(env = process.env, home = homedir()) {
   mkdirSync(BRIDGE_CODEX_HOME, { recursive: true });
+  const source = userCodexHome(env, home);
+  if ([BRIDGE_CODEX_HOME, API_KEY_CODEX_HOME].some((path) => resolve(source) === resolve(path))) return BRIDGE_CODEX_HOME;
   for (const name of ["auth.json", "config.toml"]) {
-    const src = join(USER_CODEX_HOME, name);
-    const dst = join(BRIDGE_CODEX_HOME, name);
-    if (!existsSync(src)) continue;
+    const src = resolve(source, name), dst = join(BRIDGE_CODEX_HOME, name);
     try {
-      lstatSync(dst);
-    } catch {
-      try {
-        symlinkSync(src, dst);
-      } catch {}
+      const current = readlinkSync(dst);
+      if (resolve(dirname(dst), current) !== src) {
+        const temporary = `${dst}.${randomUUID()}`;
+        symlinkSync(src, temporary);
+        renameSync(temporary, dst);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT" || !existsSync(src)) continue;
+      try { symlinkSync(src, dst); } catch (race) { if (race.code !== "EEXIST") throw race; }
     }
   }
   return BRIDGE_CODEX_HOME;
@@ -75,9 +81,11 @@ export function ensureBridgeCodexHome() {
 
 /** API providers inherit portable configuration, MCPs and skills, never ChatGPT
  * credentials or the account's connector cache. Keep the official home intact. */
-export function ensureApiKeyCodexHome(nativeSessionId = "") {
+export function ensureApiKeyCodexHome(nativeSessionId = "", env = process.env) {
+  ensureBridgeCodexHome(env);
+  const nativeHome = userCodexHome(env);
   mkdirSync(API_KEY_CODEX_HOME, { recursive: true, mode: 0o700 });
-  const source = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => existsSync(join(home, "config.toml")));
+  const source = [BRIDGE_CODEX_HOME, nativeHome].find((home) => existsSync(join(home, "config.toml")));
   const config = source ? readFileSync(join(source, "config.toml"), "utf8") : "";
   // Set the flag inside its table; a top-level dotted key would conflict with
   // an existing [features] table. Other features and all user MCPs are retained.
@@ -91,14 +99,14 @@ export function ensureApiKeyCodexHome(nativeSessionId = "") {
   const target = join(API_KEY_CODEX_HOME, "config.toml"), text = lines.join("\n");
   if (!existsSync(target) || readFileSync(target, "utf8") !== text) writeFileSync(target, text, { mode: 0o600 });
   for (const name of ["AGENTS.md", "skills", "rules", "plugins"]) {
-    const from = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].map((home) => join(home, name)).find(existsSync);
+    const from = [BRIDGE_CODEX_HOME, nativeHome].map((home) => join(home, name)).find(existsSync);
     if (from && !existsSync(join(API_KEY_CODEX_HOME, name))) symlinkSync(from, join(API_KEY_CODEX_HOME, name));
   }
   // Existing proxy threads were created in the shared official home. Copy only
   // this thread's rollout on first use; never copy its account cache/database.
   const rollout = findCodexRolloutPath(nativeSessionId);
   if (rollout && !rollout.startsWith(API_KEY_CODEX_HOME + "/")) {
-    const fromHome = [BRIDGE_CODEX_HOME, USER_CODEX_HOME].find((home) => rollout.startsWith(home + "/"));
+    const fromHome = [BRIDGE_CODEX_HOME, nativeHome].find((home) => rollout.startsWith(home + "/"));
     for (const file of fromHome ? findCodexRolloutPaths(nativeSessionId, rollout) : []) {
       const destination = join(API_KEY_CODEX_HOME, relative(fromHome, file));
       if (!existsSync(destination)) { mkdirSync(dirname(destination), { recursive: true }); copyFileSync(file, destination); }
@@ -129,15 +137,16 @@ export function buildCommand({
   role = "worker",
   selfContainedMcp = false,
   mcpEnvironment = process.env,
+  cliEnv = process.env,
   clefInstructions = "",
 }) {
-  const bin = resolveCodexBin();
+  const bin = resolveCodexBin({ env: cliEnv });
   const permission = resolvePermissionMode({ permissionMode, readOnly, sandbox });
   const sb = readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const usedModel = model;
   const usedEffort = effort;
   if (customProvider && !usedModel) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");
-  const codexHome = customProvider ? ensureApiKeyCodexHome(nativeSessionId) : ensureBridgeCodexHome();
+  const codexHome = customProvider ? ensureApiKeyCodexHome(nativeSessionId, cliEnv) : ensureBridgeCodexHome(cliEnv);
   const mcpEnvVars = `mcp_servers.clef.env_vars=${JSON.stringify(Object.keys(clefMcpEnv({ ...mcpEnvironment, AGENT_BRIDGE_ROLE: role, CODEX_HOME: codexHome })))}`;
 
   void allowMcp; // Legacy callers may still supply this; user MCPs are always inherited.
@@ -361,8 +370,8 @@ export function findCodexRolloutPath(nativeSessionId) {
     join(API_KEY_CODEX_HOME, "archived_sessions"),
     join(BRIDGE_CODEX_HOME, "sessions"),
     join(BRIDGE_CODEX_HOME, "archived_sessions"),
-    join(USER_CODEX_HOME, "sessions"),
-    join(USER_CODEX_HOME, "archived_sessions"),
+    join(userCodexHome(), "sessions"),
+    join(userCodexHome(), "archived_sessions"),
   ];
   while (stack.length) {
     const dir = stack.shift();
@@ -764,59 +773,53 @@ export function normalizeUsage(raw) {
     output, reasoning: tokenCount(raw.reasoning_output_tokens), total: tokenCount(raw.total_tokens) || input + output };
 }
 
-export async function authProbe({ run, env, home, ensureCodexHome = ensureBridgeCodexHome }) {
-  const bin = resolveCodexBin({ env, home });
-  const loginCommand = descriptor.loginCommand();
+function codexRoute(directory, env) {
+  let config = {};
+  try { config = parseToml(readFileSync(join(directory, "config.toml"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") return { invalid: true }; }
+  const selected = config.profiles?.[config.profile]?.model_provider || config.model_provider || "openai";
+  const provider = config.model_providers?.[selected];
+  const address = provider?.base_url || (selected === "openai" && (env.OPENAI_BASE_URL || config.openai_base_url));
+  if (!address) return {};
   try {
-    const { stdout = "", stderr = "" } = await run(bin, ["login", "status"], {
-      env,
-      timeout: 10_000,
-      maxBuffer: 64 * 1024,
-      encoding: "utf8",
-    });
-    const text = `${stdout}\n${stderr}`.trim();
-    const loggedIn = /logged in/i.test(text);
-    if (loggedIn) {
-      try { ensureCodexHome(); } catch {}
-    }
-    const isChatGpt = /chatgpt/i.test(text);
-    const isApiKey = /api[\s_-]*key/i.test(text);
-    return {
-      provider: "codex",
-      installed: true,
-      loggedIn,
-      status: loggedIn ? "ok" : "unauthenticated",
-      method: isChatGpt ? "chatgpt" : isApiKey ? "api_key" : loggedIn ? "unknown" : "none",
-      summary: loggedIn
-        ? isChatGpt ? "已授权（ChatGPT 账号）" : isApiKey ? "已授权（API Key）" : "已授权"
-        : "尚未授权 Codex CLI",
-      detail: loggedIn
-        ? "Codex 凭据有效，已自动同步至 ~/.clef/codex-home/auth.json。"
-        : "无需安装 Codex 桌面版，点击「发起授权」将在终端启动浏览器 OAuth 登录。",
-      loginCommand,
-      loginLabel: loggedIn ? "重新授权" : "发起授权",
-      canAuthorize: true,
-    };
-  } catch (err) {
-    const missing = err?.code === "ENOENT";
-    const unknown = err?.killed || err?.code === "ETIMEDOUT";
-    return {
-      provider: "codex",
-      installed: !missing,
-      loggedIn: false,
-      status: missing ? "missing" : unknown ? "warn" : "unauthenticated",
-      method: "none",
-      summary: missing ? "未安装 Codex CLI" : unknown ? "Codex 授权暂未确认" : "尚未授权 Codex CLI",
-      detail: missing
-        ? "请先安装 codex CLI 后再刷新检测。"
-        : "无需安装 Codex 桌面版，点击「发起授权」将在终端启动浏览器 OAuth 登录。",
-      loginCommand,
-      loginLabel: "发起授权",
-      canAuthorize: !missing,
-    };
-  }
+    const url = new URL(address);
+    if (!["http:", "https:"].includes(url.protocol)) return { invalid: true };
+    if (selected === "openai" && url.hostname === "api.openai.com") return {};
+    return { relay: true, needsLogin: provider?.requires_openai_auth === true,
+      missingKey: Boolean(provider?.env_key && !env[provider.env_key]) };
+  } catch { return { invalid: true }; }
 }
 
+export async function authProbe({ run, env, home, ensureCodexHome = ensureBridgeCodexHome }) {
+  const bin = resolveCodexBin({ env, home });
+  const directory = ensureCodexHome(env, home) || userCodexHome(env, home);
+  const base = { provider: "codex", installed: true, loggedIn: false, method: "none",
+    loginCommand: descriptor.loginCommand(), loginLabel: "发起授权", canAuthorize: true };
+  const route = codexRoute(directory, env);
+  let text, success = true;
+  try {
+    const result = await run(bin, ["login", "status"], { env: { ...env, CODEX_HOME: directory },
+      timeout: 10_000, maxBuffer: 64 * 1024, encoding: "utf8" });
+    text = `${result.stdout || ""}\n${result.stderr || ""}`;
+  } catch (error) {
+    if (error.code === "ENOENT") return { ...base, installed: false, canAuthorize: false, status: "missing", summary: "未安装 Codex CLI" };
+    success = false;
+    text = `${error.stdout || ""}\n${error.stderr || ""}`;
+  }
+  const loggedIn = success && /^\s*logged in\b/im.test(text);
+  const keyConfigured = success && /^\s*api[ -]key configured\b/im.test(text);
+  if (route.invalid || route.missingKey) return { ...base, status: "warn",
+    summary: route.missingKey ? "中转所需的环境变量未设置" : "Codex 配置暂无法解析", detail: "请检查当前 Codex 配置后重新检测。" };
+  const signedOut = /not (?:logged|signed) in|no credentials|login required/i.test(text);
+  if (route.relay && (success || signedOut) && (!route.needsLogin || loggedIn || keyConfigured)) return { ...base, status: "ok", method: "relay",
+    summary: "已配置中转", detail: "沿用 Codex 当前选择的模型服务商，连接由实际请求验证。" };
+  if (keyConfigured || (loggedIn && /api[ _-]*key/i.test(text))) return { ...base, status: "ok", method: "api_key",
+    summary: "已配置 API Key", detail: "Codex 已识别本机凭据，连接由实际请求验证。" };
+  if (loggedIn) return { ...base, loggedIn: true, status: "ok", method: /chatgpt/i.test(text) ? "chatgpt" : "account",
+    summary: /chatgpt/i.test(text) ? "已授权（ChatGPT 账号）" : "已授权", loginLabel: "重新授权", detail: "Codex 使用本机登录凭据。" };
+  return { ...base, status: signedOut ? "unauthenticated" : "warn",
+    summary: signedOut ? "尚未授权 Codex CLI" : "Codex 认证状态暂未确认", detail: "检查本机 Codex 配置或在终端运行 codex login status。" };
+}
 
 export async function listModels({ home, codexHome, item, validModel }) {
   for (const dir of [...new Set([codexHome, join(home, ".codex")])]) {

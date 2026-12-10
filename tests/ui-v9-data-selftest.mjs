@@ -23,6 +23,7 @@ const store = await import("../core/store.mjs"), runner = await import("../core/
 const { validateSettingsUpdate, validateStartRequest, buildSingleDetail, server } = await import("../monitor/server.mjs");
 const { PROVIDER_IDS, getAdapter, driversForProtocol } = await import("../adapters/index.mjs");
 const { prepareWorkerCommand } = await import("../core/launch-context.mjs");
+const agyCapabilities = (await import("../adapters/antigravity.mjs")).checkAgyVersion().capabilities;
 const { normalizeModelProfiles } = await import("../core/model-profiles.mjs");
 const profile = (id, alias, model, effort, fast = false, permissionMode = "auto") => ({ id, alias, model, effort, fast, permissionMode, guardrails: { enabled: true, text: `配置约束 ${alias}` } });
 const presets = [profile("default", "默认", "fixture-default", "low"), profile("deep", "深度", "fixture-deep", "high"), profile("orchestrator", "编排模型", "fixture-orchestrator", "high", true, "accept-edits")];
@@ -215,7 +216,7 @@ for (const provider of PROVIDER_IDS) {
       customProviders: [{ ...custom, protocol, defaultDriver: provider, modelProfiles: presets }] });
     for (const [name, input] of Object.entries(cases)) {
       const resolved = runner.resolveSessionOptions({ provider, ...(route === "proxy" ? { customProviderId: "proxy" } : {}), ...input }, { settings: cfg });
-      const prepared = await prepareWorkerCommand(getAdapter(provider), { ...resolved, mode: "new", sessionId: "fixture-snapshot", cwd: root, prompt: "fixture snapshot" }, {
+      const prepared = await prepareWorkerCommand(getAdapter(provider), { ...resolved, capabilities: agyCapabilities, mode: "new", sessionId: "fixture-snapshot", cwd: root, prompt: "fixture snapshot" }, {
         settingsReader: () => cfg, parentEnv: { PATH: "/fixture/bin" }, checkSettingsMode() {}, proxyCheck: async () => ({ env: {} }),
         run: async () => ({ stdout: provider === "opencode" ? "1.2.9" : provider === "dsh" ? "0.2.2-rc.5" : '{"loggedIn":true,"authMethod":"claude.ai"}' }),
       });

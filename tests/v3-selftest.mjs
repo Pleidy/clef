@@ -579,7 +579,7 @@ const relaySecret = "sk-relay-secret-NEVER-LEAK";
 json(join(root, ".claude/settings.json"), { env: { ANTHROPIC_BASE_URL: "https://relay.invalid", ANTHROPIC_AUTH_TOKEN: relaySecret } });
 let ensuredCodex = 0;
 const cliAuthFixture = createCliAuth({
-  home: root,
+  home: root, env: { ...process.env, CLAUDE_CONFIG_DIR: join(root, ".claude") },
   settingsReader: () => ({ providers: { codex: { enabled: true }, antigravity: { enabled: true }, claude: { enabled: true, authMode: "native_env", proxyGuard: { enabled: true, proxyUrl: "http://127.0.0.1:7897" } } } }),
   ensureCodexHome: () => { ensuredCodex++; },
   run: async (bin, args) => {
@@ -593,7 +593,8 @@ const cliAuthFixture = createCliAuth({
 const authRes = await cliAuthFixture.inspect({ force: true });
 assert.equal(authRes.auth.codex.status, "ok");
 assert.equal(ensuredCodex, 1);
-assert.equal(authRes.auth.claude.status, "warn");
+assert.equal(authRes.auth.claude.status, "ok");
+assert.equal(authRes.auth.claude.method, "relay");
 assert.equal(authRes.auth.claude.relayHost, "relay.invalid");
 assert(!JSON.stringify(authRes).includes(relaySecret));
 assert(authRes.auth.claude.loginCommand.includes("HTTP_PROXY='http://127.0.0.1:7897'") && authRes.auth.claude.loginCommand.includes("auth login"));

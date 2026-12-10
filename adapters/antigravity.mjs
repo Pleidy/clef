@@ -18,7 +18,7 @@ import { basename, join } from "node:path";
 import { truncateText } from "../core/store-base.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
 import { observeQuota, parseAgyQuota } from "../core/quota-events.mjs";
-import { quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
+import { cliExecutionEnv, loginShellEnv, quoteShell, resolveCliBin, mcpPathsExist } from "../core/shell.mjs";
 import { bashPatterns, CLAUDE_WORKER_DISALLOWED_TOOLS } from "../core/policy.mjs";
 
 export const AGY_MIN_VERSION = "1.1.1";
@@ -72,11 +72,11 @@ const agyCapabilities = new Map();
 export function detectAgyCapabilities(bin, version, run = (command, args, options) => {
   const result = spawnSync(command, args, options);
   return `${result.stdout || ""}\n${result.stderr || ""}`;
-}) {
+}, env = process.env) {
   const key = `${bin}:${version}`;
   if (agyCapabilities.has(key)) return agyCapabilities.get(key);
   let help = "";
-  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
+  try { help = run(bin, ["--help"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"], env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }); } catch (error) { help = `${error.stdout || ""}\n${error.stderr || ""}`; }
   const capabilities = {
     disableSlashCommands: /--disable-slash-commands\b/.test(help),
     inputFormatStreamJson: /--input-format\b[^\n]*stream-json/.test(help),
@@ -86,16 +86,16 @@ export function detectAgyCapabilities(bin, version, run = (command, args, option
   return capabilities;
 }
 
-export function checkAgyVersion() {
-  const bin = resolveAgyBin();
+export function checkAgyVersion(env = process.env) {
+  const bin = resolveAgyBin({ env });
   try {
-    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 10_000, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
+    const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 10_000, env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).trim();
     const m = out.match(/(\d+\.\d+\.\d+)/);
     const version = m ? m[1] : out;
     if (m && compareSemver(version, AGY_MIN_VERSION) < 0) {
       return { ok: false, version, error: `agy version ${version} < required ${AGY_MIN_VERSION}` };
     }
-    return { ok: true, version, capabilities: detectAgyCapabilities(bin, version) };
+    return { ok: true, version, capabilities: detectAgyCapabilities(bin, version, undefined, env) };
   } catch (e) {
     return { ok: false, version: null, error: `agy not runnable: ${e.message}` };
   }
@@ -205,11 +205,12 @@ export function buildCommand({
   effort = "",
   role = "worker",
   capabilities,
+  cliEnv = process.env,
 }) {
   void role; // MCP gating for agy is enforced via AGENT_BRIDGE_ROLE in worker-exec.mjs
-  const bin = resolveAgyBin();
+  const bin = resolveAgyBin({ env: cliEnv });
   const workDir = cwd || process.cwd();
-  const supported = capabilities || checkAgyVersion().capabilities || {};
+  const supported = capabilities || checkAgyVersion(cliEnv).capabilities || {};
   // stdin mode is enabled only for versions validated by the real CLI smoke test.
   const useStdin = supported.inputFormatStreamJson && supported.stdinValidated === true;
   const args = [...(useStdin ? ["--print=", "--input-format", "stream-json"] : ["-p", prompt]), "--output-format", "stream-json", "--add-dir", workDir];
@@ -423,9 +424,25 @@ function isTimeoutOrTransientErr(err) {
   return /timed?\s*out|deadline\s+exceeded|network|connection\s+(?:reset|refused|closed)|temporarily\s+unavailable|unavailable/i.test(msg);
 }
 
+function nativeGateway(home, env) {
+  let gateway;
+  try { gateway = JSON.parse(readFileSync(join(home, ".gemini", "config", "config.json"), "utf8"))?.gateway; }
+  catch (error) { if (error.code !== "ENOENT") return "invalid"; }
+  if (!env.AGY_LLM_GATEWAY_URL && gateway?.enabled !== true) return "";
+  try {
+    const url = new URL(env.AGY_LLM_GATEWAY_URL || gateway?.url);
+    return ["http:", "https:"].includes(url.protocol) ? "configured" : "invalid";
+  } catch { return "invalid"; }
+}
+
 export async function authProbe({ home, run, env, now, stateDir, previousOk = null }) {
   const bin = resolveAgyBin({ env, home });
   const loginCommand = descriptor.loginCommand();
+  const gateway = nativeGateway(home, env);
+  if (gateway) return { provider: "antigravity", installed: true, loggedIn: false, method: "relay",
+    status: gateway === "configured" ? "ok" : "warn", summary: gateway === "configured" ? "已配置中转" : "网关配置暂无法解析",
+    detail: "Antigravity 启动时使用原生 Enterprise Gateway 配置，连接由实际请求验证。",
+    loginCommand, canAuthorize: false, quotaSummary: "" };
   const localOnboarded = readAgyLocalOnboarding(home);
   try {
     const { stdout = "" } = await run(bin, ["usage"], {
@@ -436,7 +453,7 @@ export async function authProbe({ home, run, env, now, stateDir, previousOk = nu
     });
     const parsed = parseAgyUsageText(stdout, now());
     observeQuota(parsed.records, stateDir);
-    const loggedIn = parsed.hasQuota || /limit|remaining/i.test(stdout);
+    const loggedIn = !AGY_UNAUTH_RE.test(stdout) && (parsed.hasQuota || /limit|remaining/i.test(stdout));
     const quotaSummary = parsed.records.length ? parsed.records.map((r) => `${r.family} ${r.window} 已用 ${r.usedPct}%`).join(" · ") : [
       parsed.weekly !== null ? `周余量 ${parsed.weekly}%` : "",
       parsed.fiveHour !== null ? `5h 余量 ${parsed.fiveHour}%` : "",
@@ -445,14 +462,14 @@ export async function authProbe({ home, run, env, now, stateDir, previousOk = nu
       provider: "antigravity",
       installed: true,
       loggedIn,
-      status: loggedIn ? "ok" : "unauthenticated",
+      status: loggedIn ? "ok" : AGY_UNAUTH_RE.test(stdout) ? "unauthenticated" : "warn",
       method: loggedIn ? "google_oauth" : "none",
       quotaSummary,
       summary: loggedIn
         ? parsed.records.length
           ? "已授权（Google 账号）"
           : `已授权${quotaSummary ? `（${quotaSummary}）` : ""}`
-        : "尚未授权 Antigravity CLI",
+        : AGY_UNAUTH_RE.test(stdout) ? "尚未授权 Antigravity CLI" : "Antigravity 认证状态暂未确认",
       detail: loggedIn
         ? "Antigravity CLI 账号授权有效，可直接作为主会话或子执行器调度。"
         : "无需安装 Antigravity 桌面版，点击「发起授权」将在终端启动 agy 并按提示完成浏览器 Google 登录。",
@@ -532,7 +549,9 @@ export async function authProbe({ home, run, env, now, stateDir, previousOk = nu
 authProbe.okCacheTtlMs = 5 * 60_000;
 
 export async function listModels({ run, item, validModel, maxBytes }) {
-  const { stdout } = await run(resolveAgyBin(), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: maxBytes, env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
+  await loginShellEnv().catch(() => {});
+  const env = cliExecutionEnv();
+  const { stdout } = await run(resolveAgyBin({ env }), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: maxBytes, env });
   const raw = String(stdout).replace(/\x1b\[[0-9;]*m/g, "").split("\n").flatMap((line) => {
     const match = line.trim().replace(/^[*•]\s+/, "").match(/^([A-Za-z0-9._:/-]+)(?:\s+(.+))?$/);
     return match && validModel(match[1]) && !/^(id|model|models|available)$/i.test(match[1]) ? [item(match[1], match[2] || match[1])] : [];
