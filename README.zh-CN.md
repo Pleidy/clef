@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[![Version](https://img.shields.io/badge/version-1.1.1-2563eb)](https://github.com/Pleidy/clef/releases)
+[![Version](https://img.shields.io/badge/version-1.1.2-2563eb)](https://github.com/Pleidy/clef/releases)
 ![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
 ![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
 ![Dependencies](https://img.shields.io/badge/npm%20%E4%BE%9D%E8%B5%96-0-16a34a)
@@ -86,6 +86,8 @@ curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh
 协议不可用时，Clef 回退为每轮单独启动进程。
 
 已经使用 CC Switch 等中转工具时，直接选本机执行端即可。Clef 会沿用 Codex 当前服务商、Claude Code 的本机配置与环境，或 Antigravity 的 Enterprise Gateway。设置页显示 **已配置中转**，连接在实际模型请求时验证。
+
+检测和对话使用相同的 CLI 查找顺序。Clef 会查找登录 shell 与应用启动时的 PATH、包管理器目录，以及受支持的 macOS 应用内置的 CLI。自定义安装位置可以在登录 shell 中用 `CLEF_CODEX_BIN`、`CLEF_CLAUDE_BIN` 或 `CLEF_AGY_BIN` 指定绝对路径，再点「检测全部」。
 
 **服务商代理端**接入你自己的端点与密钥：**CLI 驱动**时由兼容执行端以完整工具集运行你的模型；**直接 API** 时由
 Clef 进行纯文本对话。

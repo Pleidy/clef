@@ -15,7 +15,7 @@ const home=process.env.HOME, counter=join(home,'calls'), mode=process.env.FAKE_M
 let count=0;try{count=Number(fs.readFileSync(counter,'utf8'))}catch{}fs.writeFileSync(counter,String(++count));fs.writeFileSync(join(home,'command'),process.argv.at(-1));
 if(mode==='fail'||(mode==='fail-once'&&count===1)||(mode==='concurrent'&&count>1))process.exit(7);
 if(mode==='background') {const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:['ignore',1,'ignore']});fs.writeFileSync(join(home,'background.pid'),String(child.pid));child.unref();}
-const payload='\0MARK\0PATH='+process.env.FAKE_PATH+'\0__MISE_DIFF=first\nsecond=x\0FNM_MULTISHELL_PATH=/fixture/fnm\0\0MARK\0';
+const payload='\0MARK\0PATH='+process.env.FAKE_PATH+(process.env.FAKE_BIN?'\0CLEF_CODEX_BIN='+process.env.FAKE_BIN+'\0CLEF_SESSION_ID=shell-job':'')+'\0__MISE_DIFF=first\nsecond=x\0FNM_MULTISHELL_PATH=/fixture/fnm\0\0MARK\0';
 process.stdout.write('MOTD\n'+payload.slice(0,4));setTimeout(()=>process.stdout.write(payload.slice(4),()=>process.exit(0)),mode==='concurrent'?120:20);
 `);
 for (const name of ["bash", "fish"]) writeFileSync(join(root, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fake)} "$@"\n`, { mode: 0o700 });
@@ -102,4 +102,27 @@ await loginShellEnv().catch(()=>{});await new Promise(r=>server.listen(Number(pr
 try {const before=Number(fs.readFileSync(join(home,'calls'),'utf8'));assert.equal((await fetch('http://127.0.0.1:'+server.address().port+'/api/cli-auth?provider=codex&force=1')).status,200);assert.equal(Number(fs.readFileSync(join(home,'calls'),'utf8')),before+1);}
 finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 console.log('PASS forced detection: a failed refresh is reused by auth inspection instead of running a second shell');
+`);
+
+await check("cli-discovery", `const {loginShellEnv,cliExecutionEnv,resolveCliBin}=await import(${JSON.stringify(shellURL)});` + String.raw`
+delete process.env.CLEF_CODEX_BIN; process.env.CLEF_SESSION_ID='real-job'; process.env.FAKE_MODE='ok';
+process.env.FAKE_BIN=join(home,'custom CLI'); await loginShellEnv();
+assert.equal(cliExecutionEnv().CLEF_CODEX_BIN,process.env.FAKE_BIN);
+assert.equal(cliExecutionEnv().CLEF_SESSION_ID,'real-job');
+process.env.CLEF_CODEX_BIN='explicit-parent'; assert.equal(cliExecutionEnv().CLEF_CODEX_BIN,'explicit-parent');
+const moved=join(home,'renamed apps','My Tools.app'), userApps=join(home,'Applications'), resources='Contents/Resources/codex';
+const create=file=>{fs.mkdirSync(join(file,'..'),{recursive:true});fs.writeFileSync(file,'#!/bin/sh\nexit 0\n',{mode:0o700});return file};
+const fromBundle=create(join(moved,resources)), fromUserApp=create(join(userApps,'Codex.app',resources));
+const env={ HOME:home, PATH:'' }, context={env,platform:'darwin',apps:{'com.openai.codex':moved},applicationDirs:[userApps]};
+const access=fs.accessSync; fs.accessSync=(file,...args)=>{if(!String(file).startsWith(home+'/'))throw Error('outside fixture');return access(file,...args)};syncBuiltinESMExports();
+try {
+ const resolve=()=>resolveCliBin('codex','CLEF_CODEX_BIN',context);
+ assert.equal(resolve(),fromBundle);fs.chmodSync(fromBundle,0o600);assert.equal(resolve(),fromUserApp);
+ context.platform='linux';assert.equal(resolve(),'codex');
+ env.VOLTA_HOME=join(home,'Custom Volta');const manager=create(join(env.VOLTA_HOME,'bin','codex'));assert.equal(resolve(),manager);
+ assert(cliExecutionEnv(env).PATH.split(':').includes(join(env.VOLTA_HOME,'bin')));
+ env.PATH=join(home,'Shell Bin');const shell=create(join(env.PATH,'codex'));assert.equal(resolve(),shell);
+ env.CLEF_CODEX_BIN='/explicit/codex';assert.equal(resolve(),env.CLEF_CODEX_BIN);
+} finally {fs.accessSync=access;syncBuiltinESMExports()}
+console.log('PASS CLI discovery: shell overrides and job context, PATH and manager priority, renamed and user-installed macOS apps, non-executable and non-macOS fallback');
 `);

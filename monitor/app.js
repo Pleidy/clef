@@ -3423,6 +3423,7 @@
   }
   async function updateNewDirectory() {
     const cwd = $("new-cwd").value.trim();
+    if (cwd) state.newNoProject = false;
     renderNewHeading(state.newNoProject && !cwd);
     if (state.newNoProject && !cwd) { state.newDirectoryInfo = null; $("new-folder-name").textContent = "无项目"; $("new-folder-button").title = "在 Clef scratch 目录中开始"; rememberNewDirectory(); return; }
     const info = await readNewProject(cwd);
@@ -3933,7 +3934,7 @@
   function renderUpdaterBadges() {
     const u = state.updater;
     const hasUpdate = Boolean(u?.hasUpdate);
-    const curVer = u?.currentVersion || "1.1.1";
+    const curVer = u?.currentVersion || "1.1.2";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
     const navBadge = $("snav-update-badge");
     if (navBadge) {
@@ -3992,7 +3993,7 @@
         <div>
           <div class="scard-title">版本与自动更新</div>
           <div class="updater-ver-row">
-            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.1")}</span>
+            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.2")}</span>
             ${u.hasUpdate
               ? `<span class="updater-ver-pill is-new">可更新至 v${esc(u.latestVersion)}</span>`
               : `<span>${u.latestVersion ? `已是最新（v${esc(u.latestVersion)}）` : "尚未发布远端 Release"}</span>`}
@@ -5300,7 +5301,6 @@
     if (state.canvas !== "new") return;
     populateProviderChoices();
     if (!state.newSessionInitialized) {
-      const choice = providerChoice($("new-provider").value);
       const previousCwd = state.newLastUsed.cwd;
       const saved = await readNewProject(previousCwd);
       state.newLastUsed.cwd = saved.exists ? saved.root : "";
@@ -5309,6 +5309,7 @@
       }
       const selected = getSelectedSession();
       $("new-cwd").value = state.newNoProject ? "" : state.newLastUsed.cwd || (selected?.projectRootExists ? selected.projectRoot : "") || "";
+      if (!$("new-cwd").value) state.newNoProject = true;
       state.newSessionInitialized = true;
     }
     await updateNewDirectory(); renderRecentCwds(); renderNewControls(); setNewMenu();
@@ -5418,7 +5419,7 @@
   $("new-permission").addEventListener("change", renderNewControls);
   $("btn-new-title").addEventListener("click", () => { $("btn-new-title").classList.add("hidden"); $("btn-new-title").setAttribute("aria-expanded", "true"); $("new-title").classList.remove("hidden"); $("new-title").focus(); });
   $("btn-new-manual-cwd").addEventListener("click", () => { $("new-manual-cwd").classList.remove("hidden"); $("new-cwd").focus(); });
-  $("btn-new-apply-cwd").addEventListener("click", () => { state.newNoProject = false; updateNewDirectory(); setNewMenu(); });
+  $("btn-new-apply-cwd").addEventListener("click", () => { state.newNoProject = !$("new-cwd").value.trim(); updateNewDirectory(); setNewMenu(); });
   $("new-cwd").addEventListener("change", updateNewDirectory);
   $("new-session-form").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target === $("new-prompt") && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); $("new-session-form").requestSubmit(); }
@@ -5442,6 +5443,7 @@
       const modelVal = currentNewModel();
       const choice = providerChoice($("new-provider").value), cwd = choice.runMode === "direct" ? "" : $("new-cwd").value.trim();
       if (!choice.provider) throw new Error("暂无兼容执行端");
+      if (choice.runMode !== "direct") state.newNoProject = !cwd;
       const start = {
         provider: choice.provider,
         customProviderId: choice.customProviderId,

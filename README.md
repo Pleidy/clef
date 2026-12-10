@@ -8,7 +8,7 @@ A local orchestrator, MCP server and macOS app that lets one AI session dispatch
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-1.1.1-2563eb)](https://github.com/Pleidy/clef/releases)
+[![Version](https://img.shields.io/badge/version-1.1.2-2563eb)](https://github.com/Pleidy/clef/releases)
 ![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
 ![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
 ![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-16a34a)
@@ -91,6 +91,8 @@ In a chat you can:
 When a protocol is unavailable, Clef falls back to one process per turn.
 
 If you already use CC Switch or another gateway, select the local executor. Clef reads the active Codex provider, Claude Code’s native settings and environment, or the Antigravity Enterprise Gateway. A configured gateway appears as **已配置中转**. The first model request verifies the connection.
+
+Detection and chat use the same CLI search order. Clef checks the login shell and app launch paths, package manager directories, then supported macOS apps that bundle a CLI. For a custom installation, export an absolute path in your login shell using `CLEF_CODEX_BIN`, `CLEF_CLAUDE_BIN`, or `CLEF_AGY_BIN` and run detection again.
 
 **API providers (服务商代理端)** add your own endpoint and key. In **CLI** mode a compatible executor runs your
 models with its full toolset; in **direct** mode Clef holds a text-only chat.

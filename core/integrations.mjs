@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { APP_ROOT, DATA_ROOT, isPidAlive, configWritePath } from "./store-base.mjs";
 import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/index.mjs";
 import { readSettings } from "./store.mjs";
-import { executableExists, resolveCliBin, PROBE_TIMEOUT_MS, probeTimedOut, withEnvProxy } from "./shell.mjs";
+import { cliExecutionEnv, executableExists, resolveCliBin, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
 
 const runFile = promisify(execFile);
 const targets = () => PROVIDER_IDS.filter((id) => getDescriptor(id).integration);
@@ -56,13 +56,14 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
   let cache = null, refresh = null;
   let queue = Promise.resolve();
 
-  const cliEnvironment = () => withEnvProxy(environment);
+  const cliEnvironment = () => cliExecutionEnv(environment);
 
   function discover() {
     const clis = {};
+    const env = cliEnvironment();
     for (const target of PROVIDER_IDS) {
       const { binName: name, binEnv } = getDescriptor(target);
-      const bin = resolveCliBin(name, binEnv, { env: environment, home });
+      const bin = resolveCliBin(name, binEnv, { env, home });
       const path = executableExists(bin) ? bin : null;
       clis[target] = { name, path, installed: Boolean(path), version: null, versionPending: Boolean(path) };
     }
@@ -79,7 +80,7 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     refresh = Promise.all(ids.map((id) => current.clis[id]).map(async (cli) => {
       if (!cli.path) return;
       try {
-        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024, env: { ...cliEnvironment(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
+        const result = await commandRunner(cli.path, ["--version"], { encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024, env: cliEnvironment() });
         const raw = String(result.stdout || "").trim();
         cli.version = raw.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0] || raw.slice(0, 100) || null;
       } catch (error) { cli.error = probeTimedOut(error) ? "检测超时，可重试" : "无法读取版本"; }

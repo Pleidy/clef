@@ -21,7 +21,7 @@ for arg in "$@"; do
   esac
 done
 
-APP_VERSION="$(node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(p.version||"1.1.1").trim());' "$PROJECT_ROOT/package.json")"
+APP_VERSION="$(node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(p.version||"1.1.2").trim());' "$PROJECT_ROOT/package.json")"
 BUNDLE_BUILD_NUM="$(echo "$APP_VERSION" | awk -F. '{ printf "%d%02d%02d", $1+0, $2+0, $3+0 }')"
 
 /bin/rm -rf "$APP_BUNDLE"

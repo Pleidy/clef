@@ -1,9 +1,7 @@
-/** A single POSIX shell word. Never interpolate paths inside double quotes. */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants, accessSync, existsSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, join } from "node:path";
-import { readJsonSafe, SETTINGS_FILE } from "./store-base.mjs";
+import { basename, isAbsolute, join } from "node:path";
 
 export const PROBE_TIMEOUT_MS = 10_000;
 export const probeTimedOut = (error) => error?.killed || error?.code === "ETIMEDOUT";
@@ -11,11 +9,48 @@ const envKeys = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH"];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 let loginProbe, probeInFlight;
 let cliShellChanges = new Map();
+const binOverride = /^CLEF_(CODEX|CLAUDE|AGY|OPENCODE|PI|DSH)_BIN$/;
+
+// LaunchServices follows moved and renamed apps. Only look inside companion
+// apps for CLI entry points; the desktop executable itself is not a CLI.
+const companionApps = {
+  codex: {
+    id: "com.openai.codex", names: ["Codex", "ChatGPT"],
+    entries: ["Resources/codex-cli/bin/codex", "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", "Resources/codex"],
+  },
+  claude: { id: "com.anthropic.claudefordesktop", names: ["Claude"], entries: ["Resources/claude-code/cli/claude", "Resources/bin/claude"] },
+  agy: { id: "com.google.antigravity", names: ["Antigravity"], entries: ["Resources/bin/agy", "Resources/app/bin/agy"] },
+};
+let registeredApps = {};
+function refreshRegisteredApps() {
+  if (process.platform !== "darwin") return Promise.resolve();
+  const env = cliExecutionEnv();
+  const dirs = cliSearchDirs({ env });
+  const ids = Object.entries(companionApps)
+    .filter(([name]) => !env[`CLEF_${name.toUpperCase()}_BIN`] && !dirs.some(dir => executableExists(join(dir, name))))
+    .map(([, app]) => app.id);
+  if (!ids.length) return Promise.resolve();
+  const script = `function run(ids) {
+    ObjC.import("AppKit");
+    const paths = {};
+    for (const id of ids) {
+      const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(id);
+      if (!url.isNil()) paths[id] = ObjC.unwrap(url.path);
+    }
+    return JSON.stringify(paths);
+  }`;
+  return new Promise((done) => execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, ...ids],
+    { timeout: 1500, maxBuffer: 16384 }, (error, stdout) => {
+      if (!error) { try { registeredApps = JSON.parse(stdout); } catch {} }
+      done();
+    }));
+}
 
 // CLI children get login-shell exports, including arbitrary names used by a
 // provider's env_key or credential helper. Keep these out of the monitor's
 // process.env, HTTP responses and MCP registration. Preserve Clef's job context.
 function isCliShellKey(key) {
+  if (binOverride.test(key)) return true;
   return !/^(?:CLEF_|AGENT_BRIDGE_|DYLD_|BASH_FUNC_)|^(?:HOME|PWD|OLDPWD|SHLVL|_|TMPDIR|SHELL|USER|LOGNAME|SSH_CONNECTION|SSH_TTY|TERM_SESSION_ID)$/.test(key);
 }
 
@@ -24,10 +59,16 @@ export function cliExecutionEnv(parent = process.env) {
   if (parent === process.env || (parent.HOME && parent.HOME === process.env.HOME)) {
     if (env.PATH === originalEnv.PATH && process.env.PATH) env.PATH = process.env.PATH;
     for (const [key, value] of cliShellChanges) {
+      if (binOverride.test(key) && env[key]) continue;
       if (value === undefined) delete env[key];
       else env[key] = value;
     }
+    if (env.PATH === process.env.PATH && originalEnv.PATH) {
+      env.PATH = [...new Set([...(env.PATH || "").split(":"), ...originalEnv.PATH.split(":")].filter(Boolean))].join(":");
+    }
   }
+  // Wrappers using /usr/bin/env need the same runtime directories as discovery.
+  env.PATH = cliSearchDirs({ env, home: env.HOME || homedir() }).join(":");
   return { ...withEnvProxy(env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 }
 
@@ -85,14 +126,22 @@ export function loginShellEnv({ refresh = false } = {}) {
     } catch (error) {
       if (loginProbe === probe) loginProbe = undefined;
       throw error;
-    } finally { if (probeInFlight === probe) probeInFlight = undefined; }
+    } finally {
+      await refreshRegisteredApps();
+      if (probeInFlight === probe) probeInFlight = undefined;
+    }
   })();
   loginProbe = probeInFlight = probe;
   return probe;
 }
 
 export function cliSearchDirs({ env = process.env, home = homedir() } = {}) {
-  return [...new Set([...(env.PATH || "").split(":"), join(home, ".local/bin"), join(home, ".opencode/bin"), join(home, ".antigravity/bin"), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean))];
+  const from = (root, dir) => root && isAbsolute(root) ? join(root, dir) : "";
+  return [...new Set([...(env.PATH || "").split(":"), env.PNPM_HOME, env.NVM_BIN, from(env.VOLTA_HOME, "bin"),
+    from(env.BUN_INSTALL, "bin"), from(env.npm_config_prefix || env.NPM_CONFIG_PREFIX, "bin"), from(env.HOMEBREW_PREFIX, "bin"),
+    join(home, ".local/bin"), join(home, ".opencode/bin"), join(home, ".antigravity/bin"),
+    from(env.ASDF_DATA_DIR || join(home, ".asdf"), "shims"), from(env.MISE_DATA_DIR || join(env.XDG_DATA_HOME || join(home, ".local/share"), "mise"), "shims"),
+    "/opt/homebrew/bin", "/usr/local/bin"].filter(dir => dir && isAbsolute(dir)))];
 }
 
 /** Both spellings preserve existing bypasses, including when a client prefers lowercase. */
@@ -118,11 +167,22 @@ export function mcpPathsExist(command, args) {
   return bin.includes("/") && executableExists(bin) && existsSync(args[0]);
 }
 
-export function resolveCliBin(name, binEnv, { env = process.env, home = homedir() } = {}) {
+export function resolveCliBin(name, binEnv, { env = cliExecutionEnv(), home = env.HOME || homedir(),
+  platform = process.platform, apps = registeredApps, applicationDirs = [join(home, "Applications"), "/Applications"] } = {}) {
   if (env[binEnv]) return env[binEnv];
   for (const directory of cliSearchDirs({ env, home })) {
     const file = join(directory, name);
     if (executableExists(file)) return file;
+  }
+  const companion = companionApps[name];
+  if (platform === "darwin" && companion) {
+    const candidates = [apps[companion.id], ...applicationDirs.flatMap(dir => companion.names.map(app => join(dir, app + ".app")))];
+    for (const bundle of new Set(candidates.filter(Boolean))) {
+      for (const entry of companion.entries) {
+        const bin = join(bundle, "Contents", entry);
+        if (executableExists(bin)) return bin;
+      }
+    }
   }
   return name;
 }
