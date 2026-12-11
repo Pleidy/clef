@@ -8,8 +8,8 @@
   <key>CFBundleIdentifier</key><string>com.clef.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.1.4</string>
-  <key>CFBundleVersion</key><string>10104</string>
+  <key>CFBundleShortVersionString</key><string>1.1.5</string>
+  <key>CFBundleVersion</key><string>10105</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>ClefProjectRoot</key><string></string>
   <key>CFBundleURLTypes</key><array><dict>

@@ -57,19 +57,23 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.__p2Commands=[];window.__p2Reads=[];window.__p2Projections=0;
     const originalFetch=window.fetch.bind(window);
+    const settingsReady=new URLSearchParams(location.search).has("holdSettings")
+      ? new Promise(resolve=>{window.__p2ReleaseSettings=()=>{window.__p2ReleaseSettings=null;resolve();};})
+      : null;
     window.fetch=(path,options={})=>{
       const url=new URL(path,location.href);
       if(url.pathname==='/api/sessions/command')window.__p2Commands.push(JSON.parse(options.body));
       if(['/api/session','/api/sessions'].includes(url.pathname))window.__p2Reads.push(url.pathname);
+      if(url.pathname==='/api/settings'&&settingsReady)return settingsReady.then(()=>originalFetch(path,options));
       return originalFetch(path,options);
     };
     const NativeEventSource=window.EventSource;
     window.EventSource=class extends NativeEventSource{
       constructor(...args){super(...args);window.__p2Stream=this;this.addEventListener('projection',()=>window.__p2Projections++);}
     };` });
-  const nav = async id => {
+  const nav = async (id, holdSettings = false) => {
     await evaluate("window.__p2Old=true");
-    await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?sessionId=${id}` });
+    await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?sessionId=${id}${holdSettings ? "&holdSettings" : ""}` });
     await waitFor("!window.__p2Old&&document.querySelector('[data-composer-menu=permission]')&&window.__p2Stream?.readyState===1");
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -92,8 +96,9 @@ try {
       screenshots.push(file);
     }
   };
-  await nav(parentId);
+  await nav(parentId, true);
   await input("composer-input", "@");
+  await evaluate("window.__p2ReleaseSettings()");
   await waitFor("document.querySelectorAll('#delegation-mention-menu [role=option]').length===6");
   const names = await evaluate("[...document.querySelectorAll('#delegation-mention-menu strong')].map(n=>n.textContent)");
   assert(names.includes("ocgo") && !names.includes("dsh") && !names.includes("直接 API") && !names.includes("未启用代理端"));

@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[![Version](https://img.shields.io/badge/version-1.1.4-2563eb)](https://github.com/Pleidy/clef/releases)
+[![Version](https://img.shields.io/badge/version-1.1.5-2563eb)](https://github.com/Pleidy/clef/releases)
 ![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
 ![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
 ![Dependencies](https://img.shields.io/badge/npm%20%E4%BE%9D%E8%B5%96-0-16a34a)

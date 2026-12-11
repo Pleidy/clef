@@ -8,7 +8,7 @@ A local orchestrator, MCP server and macOS app that lets one AI session dispatch
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-1.1.4-2563eb)](https://github.com/Pleidy/clef/releases)
+[![Version](https://img.shields.io/badge/version-1.1.5-2563eb)](https://github.com/Pleidy/clef/releases)
 ![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
 ![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
 ![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-16a34a)

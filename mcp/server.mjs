@@ -122,7 +122,7 @@ const execProps = {
 const TOOLS = [
   {
     name: "agent_start",
-    description: "点名执行端或需子会话时直接调用，prompt 原样转交，不先查环境。返回后按提示等待：支持阻塞等待时只调一次 agent_wait，其余客户端在后台运行返回的等待命令。高风险问用户；waiting_input 用 agent_reply，自行处理用 agent_resolve_waiting 结案。",
+    description: "点名执行端或需子会话时直接调用，原样转交 prompt。按返回提示阻塞等待（一次 agent_wait）或后台等待，不要轮询。高风险问用户；waiting_input 用 agent_reply，自行处理用 agent_resolve_waiting。",
     inputSchema: {
       type: "object",
       properties: {

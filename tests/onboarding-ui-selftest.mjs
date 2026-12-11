@@ -78,7 +78,7 @@ try {
   assert(store.readSettings().onboarding.integrationSkippedAt>0);
   await click('[data-onboarding=finish]'); await waitFor('document.getElementById("onboarding").classList.contains("hidden")');
   store.writeSettings({onboarding:{completedAt:Date.now(),promptedTargets:[]}});
-  await cdp('Page.navigate',{url:base+'/?hint'}); await waitFor('!document.getElementById("onboarding-toast").classList.contains("hidden")');
+  await cdp('Page.navigate',{url:base+'/?hint'}); await waitFor('document.getElementById("onboarding-toast")?.classList.contains("hidden")===false');
   assert(await evaluate('document.getElementById("onboarding-toast").textContent.includes("检测到 Codex，接入 Clef？")&&!document.getElementById("onboarding-settings-dot").classList.contains("hidden")'));
   await click('[data-onboarding=dismiss]');
   const reads=await evaluate('window.__onboardingReads'); await evaluate('window.dispatchEvent(new Event("focus"))'); await waitFor(`window.__onboardingReads>${reads}`);
