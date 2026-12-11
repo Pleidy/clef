@@ -380,6 +380,7 @@ console.log("PASS V3 launch: native env preserved; OAuth final cwd/env/status/lo
 // Actual worker persistence/logging, including a failed guard and escaped secrets in CLI output.
 const workerSource = readFileSync(new URL("../core/worker-exec.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const { resolvePermissionMode } = await import("../core/permissions.mjs");
+const { trackTurnOutput } = await import("../core/turn-output.mjs");
 async function exerciseWorker(preflightError = "") {
   const child = new EventEmitter(), stdout = new EventEmitter(), stderr = new EventEmitter();
   child.stdout = {}; child.stderr = {}; child.stdin = { end() {}, on() {} };
@@ -394,7 +395,7 @@ async function exerciseWorker(preflightError = "") {
       stdout: { write: (s) => log.push(s) }, stderr: { write: (s) => log.push(s) } },
     console: { log: (s) => log.push(s), error: (s) => log.push(s) },
     readFileSync: () => JSON.stringify({ provider: "codex", sessionId: "fixture-worker", turnId: "t", cwd: root, prompt: "fixture", permissionMode: "auto", customProviderId: custom.id }), unlinkSync: noop,
-    resolvePermissionMode, normalizeProvider: (p) => p, getAdapter: () => codex,
+    resolvePermissionMode, trackTurnOutput, normalizeProvider: (p) => p, getAdapter: () => codex,
     readLiveState: () => null, appendLog: (_, text) => log.push(text), sanitizeTerminalValue: (v) => v, stripTerminalOsc: (v) => v,
     snapshotDescendants: () => [], signalSnapshot: noop, reapSnapshot: async () => {}, drainSessionQueue: () => new Promise(() => {}),
     beginCheckpoint: noop, finishCheckpoint: noop,
@@ -788,7 +789,7 @@ const streamFinished = new Promise((resolve) => { streamTerminal = resolve; });
 await vm.runInNewContext(`(async () => {${workerSrc}})()`, {
   process: { argv: ["node", "worker", "j"], env: {}, pid: 99, on() {}, exit() {}, stdout: { write: (s) => stdoutLogs.push(s) }, stderr: { write() {} } },
   console: { log() {}, error() {} }, spawn: () => wChild, createInterface: ({ input }) => input === wChild.stdout ? wLines : new EE(),
-  resolvePermissionMode: () => "read-only",
+  resolvePermissionMode: () => "read-only", trackTurnOutput,
   prepareWorkerCommand: async () => ({ cmdSpec: { bin: "claude", args: [], cwd: root, stdinText: null, sandbox: "plan" }, childEnv: {}, secrets: ["sk-split-secret-9999"] }),
   readFileSync: () => JSON.stringify({ provider: "claude", sessionId: "s-stream", turnId: "t-1", cwd: root, prompt: "test" }), unlinkSync() {},
   normalizeProvider: () => "claude", getAdapter: () => ({ descriptor: claude.descriptor, parseStreamLine: parseClaudeLine, buildCommand: buildClaudeCmd }),
