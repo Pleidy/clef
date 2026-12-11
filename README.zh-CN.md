@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[![Version](https://img.shields.io/badge/version-1.1.2-2563eb)](https://github.com/Pleidy/clef/releases)
+[![Version](https://img.shields.io/badge/version-1.1.3-2563eb)](https://github.com/Pleidy/clef/releases)
 ![Platform](https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-111827)
 ![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.13-3c873a)
 ![Dependencies](https://img.shields.io/badge/npm%20%E4%BE%9D%E8%B5%96-0-16a34a)
@@ -86,6 +86,12 @@ curl -fsSL https://raw.githubusercontent.com/Pleidy/clef/main/scripts/install.sh
 协议不可用时，Clef 回退为每轮单独启动进程。
 
 已经使用 CC Switch 等中转工具时，直接选本机执行端即可。Clef 会沿用 Codex 当前服务商、Claude Code 的本机配置与环境，或 Antigravity 的 Enterprise Gateway。设置页显示 **已配置中转**，连接在实际模型请求时验证。
+
+Codex、Claude Code、Antigravity 和 OpenCode 可分别检测「官方 OAuth 订阅」与「沿用环境配置」。pi 和 dsh 使用环境配置。环境模式的模型菜单读取当前配置。没有可确认的模型列表时可跟随 CLI 默认。
+
+Claude 的「沿用环境配置」默认自动检测。支持本机客户端授权的 CC Switch 正在运行时，点「检测全部」，Clef 会向当前 Desktop 网关验证为自己签发的凭据。看到 **本机客户端已获网关授权** 后即可新建会话。菜单显示当前配置中的模型别名和显示名，同一个 Desktop 网关负责映射模型。如果上游接入了带故障切换队列的路由，重试和切换由该路由处理。
+
+公开的 CC Switch 4.0.50 尚未提供此授权。v1.1.3 的发布页附有兼容版本 CC Switch Local Clients。它可以与原版分别安装。当你选择使用兼容版时，先退出原版，再由兼容版启动已有的本机网关，最后在 Clef 点「检测全部」。使用其它网关时，Clef 仍可沿用 Claude Code 现有的中转，或复用当前 Desktop 网关可用的客户端凭据。
 
 检测和对话使用相同的 CLI 查找顺序。Clef 会查找登录 shell 与应用启动时的 PATH、包管理器目录，以及受支持的 macOS 应用内置的 CLI。自定义安装位置可以在登录 shell 中用 `CLEF_CODEX_BIN`、`CLEF_CLAUDE_BIN` 或 `CLEF_AGY_BIN` 指定绝对路径，再点「检测全部」。
 

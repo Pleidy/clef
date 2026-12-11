@@ -820,6 +820,7 @@
     void markSessionRead(target);
     state.followChainLatest = !selection.platform && (target ? isLatestInChain(target) : true);
     state.canvas = "detail";
+    ensureContextCatalog();
     state.viewMode = "single";
     state.menuOpen = false;
     const draft = state.composerDrafts[id];
@@ -3153,12 +3154,22 @@
       desktopFeedback(`请在终端执行：${cmd}`);
     }
   }
+  function catalogCwd() {
+    if (state.canvas === "new") return state.newNoProject ? "" : $("new-cwd").value.trim();
+    return state.canvas === "detail" ? getSelectedSession()?.cwd || "" : "";
+  }
+  function environmentModels(key, provider) {
+    if (key !== provider || !["codex","claude","antigravity","opencode","pi","dsh"].includes(provider)) return false;
+    return (state.modelCatalog[key]?.mode || state.settings?.providers?.[key]?.authMode || "native_env") === "native_env";
+  }
   function modelList(key, provider) {
     if (key !== provider) {
       const profile = state.settings?.customProviders?.find((p) => p.id === key);
       return (profile?.models || []).map((m) => typeof m === "string" ? { id: m, label: m, efforts: [] } : m);
     }
-    if (state.modelCatalog[key]) return state.modelCatalog[key].models;
+    const entry = state.modelCatalog[key];
+    if (entry && (!("directory" in entry) || entry.directory === catalogCwd())) return entry.models;
+    if (environmentModels(key, provider)) return [{ id: "", label: "跟随 CLI 默认" }];
     return (state.catalog?.[provider]?.models || [""]).map((id) => typeof id === "string" ? { id, label: id } : id);
   }
   const fastModeSupported = (provider, customProviderId = "") => !customProviderId && ["codex", "claude"].includes(provider);
@@ -3195,6 +3206,7 @@
     renderDraftAttachments(session);
     const draft = composerDraft(session), options = draft.options, direct = session.runMode === "direct", key = session.customProviderId || session.provider;
     const models = modelList(key, session.provider);
+    if (environmentModels(key, session.provider) && !models.some(m => m.id === options.model)) options.model = "";
     const selectedModel = models.find((m) => m.id === options.model);
     const efforts = [...new Set(["", options.effort, ...(selectedModel?.efforts || (session.customProviderId ? [] : state.catalog[session.provider]?.efforts) || [])])];
     const permissions = PERMISSIONS;
@@ -3239,15 +3251,15 @@
         }
       }
     }
-    return { model: cleanModel, effort: cleanEffort };
+    return { model: environmentModels(key, provider) ? "" : cleanModel, effort: cleanEffort };
   }
   function modelOptions(key, provider, desired, extraModels = []) {
     const list = [...modelList(key, provider)];
-    for (const id of extraModels) if (!list.some((model) => model.id === id)) list.push({ id, label: id });
-    const options = [{ id: "", label: key !== provider ? "请选择或输入模型" : "跟随 CLI 默认" }, ...list.filter((m) => m.id !== "")];
+    for (const id of environmentModels(key, provider) ? [] : extraModels) if (!list.some((model) => model.id === id)) list.push({ id, label: id });
+    const options = [{ id: "", label: list.find(m => !m.id)?.label || (key !== provider ? "请选择或输入模型" : "跟随 CLI 默认") }, ...list.filter((m) => m.id !== "")];
     const known = options.some((m) => m.id === desired);
     return options.map((m) => `<option value="${esc(m.id)}" ${m.id === desired ? "selected" : ""}>${esc(m.label || m.id || "跟随 CLI 默认")}</option>`).join("") +
-      `<option value="__custom__" ${!known && desired ? "selected" : ""}>自定义模型…</option>`;
+      (environmentModels(key, provider) ? "" : `<option value="__custom__" ${!known && desired ? "selected" : ""}>自定义模型…</option>`);
   }
   function effortsFor(key, provider, model, desired = "") {
     const entry = state.modelCatalog[key];
@@ -3298,16 +3310,27 @@
       }
     }
   }
+  let catalogRequest = 0;
+  let currentCatalogCwd;
+  function ensureContextCatalog() {
+    if (currentCatalogCwd !== catalogCwd()) void loadModelCatalog().catch(() => {});
+  }
   async function loadModelCatalog(options = {}, refresh = false) {
+    const request = ++catalogRequest, cwd = catalogCwd();
+    currentCatalogCwd = cwd;
+    if (cwd) options = { ...options, cwd };
+    else { options = { ...options }; delete options.cwd; }
     if (modelRefreshTimer) { clearTimeout(modelRefreshTimer); modelRefreshTimer = null; }
     if (refresh) modelRefreshAttempts = 0;
     const response = refresh ? await apiPost("/api/models/refresh", options) : await fetch(`/api/models?${new URLSearchParams(options)}`);
     const data = await response.json();
     if (!response.ok || data.ok === false) throw new Error(data.error || "模型目录读取失败");
+    if (request !== catalogRequest || cwd !== catalogCwd()) return data;
     Object.assign(state.modelCatalog, data.catalog || {});
+    if (state.canvas === "detail" && getSelectedSession()) renderComposerControls(getSelectedSession());
     syncModelDropdownsFromCatalog();
     const pending = Object.values(data.catalog || {}).some((entry) => entry?.refreshing);
-    if (!refresh && pending && modelRefreshAttempts < 20) {
+    if (pending && modelRefreshAttempts < 20) {
       modelRefreshAttempts++;
       modelRefreshTimer = setTimeout(async () => {
         modelRefreshTimer = null;
@@ -3342,7 +3365,8 @@
     const oldModel = currentNewModel(), oldEffort = $("new-effort").value;
     const selected = modelProfiles(choice.profile).find((p) => p.id === "default");
     const remembered = state.newModelsByChoice[value];
-    const desired = preserveModel ? oldModel : remembered !== undefined && models.some((m) => m.id === remembered) ? remembered : selected.model;
+    const requested = preserveModel ? oldModel : remembered !== undefined && models.some((m) => m.id === remembered) ? remembered : selected.model;
+    const desired = environmentModels(choice.key, choice.provider) && !models.some(m => m.id === requested) ? "" : requested;
     $("new-model").innerHTML = models.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.label || entry.id || "跟随 CLI 默认")}</option>`).join("") + (models.some((entry) => entry.id === desired) ? "" : `<option value="${esc(desired)}" hidden>${esc(desired || "跟随 CLI 默认")}</option>`);
     $("new-model").value = desired;
     state.newChoice = value;
@@ -3399,7 +3423,7 @@
       button.classList.toggle("is-open", key === name);
     }
     $("new-project-name").setAttribute("aria-expanded", String(name === "folder"));
-    if (name === "model") { renderNewModelOptions(); placeNewModelMenu(); }
+    if (name === "model") { void loadModelCatalog().catch(() => {}); renderNewModelOptions(); placeNewModelMenu(); }
     if (name === "folder") renderRecentCwds();
   }
   /** Open the model menu toward the side with more room, capped to that room, so only its list scrolls. */
@@ -3424,6 +3448,7 @@
   async function updateNewDirectory() {
     const cwd = $("new-cwd").value.trim();
     if (cwd) state.newNoProject = false;
+    ensureContextCatalog();
     renderNewHeading(state.newNoProject && !cwd);
     if (state.newNoProject && !cwd) { state.newDirectoryInfo = null; $("new-folder-name").textContent = "无项目"; $("new-folder-button").title = "在 Clef scratch 目录中开始"; rememberNewDirectory(); return; }
     const info = await readNewProject(cwd);
@@ -3501,12 +3526,14 @@
     for (const key of settingsProviderIds()) {
       const slot = document.querySelector(`[data-auth-slot="${key}"]`);
       if (slot) slot.innerHTML = renderAuthBannerHtml(key);
+      for (const label of document.querySelectorAll(`[data-zone="${key}"] [data-mode-status]`)) label.textContent = state.cliAuth[key]?.modes?.[label.dataset.modeStatus]?.summary || "待检测";
     }
   }
   function permissionSegButtons(permission) {
     return `<div class="perm-seg-group" role="radiogroup" aria-label="权限模式">${PERMISSIONS.map(([value,label,description]) => `<button type="button" role="radio" aria-checked="${value === permissionId(permission)}" class="perm-seg ${value === permissionId(permission) ? "active" : ""}" data-action="pick-zone-permission" data-permission="${value}"><strong>${label}</strong><small>${description}</small></button>`).join("")}</div>`;
   }
   function presetFields(key, provider, cfg, profile, open = false) {
+    profile = { ...profile, ...normalizeModelPreset(key, provider, profile.model, profile.effort) };
     const direct = cfg.runMode === "direct", known = !profile.model || modelList(key, provider).some((m) => m.id === profile.model);
     return `<details class="model-preset named-profile" data-profile-id="${esc(profile.id)}" ${open ? "open" : ""}><summary><span class="profile-chevron">›</span><strong data-profile-label>${esc(profile.alias)}</strong>${profile.id === "default" ? '<small class="default-profile-tag">默认配置</small>' : ""}<span class="profile-model-summary">${esc(profile.model || "跟随 CLI 默认")} · ${esc(profile.effort || "跟随强度")}</span>${profile.id !== "default" ? '<button type="button" class="profile-delete" data-action="delete-model-profile" title="删除此模型配置">×</button>' : ""}</summary><div class="named-profile-fields"><small class="custom-field-error" data-profile-error></small><div class="profile-fields-grid"><label class="zone-field profile-alias-field"><span class="field-lbl">别名</span><input data-profile-field="alias" value="${esc(profile.alias)}" ${profile.id === "default" ? "readonly" : ""}></label><label class="zone-field"><span class="field-lbl">模型</span><select data-model-select>${modelOptions(key, provider, profile.model)}</select><input class="mono ${known ? "hidden" : ""}" data-model-custom value="${esc(known ? "" : profile.model)}" placeholder="自定义模型名"></label><label class="zone-field"><span class="field-lbl">思考强度</span><select data-effort-select>${[...new Set([...effortsFor(key, provider, profile.model, profile.effort), profile.effort])].map((value) => `<option value="${esc(value)}" ${value === profile.effort ? "selected" : ""}>${esc(value || "跟随 CLI 默认")}</option>`).join("")}</select></label>${key === provider ? `<label class="zone-field ${direct || !fastModeSupported(provider) ? "hidden" : ""}" data-profile-fast-field><span class="field-lbl">快速模式</span><span class="profile-fast-setting">${newUiIcon("bolt")}快速<input type="checkbox" class="ios-switch" data-profile-fast ${profile.fast ? "checked" : ""}></span></label>` : ""}</div>${`<div class="profile-permission ${direct ? "hidden" : ""}"><span class="field-lbl">权限模式</span>${permissionSegButtons(profile.permissionMode)}<select class="sr-select" data-zone-field="permissionMode">${permissionOptions(profile.permissionMode)}</select></div><div class="profile-guardrails ${direct ? "hidden" : ""}"><label class="toggle-switch-row"><span class="field-lbl">行为约束</span><input type="checkbox" class="ios-switch" data-guardrails-enabled ${profile.guardrails?.enabled !== false ? "checked" : ""}></label><textarea data-guardrails-text rows="4" placeholder="可留空">${esc(profile.guardrails?.text || "")}</textarea><small>该配置被派发为子会话时，注入首轮。</small></div>`}</div></details>`;
   }
@@ -3517,25 +3544,12 @@
   function advancedFields(key, provider, cfg) {
     return `<div class="executor-level-settings"><label>启用 ${esc(providerInfo(provider)?.label || provider)}<button type="button" class="cli-switch ${cfg.enabled ? "on" : ""}" data-cli-action="enable" data-provider="${esc(provider)}" aria-label="启用 ${esc(provider)}" role="switch" aria-checked="${Boolean(cfg.enabled)}"></button></label><span></span><label>允许主会话编排<input type="checkbox" class="ios-switch" data-zone-field="allowMasterOrchestration" ${cfg.allowMasterOrchestration !== false ? "checked" : ""}></label></div>`;
   }
-  function claudeAuthFields(cfg) {
+  function executorAuthFields(key, cfg) {
+    const supportsOAuth = ["codex", "claude", "antigravity", "opencode"].includes(key);
+    const modes = supportsOAuth ? [["oauth", "官方 OAuth 订阅"], ["native_env", "沿用环境配置"]] : [["native_env", "沿用环境配置"]];
+    const selected = supportsOAuth && cfg.authMode === "oauth" ? "oauth" : "native_env";
     const guard = cfg.proxyGuard || {};
-    const isOAuth = cfg.authMode === "oauth";
-    return `<div class="scard">
-      <div class="scard-head">
-        <div class="scard-title">认证模式与代理门禁</div>
-        <label class="inline-switch-label"><span>启用 HTTP(S) 代理门禁</span><input type="checkbox" class="ios-switch" data-proxy-field="enabled" ${guard.enabled ? "checked" : ""} /></label>
-      </div>
-      <div class="auth-mode-grid">
-        <button type="button" class="auth-mode-card ${isOAuth ? "selected" : ""}" data-action="pick-auth-mode" data-auth-mode="oauth">
-          <strong><span>官方 OAuth 订阅</span><span class="mode-rec">推荐</span></strong>
-          <span>使用官方登录态，启动时自动屏蔽 ~/.claude/settings.json 中转凭据</span>
-        </button>
-        <button type="button" class="auth-mode-card ${!isOAuth ? "selected" : ""}" data-action="pick-auth-mode" data-auth-mode="native_env">
-          <strong><span>沿用环境配置</span></strong>
-          <span>直接继承 ~/.claude/settings.json 与终端环境变量</span>
-        </button>
-      </div>
-      <select class="sr-select" data-zone-field="authMode"><option value="native_env" ${!isOAuth ? "selected" : ""}>沿用环境配置</option><option value="oauth" ${isOAuth ? "selected" : ""}>官方 OAuth 订阅</option></select>
+    const guardFields = key === "claude" ? `<div class="scard"><div class="scard-head"><div class="scard-title">HTTP(S) 代理门禁</div><input type="checkbox" aria-label="启用 HTTP(S) 代理门禁" class="ios-switch" data-proxy-field="enabled" ${guard.enabled ? "checked" : ""}></div>
       <div class="proxy-inline-grid">
         <label class="zone-field"><span class="field-lbl">HTTP(S) 代理地址</span><input class="mono" data-proxy-field="proxyUrl" value="${esc(guard.proxyUrl || "http://127.0.0.1:7897")}" placeholder="http://127.0.0.1:7897" /></label>
         <label class="zone-field"><span class="field-lbl">允许地区</span><input class="mono" data-proxy-field="allowedRegions" value="${esc((guard.allowedRegions || []).join(","))}" placeholder="US, JP" /></label>
@@ -3543,7 +3557,12 @@
         <button type="button" class="copy-btn nowrap-btn" data-action="proxy-test">测试连通与地区</button>
       </div>
       <div class="proxy-result-line" data-proxy-result role="status"></div>
-    </div>`;
+    </div>` : "";
+    return `<div class="scard"><div class="scard-head"><div class="scard-title">认证方式</div></div>
+      <div class="auth-mode-grid">${modes.map(([id, label]) => `<button type="button" class="auth-mode-card ${id === selected ? "selected" : ""}" aria-pressed="${id === selected}" data-action="pick-auth-mode" data-auth-mode="${id}"><strong>${label}</strong><span data-mode-status="${id}">${esc(state.cliAuth[key]?.modes?.[id]?.summary || "待检测")}</span></button>`).join("")}</div>
+      <select class="sr-select" data-zone-field="authMode">${modes.map(([id,label]) => `<option value="${id}" ${id === selected ? "selected" : ""}>${label}</option>`).join("")}</select>
+      ${key === "claude" ? `<label class="zone-field ${selected === "oauth" ? "hidden" : ""}" data-env-source><span class="field-lbl">环境配置来源</span><select data-zone-field="environmentSource"><option value="auto">自动检测</option><option value="cli" ${cfg.environmentSource === "cli" ? "selected" : ""}>Claude Code 当前配置</option><option value="cc-switch-desktop" ${cfg.environmentSource === "cc-switch-desktop" ? "selected" : ""}>Claude Desktop 当前网关（含 CC Switch）</option></select></label>` : ""}
+    </div>${guardFields}`;
   }
   function providerApiKeyLink(cfg) {
     const url = cfg.protocol === "anthropic" && /api\.deepseek\.com/.test(cfg.baseUrl || "") ? "https://platform.deepseek.com/api_keys" : "";
@@ -3687,6 +3706,7 @@
   }
   function configuredAuthLabel(auth, fallback) {
     if (auth?.method === "relay") return "已配置中转";
+    if (["pi", "dsh"].includes(auth?.provider) && auth.authMode === "native_env") return "已配置";
     return ["api_key", "native_env"].includes(auth?.method) ? "已配置认证" : fallback;
   }
   function renderCliOverview() {
@@ -3702,7 +3722,7 @@
       const task = state.cliTasks.filter((item) => item.provider === id && !item.completedAtMs).at(-1), checking = state.cliChecking.has(id), busy = checking || Boolean(task);
       const status = checking ? "checking" : task ? task.action === "update" ? "updating" : "installing" : auth?.status || "unknown";
       const dependency = cliDependencyUnmet(auth);
-      const label = task?.state === "checking" || task?.phase === "checking" ? "重新检测中…" : ({ checking: "检测中…", updating: "更新中…", installing: "安装中…", ok: configuredAuthLabel(auth, "已授权"), unauthenticated: "未登录", missing: "未安装", "version-unmet": dependency ? "Node 版本过低" : "CLI 版本过低", warn: "暂未确认", unknown: "尚未检测" })[status];
+      const label = task?.state === "checking" || task?.phase === "checking" ? "重新检测中…" : ({ checking: "检测中…", updating: "更新中…", installing: "安装中…", ok: configuredAuthLabel(auth, "已授权"), unauthenticated: auth?.authMode === "native_env" ? "未检测到认证配置" : "未登录", missing: "未安装", "version-unmet": dependency ? "Node 版本过低" : "CLI 版本过低", warn: "暂未确认", unknown: "尚未检测" })[status];
       const tone = status === "ok" ? "good" : busy ? "busy" : ["unauthenticated", "warn", "version-unmet"].includes(status) ? "warn" : "";
       const latest = state.cliLatest[id], matchingSource = !latest?.source || latest.source === auth?.installSource;
       const newer = matchingSource && latest?.version && auth?.version && compareCliVersions(latest.version, auth.version) > 0;
@@ -3801,7 +3821,9 @@
     if (action === "close-detail") { state.settingsDetail = ""; applySettingsTab("providers"); renderCliOverview(); return; }
     if (action === "toggle-proxy") { try { await toggleProxyProvider(provider, button); } catch (error) { desktopFeedback(error.message); } return; }
     if (action === "remove-proxy") { try { await removeProxyProvider(provider); } catch (error) { desktopFeedback(error.message); } return; }
-    if (action === "detail") { applySettingsTab(provider); renderCliOverview(); $("cli-detail-close").focus({ preventScroll: true }); return; }
+    if (action === "detail") {
+      if (settingsProviderIds().includes(provider)) void loadModelCatalog({ provider }).catch(() => {});
+      applySettingsTab(provider); renderCliOverview(); $("cli-detail-close").focus({ preventScroll: true }); return; }
     if (action === "login") { await launchCliAuthFlow(provider); return; }
     if (action === "close-install") { state.cliDialogOpen = false; renderCliDialog(); return; }
     if (action === "copy-manual") {
@@ -3894,7 +3916,7 @@
   function renderExecutorCard(key) {
     const settings = state.settings || DEFAULT_SETTINGS;
       const cfg = settings.providers?.[key] || DEFAULT_SETTINGS.providers[key];
-      return `<div class="provider-zone-card executor-detail-card" data-zone="${key}" data-driver="${key}">${advancedFields(key, key, cfg)}${modelProfileSection(key, key, cfg)}${key === "claude" ? claudeAuthFields(cfg) : ""}${key === "dsh" ? `<div class="scard"><label class="general-setting-row"><span><strong>允许 dsh 上传会话日志</strong><small>默认关闭</small></span><input type="checkbox" data-zone-field="allowSessionLogUpload" ${cfg.allowSessionLogUpload ? "checked" : ""}></label></div>` : ""}</div>`;
+      return `<div class="provider-zone-card executor-detail-card" data-zone="${key}" data-driver="${key}">${advancedFields(key, key, cfg)}${modelProfileSection(key, key, cfg)}${executorAuthFields(key, cfg)}${key === "dsh" ? `<div class="scard"><label class="general-setting-row"><span><strong>允许 dsh 上传会话日志</strong><small>默认关闭</small></span><input type="checkbox" data-zone-field="allowSessionLogUpload" ${cfg.allowSessionLogUpload ? "checked" : ""}></label></div>` : ""}</div>`;
   }
   function renderSettingsProviders() {
     const settings = state.settings || DEFAULT_SETTINGS;
@@ -3934,7 +3956,7 @@
   function renderUpdaterBadges() {
     const u = state.updater;
     const hasUpdate = Boolean(u?.hasUpdate);
-    const curVer = u?.currentVersion || "1.1.2";
+    const curVer = u?.currentVersion || "1.1.3";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
     const navBadge = $("snav-update-badge");
     if (navBadge) {
@@ -3993,7 +4015,7 @@
         <div>
           <div class="scard-title">版本与自动更新</div>
           <div class="updater-ver-row">
-            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.2")}</span>
+            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.3")}</span>
             ${u.hasUpdate
               ? `<span class="updater-ver-pill is-new">可更新至 v${esc(u.latestVersion)}</span>`
               : `<span>${u.latestVersion ? `已是最新（v${esc(u.latestVersion)}）` : "尚未发布远端 Release"}</span>`}
@@ -4172,7 +4194,8 @@
       } else if (card && state.settingsTab === "providers") {
         validateProfileAliases(card);
         const profile = collectProfile(card);
-        if (key === "claude") Object.assign(profile, { authMode: card.querySelector('[data-zone-field="authMode"]').value, proxyGuard: collectProxyGuard(card) });
+        profile.authMode = card.querySelector('[data-zone-field="authMode"]').value;
+        if (key === "claude") Object.assign(profile, { environmentSource: card.querySelector('[data-zone-field="environmentSource"]').value, proxyGuard: collectProxyGuard(card) });
         if (key === "dsh") profile.allowSessionLogUpload = card.querySelector('[data-zone-field="allowSessionLogUpload"]').checked;
         payload = { providers: { [key]: profile } };
       } else payload = { workspaceConflictPolicy: $("settings-conflict-policy").value,
@@ -4182,6 +4205,10 @@
       const res = await apiPost("/api/settings", payload), data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "保存失败");
       state.settings = data.settings; if (data.catalog) state.catalog = data.catalog; state.settingsLoaded = true;
+      if (payload.providers) {
+        await loadModelCatalog();
+        void loadCliAuth({ provider: key, force: true });
+      }
       if (card) {
         const wrapper = document.createElement("div");
         wrapper.innerHTML = card.classList.contains("custom-provider-card") ? renderCustomProvider(state.settings.customProviders.find((p) => p.id === key)) : renderExecutorCard(key);
@@ -4459,7 +4486,13 @@
       profile.querySelector(".profile-model-summary").textContent = `${current.model || "跟随 CLI 默认"} · ${current.effort || "跟随强度"}`;
     }
     const authSel = card.querySelector('[data-zone-field="authMode"]');
-    if (authSel) for (const opt of card.querySelectorAll(".auth-mode-card[data-auth-mode]")) opt.classList.toggle("selected", opt.dataset.authMode === authSel.value);
+    if (authSel) {
+      for (const opt of card.querySelectorAll(".auth-mode-card[data-auth-mode]")) {
+        const selected = opt.dataset.authMode === authSel.value;
+        opt.classList.toggle("selected", selected); opt.setAttribute("aria-pressed", String(selected));
+      }
+      card.querySelector("[data-env-source]")?.classList.toggle("hidden", authSel.value === "oauth");
+    }
     if (card.classList.contains("custom-provider-card")) updateCustomProvider(card);
   }
   function settingsDetailCard() { return [...document.querySelectorAll(".provider-zone-card[data-zone]")].find((card) => card.dataset.zone === state.settingsDetail); }
@@ -5223,7 +5256,7 @@
     if (openSettingsBtn) {
       state.settingsReturnCanvas = state.canvas;
       setNewMenu();
-      rememberSessionView(); state.canvas = "settings";
+      rememberSessionView(); state.canvas = "settings"; ensureContextCatalog();
       render();
       loadBridgeInfo({ refreshProviders: true });
       return;
@@ -5249,7 +5282,7 @@
       state.settingsTab = openSettingsTab.dataset.tab;
       state.settingsReturnCanvas = state.canvas;
       setNewMenu();
-      rememberSessionView(); state.canvas = "settings";
+      rememberSessionView(); state.canvas = "settings"; ensureContextCatalog();
       render();
       loadBridgeInfo({ refreshProviders: true });
       return;
@@ -5365,6 +5398,7 @@
     if (state.filtersOpen && !event.target.closest("#sidebar-filter-menu, #btn-sidebar-filters")) toggleSidebarFilters(false);
     const composerMenu = event.target.closest("[data-composer-menu]");
     if (composerMenu) {
+      if (composerMenu.dataset.composerMenu === "model") void loadModelCatalog().catch(() => {});
       state.composerMenu = state.composerMenu === composerMenu.dataset.composerMenu ? "" : composerMenu.dataset.composerMenu;
       renderComposerControls(getSelectedSession()); return;
     }

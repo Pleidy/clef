@@ -135,7 +135,7 @@ export function buildCommand({
   effort = "", fast = false, allowMasterOrchestration = true,
   allowMcp = [],
   role = "worker",
-  selfContainedMcp = false,
+  officialOAuth = false, selfContainedMcp = false,
   mcpEnvironment = process.env,
   cliEnv = process.env,
   clefInstructions = "",
@@ -177,6 +177,7 @@ export function buildCommand({
     ...(clefInstructions ? ["-c", `developer_instructions=${tomlString(clefInstructions)}`] : []),
     ...(!customProvider ? ["-c", `service_tier=${tomlString(fast ? "fast" : "default")}`] : []),
     ...disableFlags,
+    ...(officialOAuth ? ["-c", 'model_provider="openai"', "-c", 'openai_base_url="https://chatgpt.com/backend-api/codex"', "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"', "-c", 'forced_login_method="chatgpt"'] : []),
     ...(permission === "full-access" && !readOnly ? ["--dangerously-bypass-approvals-and-sandbox"] : [
       "-c", `sandbox_mode=${tomlString(sb)}`, "-c", 'approval_policy="never"',
       ...(sb === "workspace-write" ? ["-c", `sandbox_workspace_write.network_access=${permission === "auto-review"}`] : []),
@@ -213,6 +214,10 @@ export function parseStreamLine(raw, ctx) {
   const out = [];
   if (!raw || typeof raw !== "object") return out;
 
+  if (raw.type === "turn.started" && (raw.turn_id || raw.turn?.id)) {
+    ctx.nativeTurnId = raw.turn_id || raw.turn.id;
+    return [{ type: "turn.native", nativeTurnId: ctx.nativeTurnId }];
+  }
   if (raw.type === "thread.started" && raw.thread_id) {
     ctx.nativeSessionId = raw.thread_id;
     return out;
@@ -758,7 +763,11 @@ export async function preflight({ isResume, targetNativeId, waitLockSec }) {
   return { ok: true };
 }
 
-export function prepareEnv({ custom, childEnv }) {
+export function prepareEnv({ custom, childEnv, native }) {
+  if (native?.mode === "oauth") {
+    for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"]) delete childEnv[key];
+    return { commandOptions: { officialOAuth: true } };
+  }
   if (custom) for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL"]) delete childEnv[key];
 }
 
@@ -807,6 +816,7 @@ export async function authProbe({ run, env, home, ensureCodexHome = ensureBridge
     text = `${error.stdout || ""}\n${error.stderr || ""}`;
   }
   const loggedIn = success && /^\s*logged in\b/im.test(text);
+  base.oauthLoggedIn = loggedIn && /chatgpt/i.test(text);
   const keyConfigured = success && /^\s*api[ -]key configured\b/im.test(text);
   if (route.invalid || route.missingKey) return { ...base, status: "warn",
     summary: route.missingKey ? "中转所需的环境变量未设置" : "Codex 配置暂无法解析", detail: "请检查当前 Codex 配置后重新检测。" };

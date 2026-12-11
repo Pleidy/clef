@@ -10,6 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { openSync, readFileSync, unlinkSync } from "node:fs";
+import { findExecTurn } from "./codex-turns.mjs";
 import { createInterface } from "node:readline";
 import { getAdapter, normalizeProvider } from "../adapters/index.mjs";
 import {
@@ -573,6 +574,13 @@ async function finishTurn(code, signal) {
   const completedAtMs = Date.now();
   const durationMs = Math.max(0, completedAtMs - startedAtMs);
   const finalMsg = (ctx.finalMessage || ctx.lastMessage || "").trim();
+  if (provider === "codex" && ctx.nativeSessionId && !ctx.nativeTurnId) {
+    try {
+      const rollout = adapter.descriptor.liveTimeline(ctx.nativeSessionId);
+      const turn = findExecTurn({ processStartedAtMs: cliStartedAtMs, completedAtMs, userMessage: prompt, finalMessage: finalMsg }, rollout.turns);
+      if (turn) appendEvent(sessionId, { type: "turn.native", turnId, nativeTurnId: turn.turnId });
+    } catch { /* The rollout can arrive after exit. The timeline reconciles it on read. */ }
+  }
 
   let status = "completed";
   if (interrupted || ctx.interrupted || signal === "SIGTERM" || signal === "SIGINT") {

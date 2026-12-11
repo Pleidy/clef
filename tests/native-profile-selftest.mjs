@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { nativeProfile, subscriptionProviders } from "../core/native-profile.mjs";
+import { findExecTurn } from "../core/codex-turns.mjs";
+import { createModelCatalog } from "../core/models.mjs";
+import { prepareWorkerCommand } from "../core/launch-context.mjs";
+import { getAdapter } from "../adapters/index.mjs";
+
+const home = mkdtempSync(join(tmpdir(), "clef-native-profiles-"));
+const cwd = join(home, "project"), env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, "claude-code") };
+const put = (path, data) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(data)); };
+const profileFor = (provider, profile = {}) => nativeProfile(provider, { profile, home, env, cwd });
+try {
+  assert.deepEqual(subscriptionProviders, ["codex", "claude", "antigravity", "opencode"]);
+  for (const id of ["pi", "dsh"]) assert.equal(profileFor(id, { authMode: "oauth" }).mode, "native_env");
+  put(join(env.CLAUDE_CONFIG_DIR, "settings.json"), { env: { ANTHROPIC_BASE_URL: "https://relay.invalid", ANTHROPIC_AUTH_TOKEN: "fixture", ANTHROPIC_MODEL: "relay-a" } });
+  assert.deepEqual(profileFor("claude").models, ["relay-a"]);
+  put(join(cwd, ".claude/settings.local.json"), { availableModels: ["project-b"], env: { ANTHROPIC_BASE_URL: "https://project.invalid" } });
+  const project = profileFor("claude");
+  assert.deepEqual(project.models, ["project-b"]);
+  assert.equal(project.headers, null);
+  const support = join(home, "Library/Application Support"), library = join(support, "Claude-3p/configLibrary");
+  const deployment = join(support, "Claude/claude_desktop_config.json");
+  put(deployment, { deploymentMode: "3p" });
+  for (const id of ["active", "other"]) put(join(library, id + ".json"), { inferenceProvider: "gateway",
+    inferenceGatewayBaseUrl: "http://127.0.0.1:15721/claude-desktop", inferenceGatewayApiKey: "fixture-private", inferenceGatewayAuthScheme: "bearer",
+    inferenceModels: [{ name: id + "-route", labelOverride: "upstream" }] });
+  put(join(library, "_meta.json"), { appliedId: "active" });
+  const profile = { environmentSource: "cc-switch-desktop" };
+  const settingsReader = () => ({ providers: { claude: profile }, customProviders: [] });
+  const catalog = createModelCatalog({ home, env, settingsReader, fetchImpl: () => { throw Error("explicit route list does not need discovery"); } });
+  const read = async () => (await catalog.refresh({ provider: "claude" })).catalog.claude;
+  const first = await read();
+  assert.deepEqual(first.models.map(m => m.id), ["", "active-route"]);
+  assert.equal(first.models[1].label, "upstream · active-route");
+  assert.equal(first.defaultModel, "active-route");
+  assert(!JSON.stringify(first).includes("fixture-private"));
+  put(join(library, "_meta.json"), { appliedId: "other" });
+  assert.deepEqual((await read()).models.map(m => m.id), ["", "other-route"]);
+  put(join(library, "other.json"), { inferenceProvider: "gateway", inferenceGatewayBaseUrl: "http://127.0.0.1:15721/claude-desktop",
+    inferenceGatewayApiKey: "__sealed__:v1:fixture", inferenceModels: ["mapped"] });
+  assert(profileFor("claude", profile).missing);
+  assert.equal(profileFor("claude", profile).apiKey, "");
+  assert(!JSON.stringify(await read()).includes("__sealed__"));
+  const baseUrl = "http://127.0.0.1:15721/claude-desktop";
+  const grants = join(home, ".cc-switch-clients");
+  mkdirSync(grants, { mode: 0o700 });
+  const grantFile = join(grants, "clef-" + createHash("sha256").update(baseUrl).digest("hex") + ".json");
+  const token = "ccsl1_" + randomBytes(32).toString("hex");
+  const grant = { version: 1, client: "clef", baseUrl, scope: "claude-desktop:inference", token };
+  put(grantFile, grant);
+  chmodSync(grantFile, 0o600);
+  assert(profileFor("claude", profile).delegated);
+  assert(profileFor("claude").delegated);
+  assert.equal(profileFor("claude", { environmentSource: "cli" }).origin, "cli");
+  assert.equal(profileFor("claude", profile).headers.Authorization, "Bearer " + token);
+  assert(!JSON.stringify(await read()).includes(token));
+  for (const amendment of [{ baseUrl: baseUrl + "/other" }, { scope: "unrelated" }, { client: "other" }]) {
+    put(grantFile, { ...grant, ...amendment });
+    assert(profileFor("claude", profile).missing);
+  }
+  put(grantFile, grant);
+  chmodSync(grantFile, 0o644);
+  assert(profileFor("claude", profile).missing);
+  rmSync(grantFile);
+  const cliFile = join(env.CLAUDE_CONFIG_DIR, "settings.json");
+  rmSync(join(cwd, ".claude/settings.local.json"));
+  put(cliFile, {});
+  assert.equal(profileFor("claude").origin, "cc-switch-desktop");
+  assert(profileFor("claude").missing);
+  for (const url of [baseUrl + "/other", baseUrl.replace("15721", "15723"), baseUrl.replace("http:", "https:")]) {
+    put(cliFile, { env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: "unrelated-fixture" } });
+    assert(profileFor("claude", profile).missing);
+    assert.equal(profileFor("claude").origin, "cli");
+  }
+  put(cliFile, { env: { ANTHROPIC_BASE_URL: baseUrl } });
+  Object.assign(env, { ANTHROPIC_AUTH_TOKEN: "wrong-cli", ANTHROPIC_BASE_URL: baseUrl + "/other" });
+  assert(profileFor("claude", profile).missing);
+  put(cliFile, { env: { ANTHROPIC_BASE_URL: baseUrl + "/", ANTHROPIC_AUTH_TOKEN: "same-gateway-fixture", ANTHROPIC_MODEL: "outdated-route" } });
+  const authorized = profileFor("claude");
+  assert(!authorized.missing);
+  assert.equal(authorized.headers.Authorization, "Bearer same-gateway-fixture");
+  const catalogAfterDetection = await read();
+  assert.deepEqual(catalogAfterDetection.models.map(m => m.id), ["", "mapped"]);
+  assert(!JSON.stringify(catalogAfterDetection).includes("same-gateway-fixture"));
+  const job = { provider: "claude", cwd, prompt: "fixture", mode: "new", model: "mapped", role: "worker" };
+  const options = { settingsReader, parentEnv: env, proxyCheck: async () => ({env:{}}) };
+  const { cmdSpec, childEnv } = await prepareWorkerCommand(getAdapter("claude"), job, options);
+  assert.equal(childEnv.ANTHROPIC_AUTH_TOKEN, "same-gateway-fixture");
+  assert.equal(childEnv.ANTHROPIC_BASE_URL, baseUrl);
+  assert.equal(cmdSpec.args[cmdSpec.args.indexOf("--model") + 1], "mapped");
+  assert(!JSON.stringify(cmdSpec).includes("same-gateway-fixture"));
+  await assert.rejects(prepareWorkerCommand(getAdapter("claude"), { ...job, model: "outdated-route" }, options), /模型已不在当前配置/);
+  put(cliFile, { env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: "rotated-fixture" } });
+  assert.notEqual(profileFor("claude").identity, authorized.identity);
+  put(deployment, { deploymentMode: "1p" });
+  assert(profileFor("claude", profile).missing);
+  assert.deepEqual((await read()).models.map(m => m.id), [""]);
+  console.log("PASS native model source, project override, active Desktop route rotation and secret-free catalog");
+  const record = { processStartedAtMs: 12885, completedAtMs: 15000, userMessage: "again", finalMessage: "ok" };
+  const turn = { startedAtMs: 12000, userMessage: "again", finalMessage: "ok" };
+  assert.equal(findExecTurn(record, [{ ...turn, startedAtMs: 9000 }, turn, { ...turn, startedAtMs: 16000 }]), turn);
+  assert.equal(findExecTurn(record, [turn, { ...turn, startedAtMs: 13000 }]), null);
+  assert.equal(findExecTurn(record, [{ ...turn, clientUserMessageId: "other" }]), null);
+  assert.equal(findExecTurn(record, [{ ...turn, finalMessage: "different" }]), null);
+  console.log("PASS Codex rounded legacy timestamps, distinct repeated prompts and ambiguous matches");
+} finally { rmSync(home, { recursive: true, force: true }); }

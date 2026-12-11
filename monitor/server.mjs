@@ -44,6 +44,8 @@ import { featurePreview, sessionCheckpoint } from "../core/session-features.mjs"
 import { checkpointAvailability } from "../core/checkpoints.mjs";
 import { quoteShell } from "../core/shell.mjs";
 import { testProviderConnection } from "../core/provider-test.mjs";
+import { subscriptionProviders } from "../core/native-profile.mjs";
+import { findExecTurn } from "../core/codex-turns.mjs";
 import { modelCatalog, createModelCatalog } from "../core/models.mjs";
 import { checkClaudeProxyGuard, validateProxyGuard } from "../core/proxy-guard.mjs";
 import { resolvePermissionMode, PERMISSION_LABELS } from "../core/permissions.mjs";
@@ -294,6 +296,13 @@ function loadSessionTimeline(meta, live) {
           }
           for (const turn of history) matched.add(turn);
           if (history.length) nativeByJournal.set(record, history.at(-1));
+        }
+        const legacy = managed.filter(record => !nativeByJournal.has(record) && !record.nativeTurnId && !record.nativeTurnIds?.length);
+        const pairs = legacy.map(record => [record, findExecTurn(record, rollout.turns.filter(turn => !matched.has(turn)))]);
+        for (const [record, turn] of pairs) {
+          if (!turn || pairs.some(([other, candidate]) => other !== record && candidate === turn)) continue;
+          matched.add(turn);
+          nativeByJournal.set(record, turn);
         }
         const native = rollout.turns.filter((turn) => !matched.has(turn) && turn.startedAtMs < boundary).map((turn) => turn === last && turn.status === "running" && complete && turn.startedAtMs <= complete.completedAtMs + 2000 ? { ...turn, status: complete.status, completedAtMs: complete.completedAtMs, durationMs: complete.durationMs, stoppedDescendants: complete.stoppedDescendants } : turn);
         const journal = evs.turns.filter((turn) => managed.includes(turn) || turn.startedAtMs >= boundary).map((turn) => {
@@ -759,7 +768,7 @@ export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
   return { sessionId: session.sessionId, session, queuedMessages: session.queuedMessages, etag };
 }
 
-const MODEL_NAME_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
+const MODEL_NAME_RE = /^[A-Za-z0-9._:/+@\[\]-]{1,160}$/;
 
 function validateDirectoryPath(raw, { allowEmpty = false } = {}) {
   if (typeof raw !== "string" || raw.includes("\0")) throw new Error("工作目录必须是有效路径");
@@ -923,11 +932,19 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     out.providers = {};
     for (const [key, cfg] of Object.entries(body.providers)) {
       const descriptor = getDescriptor(key);
-      const extra = ["enabled", ...Object.keys(descriptor.defaults.extraProfileFields)];
+      const extra = ["enabled", "authMode", ...Object.keys(descriptor.defaults.extraProfileFields)];
       const next = validateProfile(cfg, key, extra);
       if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
       for (const field of extra) if (cfg[field] !== undefined) next[field] = cfg[field];
       Object.assign(next, descriptor.validateProfile?.(cfg));
+      if (cfg.authMode !== undefined) {
+        if (!(cfg.authMode === "native_env" || (cfg.authMode === "oauth" && subscriptionProviders.includes(key)))) throw Error("无效的认证模式");
+        next.authMode = cfg.authMode;
+      }
+      if (key === "claude" && cfg.environmentSource !== undefined) {
+        if (!["auto", "cli", "cc-switch-desktop"].includes(cfg.environmentSource)) throw Error("无效的环境配置来源");
+        next.environmentSource = cfg.environmentSource;
+      }
       out.providers[key] = next;
     }
   }
@@ -1496,7 +1513,9 @@ export const server = createServer(async (req, res) => {
     if (refresh && !verifyMutationAuth(req, res, { requireJson: true })) return;
     try {
       const options = refresh ? await readJsonBody(req, 4096) : Object.fromEntries(url.searchParams);
-      objectFields(options, ["provider", "customProviderId"], "模型请求");
+      objectFields(options, ["provider", "customProviderId", "cwd"], "模型请求");
+      if (options.cwd) options.cwd = validateDirectoryPath(options.cwd, { allowEmpty: false });
+      await loginShellEnv().catch(() => {});
       for (const value of Object.values(options)) if (typeof value !== "string") throw new Error("模型请求参数必须是字符串");
       return sendJson(res, { ok: true, ...(refresh ? await modelCatalog.refresh(options) : modelCatalog.get(options)) });
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }

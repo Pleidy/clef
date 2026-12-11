@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { nativeProfile } from "./native-profile.mjs";
+import { cliExecutionEnv } from "./shell.mjs";
 import { promptWithAttachments } from "./text-attachments.mjs";
 /** One detached owner per conversation; the journal remains the source of truth. */
 import { getAdapter } from "../adapters/index.mjs";
@@ -169,7 +171,7 @@ async function reserveSlot() {
 function nativeLaunchKey(next) {
   const settings = readSettings(), custom = settings.customProviders.find((p) => p.id === next.customProviderId), profile = settings.providers[next.provider];
   return JSON.stringify([next.cwd, next.isolation?.repoCwd, next.permissionMode, next.allowMasterOrchestration !== false,
-    profile.authMode, profile.proxyGuard, custom?.id, custom?.protocol, custom?.baseUrl, custom?.apiKey]);
+    custom ? "" : nativeProfile(next.provider, { profile, cwd: next.cwd, env: cliExecutionEnv() }).identity, profile.authMode, profile.proxyGuard, custom?.id, custom?.protocol, custom?.baseUrl, custom?.apiKey]);
 }
 async function connect(next) {
   await reserveSlot();

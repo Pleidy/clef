@@ -1,6 +1,6 @@
 import { contentImages } from "../core/session-content.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
-import { open, readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 /**
  * Claude Code CLI adapter (`claude -p --output-format stream-json --verbose`).
  *
@@ -110,7 +110,9 @@ export function buildCommand({
   args.push("--permission-mode", cliMode);
   if (clefInstructions) args.push("--append-system-prompt", clefInstructions);
   if (isMaster || isWorkerMcp || readOnly) args.push("--allowed-tools", [...(readOnly ? CLAUDE_READONLY_ALLOWED_TOOLS : []), ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])].join(","));
-  if (customProvider) {
+  if (customProvider?.credentialType === "bearer") {
+    args.push("--settings", JSON.stringify({ env: { ANTHROPIC_BASE_URL: customProvider.baseUrl, ANTHROPIC_API_KEY: "", ...proxyEnv }, apiKeyHelper: "" }));
+  } else if (customProvider) {
     // Keep credentials in childEnv. A fixed helper reads the key from that environment;
     // high-priority empty values override stale user-level API credentials.
     args.push("--settings", JSON.stringify({
@@ -328,7 +330,7 @@ function isClaudeOAuth(status) {
     (!status.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod));
 }
 
-export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, run }) {
+export async function prepareEnv({ job, custom, childEnv, native, profile, proxyCheck, run }) {
   if ((job.role === "worker" || job.headless) && resolvePermissionMode(job) !== "read-only") childEnv.MCP_TOOL_TIMEOUT = "43200000";
   let proxyEnv = {};
   const oauth = !custom && profile.authMode === "oauth";
@@ -341,6 +343,11 @@ export async function prepareEnv({ job, custom, childEnv, profile, proxyCheck, r
     }
     const guard = await proxyCheck(profile.proxyGuard);
     proxyEnv = guard.env;
+    if (native?.delegated) {
+      const host = new URL(native.baseUrl).hostname;
+      const noProxy = [...new Set([host, ...(proxyEnv.NO_PROXY || childEnv.NO_PROXY || childEnv.no_proxy || "").split(",").filter(Boolean)])].join(",");
+      proxyEnv = { ...proxyEnv, NO_PROXY: noProxy, no_proxy: noProxy };
+    }
     Object.assign(childEnv, proxyEnv);
   }
   return { commandOptions: { proxyEnv, authMode: oauth ? "oauth" : "native_env" }, validate: async (cmdSpec) => {
@@ -523,34 +530,6 @@ export async function listModels({ home, item, validModel }) {
   for (const alias of ["opus", "sonnet", "haiku"]) {
     if (!byId.has(alias)) byId.set(alias, item(alias, alias, descriptor.catalog.efforts));
   }
-  const files = [];
-  const root = join(home, ".claude/projects");
-  for (const dir of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-    if (!dir.isDirectory()) continue;
-    const folder = join(root, dir.name);
-    for (const file of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
-      if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
-      const path = join(folder, file.name);
-      const info = await stat(path).catch(() => null);
-      if (info) files.push({ path, ...info });
-    }
-  }
-  for (const file of files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 30)) {
-    let handle;
-    try {
-      handle = await open(file.path, "r");
-      const length = Math.min(file.size, 128 * 1024), buffer = Buffer.alloc(length);
-      await handle.read(buffer, 0, length, file.size - length);
-      for (const line of buffer.toString("utf8").split("\n")) {
-        try {
-          const rec = JSON.parse(line), id = rec.message?.model || rec.requestedModel || rec.model;
-          if (validModel(id) && id && id !== "<synthetic>" && !byId.has(id)) {
-            byId.set(id, item(id, id, descriptor.catalog.efforts));
-          }
-        } catch {}
-      }
-    } catch {} finally { await handle?.close(); }
-  }
   return [...byId.values()];
 }
 
@@ -592,7 +571,7 @@ export const descriptor = {
   id: "claude", order: 20, aliases: [], label: "Claude Code", color: "#c66d40", binEnv: "CLEF_CLAUDE_BIN", binName: "claude",
   catalog: { models: ["", "opus", "sonnet", "haiku", "claude-opus-5-5"], efforts: ["", "low", "medium", "high", "xhigh", "max"], defaultModel: "", defaultEffort: "" },
   defaults: { permissionMode: "ask", guardrails: { enabled: true, text: "1. 仅改动本次目标直接涉及的代码，严禁顺手重构无关旧逻辑、批量调整代码风格或增删无关注释。\n2. 直接给出改动与验证结论，避免冗长铺垫。" },
-    extraProfileFields: { authMode: "native_env", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
+    extraProfileFields: { authMode: "native_env", environmentSource: "auto", proxyGuard: { enabled: false, proxyUrl: "http://127.0.0.1:7897", allowedRegions: [], blockedRegions: [] } } },
   customProtocols: ["anthropic"],
   residentTransport: "stream-json",
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: false, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "token",

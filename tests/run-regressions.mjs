@@ -32,7 +32,11 @@ async function runTest(name, index) {
 }
 const results = new Array(files.length);
 // Measure checkpoint/dispatch/SSE deadlines without competing Chrome/CLI fixtures.
-const serial = new Set(["checkpoint-selftest.mjs", "chat-coverage-finishing-selftest.mjs", "chat-foundation-selftest.mjs", "chat-foundation-ui-selftest.mjs", "session-host-selftest.mjs"]);
+const serial = new Set([
+  "checkpoint-selftest.mjs", "chat-coverage-finishing-selftest.mjs", "chat-foundation-selftest.mjs",
+  "chat-foundation-ui-selftest.mjs", "desktop-ui-smoke.mjs", "session-host-selftest.mjs",
+  "session-host-ui-selftest.mjs", "nested-dispatch-selftest.mjs", "optimization-selftest.mjs",
+]);
 const parallel = files.map((name, index) => ({ name, index })).filter((t) => !serial.has(t.name));
 let next = 0;
 await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {

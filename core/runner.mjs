@@ -153,7 +153,7 @@ export function resolveSessionOptions(input, { settings = readSettings(), existi
   const options = resolveProfileOptions(input, config, { existing: sameProfile ? { ...existing, permissionMode: existing.sessionPermissionMode || existing.permissionMode } : null, live, customProviders: settings.customProviders });
   // A proxy has no CLI model default: a catalog-only configuration uses its first model.
   if (custom && !sameProfile && input.model === undefined && !options.model) options.model = custom.models?.[0]?.id || "";
-  if (typeof options.model !== "string" || (options.model && !/^[A-Za-z0-9._:/-]{1,160}$/.test(options.model))) throw new Error("模型名称格式无效");
+  if (typeof options.model !== "string" || (options.model && !/^[A-Za-z0-9._:/+@\[\]-]{1,160}$/.test(options.model))) throw new Error("模型名称格式无效");
   if (typeof options.effort !== "string" || (options.effort && !/^[a-z]{1,16}$/.test(options.effort))) throw new Error("思考强度格式无效");
   if (input.fast !== undefined && typeof input.fast !== "boolean") throw new Error("fast 必须是布尔值");
   if (custom?.protocol === "openai-responses" && !options.model) throw new Error("OpenAI Responses 自定义服务商必须明确指定模型");

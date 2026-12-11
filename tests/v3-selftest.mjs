@@ -156,22 +156,25 @@ const modelFetch = async (url, options) => {
 };
 const catalog = createModelCatalog({ home: root, now: () => clock, fetchImpl: modelFetch,
   run: async (_bin, args, options) => { agyCalls++; assert.deepEqual(args, ["models"]); assert.equal(options.timeout, 8000); if (agyFails) throw new Error("failed"); return { stdout: "ID\tName\nfixture-agy\tFixture Agy\nfixture-space    Space Label\n" }; } });
+assert.deepEqual((await catalog.refresh({ provider: "claude" })).catalog.claude.models.map(m => m.id), [""]);
+assert.deepEqual((await catalog.refresh({ provider: "codex" })).catalog.codex.models.map(m => m.id), [""]);
+writeSettings({ providers: { codex: { authMode: "oauth" }, claude: { authMode: "oauth" } } });
 let cxCatalog = (await catalog.refresh({ provider: "codex" })).catalog.codex;
-assert.deepEqual(cxCatalog.models, [{ id: "fixture-codex", label: "Actual local model", efforts: ["low", "high"] }]);
+assert.deepEqual(cxCatalog.models.filter(m => m.id), [{ id: "fixture-codex", label: "Actual local model", efforts: ["low", "high"] }]);
 json(cacheFile, { models: [] });
 clock += MODEL_CACHE_TTL_MS - 1;
 assert.equal(catalog.get({ provider: "codex" }).catalog.codex.stale, false);
 clock++;
 assert.equal(catalog.get({ provider: "codex" }).catalog.codex.stale, true);
 cxCatalog = (await catalog.refresh({ provider: "codex" })).catalog.codex;
-assert.equal(cxCatalog.models[0].id, "fallback-codex");
+assert.equal(cxCatalog.models[1].id, "fallback-codex");
 put(join(root, ".codex/models_cache.json"), "invalid");
 const oldTime = cxCatalog.updatedAtMs;
 cxCatalog = (await catalog.refresh({ provider: "codex" })).catalog.codex;
-assert(cxCatalog.error); assert.equal(cxCatalog.models[0].id, "fallback-codex"); assert.equal(cxCatalog.updatedAtMs, oldTime);
+assert(cxCatalog.error); assert.equal(cxCatalog.models[1].id, "fallback-codex"); assert.equal(cxCatalog.updatedAtMs, oldTime);
 let ccCatalog = (await catalog.refresh({ provider: "claude" })).catalog.claude;
 assert.deepEqual(ccCatalog.models.slice(0, 4).map((x) => x.id), ["", "opus", "sonnet", "haiku"]);
-assert(ccCatalog.models.some((m) => m.id === "claude-local-actual"));
+assert(!ccCatalog.models.some((m) => m.id === "claude-local-actual"));
 // Official ~/.claude/cache/model-catalog/*.json takes precedence with display names & per-model efforts
 json(join(root, ".claude/cache/model-catalog/test-ccd.json"), {
   version: 2,
@@ -192,10 +195,10 @@ assert.deepEqual(ccCatalog.models.slice(0, 4).map((x) => x.id), ["", "claude-opu
 assert.equal(ccCatalog.models[1].label, "Opus 5.5");
 assert.deepEqual(ccCatalog.models[2].efforts, ["low", "high", "max"]);
 assert.deepEqual(ccCatalog.models[3].efforts, []);
-assert(ccCatalog.models.some((m) => m.id === "claude-local-actual"));
+assert(!ccCatalog.models.some((m) => m.id === "claude-local-actual"));
 await Promise.all([catalog.refresh({ provider: "antigravity" }), catalog.refresh({ provider: "antigravity" })]);
 assert.equal(agyCalls, 1);
-assert.deepEqual(catalog.get({ provider: "antigravity" }).catalog.antigravity.models.map((m) => m.id), ["fixture-agy", "fixture-space"]);
+assert.deepEqual(catalog.get({ provider: "antigravity" }).catalog.antigravity.models.map((m) => m.id), ["", "fixture-agy", "fixture-space"]);
 // Antigravity effort-suffixed models group cleanly by family and map back to real variant IDs in buildCommand
 const groupedAgy = agy.groupAgyModels([
   { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
@@ -218,7 +221,7 @@ assert.equal(agyLegacyOverrideCmd.args[agyLegacyOverrideCmd.args.indexOf("--mode
 clock += MODEL_CACHE_TTL_MS;
 agyFails = true;
 assert((await catalog.refresh({ provider: "antigravity" })).catalog.antigravity.error);
-assert.equal(catalog.get({ provider: "antigravity" }).catalog.antigravity.models[0].id, "fixture-agy");
+assert.equal(catalog.get({ provider: "antigravity" }).catalog.antigravity.models[1].id, "fixture-agy");
 await catalog.refresh({ provider: "antigravity" }); // joins the background retry
 agyFails = false;
 const customOptions = { customProviderId: custom.id };
@@ -400,7 +403,7 @@ try {
   assert.equal((await post("/api/proxy-test", { proxyGuard: { enabled: true, proxyUrl: "socks5://127.0.0.1:1" } })).status, 400);
   json(cacheFile, { models: [{ slug: "api-local", visibility: "list", supported_reasoning_levels: [{ effort: "low" }] }] });
   assert.equal((await post("/api/models/refresh", { provider: "codex" })).status, 200);
-  assert.equal((await (await fetch(base + "/api/models?provider=codex")).json()).catalog.codex.models[0].id, "api-local");
+  assert.equal((await (await fetch(base + "/api/models?provider=codex")).json()).catalog.codex.models[1].id, "api-local");
   const publicGet = await (await fetch(base + "/api/settings")).text();
   assert(!publicGet.includes(secret) && publicGet.includes('"hasApiKey":true'));
   const publicPost = await (await post("/api/settings", { customProviders: readSettings().customProviders.map(({ apiKey, ...p }) => ({ ...p, apiKey: "" })) })).text();

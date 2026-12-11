@@ -1,3 +1,4 @@
+import { agyGateway } from "../core/native-profile.mjs";
 import { CLI_INSTALL } from "../core/cli-install.mjs";
 /**
  * Antigravity CLI (`agy`) adapter.
@@ -425,14 +426,8 @@ function isTimeoutOrTransientErr(err) {
 }
 
 function nativeGateway(home, env) {
-  let gateway;
-  try { gateway = JSON.parse(readFileSync(join(home, ".gemini", "config", "config.json"), "utf8"))?.gateway; }
-  catch (error) { if (error.code !== "ENOENT") return "invalid"; }
-  if (!env.AGY_LLM_GATEWAY_URL && gateway?.enabled !== true) return "";
-  try {
-    const url = new URL(env.AGY_LLM_GATEWAY_URL || gateway?.url);
-    return ["http:", "https:"].includes(url.protocol) ? "configured" : "invalid";
-  } catch { return "invalid"; }
+  const gateway = agyGateway(home, env);
+  return gateway.invalid ? "invalid" : gateway.baseUrl ? "configured" : "";
 }
 
 export async function authProbe({ home, run, env, now, stateDir, previousOk = null }) {
@@ -548,10 +543,8 @@ export async function authProbe({ home, run, env, now, stateDir, previousOk = nu
 
 authProbe.okCacheTtlMs = 5 * 60_000;
 
-export async function listModels({ run, item, validModel, maxBytes }) {
-  await loginShellEnv().catch(() => {});
-  const env = cliExecutionEnv();
-  const { stdout } = await run(resolveAgyBin({ env }), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: maxBytes, env });
+export async function listModels({ run, item, validModel, maxBytes, env = cliExecutionEnv(), cwd }) {
+  const { stdout } = await run(resolveAgyBin({ env }), ["models"], { encoding: "utf8", timeout: 8000, maxBuffer: maxBytes, env, cwd });
   const raw = String(stdout).replace(/\x1b\[[0-9;]*m/g, "").split("\n").flatMap((line) => {
     const match = line.trim().replace(/^[*•]\s+/, "").match(/^([A-Za-z0-9._:/-]+)(?:\s+(.+))?$/);
     return match && validModel(match[1]) && !/^(id|model|models|available)$/i.test(match[1]) ? [item(match[1], match[2] || match[1])] : [];

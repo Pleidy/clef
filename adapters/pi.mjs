@@ -9,7 +9,7 @@ import { addUsage } from "../core/usage-math.mjs";
 
 export const resolvePiBin = (context) => resolveCliBin("pi", "CLEF_PI_BIN", context);
 const managedDir = (custom, model) => join(STATE_DIR, "provider-config/pi", createHash("sha256").update(`${custom.id}/${custom.protocol}/${model}`).digest("hex").slice(0, 20));
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, allowMasterOrchestration = true, role = "worker", customProvider, agentDir }) {
+export function buildCommand({ cliEnv = process.env, prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, allowMasterOrchestration = true, role = "worker", customProvider, agentDir }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly });
   const args = ["--mode", "json", "--print"];
   if (customProvider) args.push("--agent-dir", agentDir || managedDir(customProvider, model), "--session-dir", join(STATE_DIR, "pi-sessions"));
@@ -21,7 +21,7 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
   if (permission !== "full-access" || readOnly) args.push("-e", join(APP_ROOT, "adapters/pi/clef-guard.ts"));
   if (!allowMasterOrchestration) args.push("--no-mcp");
   else args.push("-e", "builtin:mcp", "-e", join(APP_ROOT, "adapters/pi/clef-mcp.ts"));
-  return { bin: resolvePiBin(), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
+  return { bin: resolvePiBin({ env: cliEnv }), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
     env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly === true ? "1" : "0" } };
 }
 export async function prepareEnv({ job, custom }) {
@@ -73,8 +73,8 @@ export function parseStreamLine(raw, ctx) {
   return out;
 }
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} pi ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
-export async function listModels({ run, item, validModel }) {
-  const result = await run(resolvePiBin(), ["--list-models"], { encoding: "utf8", timeout: 15000 });
+export async function listModels({ run, item, validModel, env = process.env, cwd }) {
+  const result = await run(resolvePiBin({ env }), ["--list-models"], { env, cwd, encoding: "utf8", timeout: 15000 });
   return String(result.stdout).split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter(([provider, model, context]) => provider && model && /^\d/.test(context || "") && validModel(`${provider}/${model}`)).map(([provider, model]) => item(`${provider}/${model}`));
 }
 export async function authProbe({ run, env, home }) {

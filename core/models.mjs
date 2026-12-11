@@ -1,3 +1,5 @@
+import { nativeProfile } from "./native-profile.mjs";
+import { cliExecutionEnv } from "./shell.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 
@@ -12,7 +14,7 @@ import { normalizeProviderBaseUrl, readSettings } from "./store.mjs";
 export const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_MODELS_BYTES = 512 * 1024;
 const runAsync = promisify(execFile);
-const validModel = (id) => typeof id === "string" && (id === "" || /^[A-Za-z0-9._:/-]{1,160}$/.test(id));
+const validModel = (id) => typeof id === "string" && (id === "" || /^[A-Za-z0-9._:/+@\[\]-]{1,160}$/.test(id));
 const item = (id, label = id, efforts = []) => ({ id, label: label || id || "跟随 CLI 默认", efforts });
 
 export async function readLimitedJson(response, maxBytes = MAX_MODELS_BYTES) {
@@ -39,9 +41,9 @@ export function modelsEndpoint(provider) {
 }
 
 export function createModelCatalog({ home = homedir(), codexHome = process.env.BRIDGE_CODEX_HOME || BRIDGE_CODEX_HOME,
-  settingsReader = readSettings, run = runAsync, fetchImpl = fetch, now = Date.now } = {}) {
+  settingsReader = readSettings, run = runAsync, fetchImpl = fetch, now = Date.now, env: parentEnv = process.env } = {}) {
   const cache = new Map(), inFlight = new Map();
-  function source(provider, customProviderId = "") {
+  function source(provider, customProviderId = "", cwd = "") {
     if (customProviderId) {
       const custom = settingsReader().customProviders.find((p) => p.id === customProviderId);
       if (!custom) throw new Error("仅接受已保存的 customProviderId");
@@ -51,10 +53,13 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       return { provider: custom.runMode === "direct" ? "direct" : driver, custom, key: `custom:${custom.id}:${digest}` };
     }
     if (!Object.hasOwn(PROVIDER_CATALOG, provider)) throw new Error("无效的模型服务商");
-    return { provider, key: provider };
+    const env = cliExecutionEnv(parentEnv), profile = settingsReader().providers?.[provider];
+    const native = nativeProfile(provider, { profile, env, home, cwd });
+    return { provider, native, env, cwd, key: provider + ":" + native.identity };
   }
   const fallback = (src) => src.custom
     ? normalizeProviderModels(src.custom.models || [])
+    : src.native?.mode === "native_env" ? src.native.models.map(id => item(id, src.native.labels?.[id] || id, PROVIDER_CATALOG[src.provider].efforts))
     : PROVIDER_CATALOG[src.provider].models.map((id) => item(id, id, src.provider === "codex" ? null : PROVIDER_CATALOG[src.provider].efforts));
   async function fetchModels(src) {
     if (src.custom) {
@@ -68,11 +73,30 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
         return (Array.isArray(data.data) ? data.data : []).filter((x) => validModel(x.id) && x.id).map((x) => item(x.id, x.name || x.id, Array.isArray(x.efforts) ? x.efforts : Array.isArray(x.supported_reasoning_efforts) ? x.supported_reasoning_efforts : []));
       } finally { clearTimeout(timer); }
     }
-    return getDescriptor(src.provider).listModels({ home, codexHome, run, item, validModel, maxBytes: MAX_MODELS_BYTES });
+    const route = src.native;
+    if (route.restricted || route.missing || (route.models.length && !(route.headers && route.baseUrl))) return fallback(src);
+    if (route.baseUrl && route.headers) {
+      const url = src.provider === "codex" ? route.baseUrl + "/models" : modelsEndpoint({ baseUrl: route.baseUrl, protocol: "anthropic" });
+      const response = await fetchImpl(url, { headers: route.headers, redirect: "error", signal: AbortSignal.timeout(6000) });
+      const data = await readLimitedJson(response);
+      return [...fallback(src), ...(Array.isArray(data.data) ? data.data : []).filter(m => validModel(m.id) && m.id).map(m => item(m.id, m.display_name || m.name || m.id))];
+    }
+    if (!route.cliCatalog || (route.mode === "oauth" && route.fileGateway)) return [];
+    const env = { ...src.env };
+    if (route.mode === "oauth" && src.provider === "antigravity") for (const key of Object.keys(env)) if (key.startsWith("AGY_LLM_GATEWAY_")) delete env[key];
+    const models = await getDescriptor(src.provider).listModels({ home, codexHome, env, cwd: src.cwd || undefined, run, item, validModel, maxBytes: MAX_MODELS_BYTES });
+    return route.providerIds?.length ? models.filter(m => route.providerIds.includes(m.id.split("/")[0])) : models;
   }
   function result(src) {
     const entry = cache.get(src.key);
-    return { provider: src.provider, customProviderId: src.custom?.id || "", models: entry?.models || fallback(src),
+    const route = src.native;
+    let models = entry?.models || fallback(src);
+    if (route && ["codex","claude","antigravity","opencode","pi","dsh"].includes(src.provider)) {
+      models = [item("", route.defaultModel ? "跟随配置默认 · " + route.defaultModel : "跟随 CLI 默认", PROVIDER_CATALOG[src.provider].efforts), ...models.filter(m => m.id)];
+    }
+    return { provider: src.provider, customProviderId: src.custom?.id || "", models,
+      ...(route ? { mode: route.mode, origin: route.origin, directory: src.cwd, defaultModel: route.defaultModel,
+        modelNotice: route.missing ? route.unavailableReason || "所选中转配置已不可用" : models.length === 1 ? "当前配置未提供模型列表" : "" } : {}),
       modelProfiles: (src.custom?.modelProfiles || settingsReader().providers?.[src.provider]?.modelProfiles || []).map(({ id, alias, model, effort, fast, permissionMode }) => ({ id, alias, model, effort, fast, permissionMode })),
       updatedAtMs: entry?.at || null, stale: !entry || now() - entry.at >= MODEL_CACHE_TTL_MS,
       refreshing: inFlight.has(src.key) };
@@ -82,21 +106,21 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
     const promise = (async () => {
       try {
         const models = await fetchModels(src);
-        if (!models.length) throw new Error("模型目录为空");
+        if (!models.length && !src.native) throw new Error("模型目录为空");
         cache.set(src.key, { models: [...new Map(models.map((m) => [m.id, m])).values()], at: now() });
         if (cache.size > 100) cache.delete(cache.keys().next().value);
         return { ...result(src), stale: false, refreshing: false };
       } catch {
         // Never expose remote error bodies (they may echo credentials), or timestamp a failed/empty response.
-        return { ...result(src), refreshing: false, error: "模型拉取失败，保留原列表；可重试或自定义模型" };
+        return { ...result(src), refreshing: false, error: src.native?.mode === "native_env" ? "当前配置的模型目录读取失败，可重新检测" : "模型拉取失败，可重新检测" };
       } finally { inFlight.delete(src.key); }
     })();
     inFlight.set(src.key, promise);
     return promise;
   }
-  function sources({ provider = "", customProviderId = "" } = {}) {
-    if (customProviderId || provider) return [source(provider, customProviderId)];
-    return [...visibleProviderIds(settingsReader()).map((p) => source(p)), ...settingsReader().customProviders.filter((p) => p.enabled !== false).filter((p) => p.runMode === "direct" || p.defaultDriver).map((p) => source("", p.id))];
+  function sources({ provider = "", customProviderId = "", cwd = "" } = {}) {
+    if (customProviderId || provider) return [source(provider, customProviderId, cwd)];
+    return [...visibleProviderIds(settingsReader()).map((p) => source(p, "", cwd)), ...settingsReader().customProviders.filter((p) => p.enabled !== false).filter((p) => p.runMode === "direct" || p.defaultDriver).map((p) => source("", p.id))];
   }
   return {
     get(options = {}) {

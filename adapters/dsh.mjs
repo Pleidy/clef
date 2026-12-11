@@ -20,7 +20,7 @@ function mcpEntry(nodePath, serverPath, env = {}) {
     env: clefMcpEnv({ ...env, AGENT_BRIDGE_CALLER: "dsh" }), toolCallTimeoutMs: 43_200_000 } };
 }
 export function buildCommand(job) {
-  const { prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, allowMasterOrchestration = true, cliVersion = TESTED_VERSION, nativeSelection } = job;
+  const { cliEnv = process.env, prompt, cwd = process.cwd(), mode = "new", nativeSessionId, model = "", effort = "", role = "worker", customProvider, allowSessionLogUpload = false, allowMasterOrchestration = true, cliVersion = TESTED_VERSION, nativeSelection } = job;
   const permission = resolvePermissionMode(job), preset = job.readOnly === true ? "read-only" : permission === "full-access" ? "danger-full-access" : "workspace-write";
   const patch = uploadPatch(allowSessionLogUpload);
   if (customProvider) {
@@ -48,20 +48,20 @@ export function buildCommand(job) {
   const args = ["--profile", "headless", "--patch", file, "--json", "--permission-mode", preset, "--approval-policy", "never"];
   if (mode !== "new" && nativeSessionId) args.push("--session-id", nativeSessionId);
   args.push("-");
-  return { bin: resolveDshBin(), args, cwd, stdinText: String(prompt || ""), model: model || null, effort: effort || null, sandbox: preset,
+  return { bin: resolveDshBin({ env: cliEnv }), args, cwd, stdinText: String(prompt || ""), model: model || null, effort: effort || null, sandbox: preset,
     ...(cliVersion !== TESTED_VERSION ? { warnings: [`dsh ${cliVersion} 尚未完成实测，仍按当前配置继续运行（已测 ${TESTED_VERSION}）`] } : {}) };
 }
 export async function prepareEnv({ job, custom, profile, run, childEnv }) {
   const allowSessionLogUpload = profile.allowSessionLogUpload === true;
   const safeFile = join(STATE_DIR, "provider-config/dsh/upload-policy.json");
   atomicWriteJson(safeFile, uploadPatch(allowSessionLogUpload), { mode: 0o600 });
-  const result = await run(resolveDshBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
+  const result = await run(resolveDshBin({ env: childEnv }), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const cliVersion = String(result.stdout).match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0] || "unknown";
   const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("dsh 自定义服务商需要指定模型");
   let nativeSelection;
   if (!custom && !model && job.effort) {
-    const dump = await run(resolveDshBin(), ["--profile", "headless", "--patch", safeFile, "--dump-config"], { encoding: "utf8", timeout: 15000, env: childEnv });
+    const dump = await run(resolveDshBin({ env: childEnv }), ["--profile", "headless", "--patch", safeFile, "--dump-config"], { encoding: "utf8", timeout: 15000, env: childEnv });
     const row = String(dump.stdout).split(/^\s*- id:/m).find((part) => /^ agent-default-model\s/.test(part));
     const read = (key) => row?.match(new RegExp(`^\\s+${key}:\\s+['\"]?([A-Za-z0-9._:/-]+)['\"]?\\s*$`, "m"))?.[1];
     if (read("provider") && read("model")) nativeSelection = { provider: read("provider"), model: read("model") };
@@ -150,5 +150,11 @@ export const descriptor = {
     atomicWriteJson(file, uploadPatch(profile?.allowSessionLogUpload), { mode: 0o600 });
     return `${quoteShell(resolveDshBin())} --profile tui --patch ${quoteShell(file)}`;
   }, authProbe,
-  listModels: async ({ item }) => descriptor.catalog.models.map((id) => item(id)), integration,
+  listModels: async ({ run, env, cwd, item }) => {
+    const { stdout } = await run(resolveDshBin({ env }), ["--profile", "headless", "--dump-config"], { env, cwd, timeout: 10000, encoding: "utf8" });
+    const section = String(stdout).split(/^\s*- id:/m).find(part => /^ agent-default-model\s/.test(part));
+    const provider = section?.match(/^\s+provider:\s*['"]?([\w.:-]+)/m)?.[1];
+    const model = section?.match(/^\s+model:\s*['"]?([\w./:-]+)/m)?.[1];
+    return provider && model ? [item(provider + "/" + model)] : [];
+  }, integration,
 };

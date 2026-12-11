@@ -72,6 +72,7 @@ export function persistentCommand(provider, spec, directory, job = {}) {
 export class NativeTransport extends EventEmitter {
   constructor(provider, spec, env) {
     super(); this.provider = provider; this.protocol = spec.transport || (provider === "claude" ? "stream-json" : "app-server"); this.pending = new Map(); this.sequence = 0; this.threadId = ""; this.turnId = ""; this.state = "unknown"; this.closed = false; this.pendingUsers = new Set();
+    this.environmentDefaultModel = spec.environmentDefaultModel || null;
     this.child = spawn(spec.bin, spec.args, { cwd: spec.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.child.stdin.on("error", (error) => this.rejectPending(error));
     this.child.once("error", (error) => this.rejectPending(error));
@@ -200,7 +201,7 @@ export class NativeTransport extends EventEmitter {
   async configure(job) {
     if (this.provider !== "claude") return;
     await this.request("set_permission_mode", { mode: claudeMode(job) });
-    await this.optionalRequest("set_model", { model: job.model || null }, "model");
+    await this.optionalRequest("set_model", { model: job.model || this.environmentDefaultModel || null }, "model");
     if (job.effort) await this.optionalRequest("apply_flag_settings", { settings: { effortLevel: job.effort } }, "effort");
     await this.optionalRequest("apply_flag_settings", { settings: { fastMode: !job.customProviderId && job.fast === true } }, "fast");
   }

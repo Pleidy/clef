@@ -18,7 +18,7 @@ export function permissionConfig(mode = "ask", version = "1.2.9") {
     : Object.entries(value).map(([resource,effect]) => ({ action: action === "bash" ? "shell" : action, resource,effect })));
 }
 
-export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, cliVersion = "1.2.9", mcpEnvironment = process.env }) {
+export function buildCommand({ cliEnv = process.env, prompt, cwd = process.cwd(), mode = "new", nativeSessionId, title, model = "", effort = "", permissionMode, readOnly, role = "worker", allowMasterOrchestration = true, customProvider, officialProviders, cliVersion = "1.2.9", mcpEnvironment = process.env }) {
   const permission = resolvePermissionMode({ permissionMode, readOnly }), v2 = Number(cliVersion.split(".")[0]) >= 2;
   const rules = permissionConfig(readOnly ? "read-only" : permission, cliVersion), agent = readOnly === true ? "plan" : "build";
   const clef = { type: "local", command: [process.execPath, join(APP_ROOT, "mcp/server.mjs")],
@@ -26,6 +26,14 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
     ...(v2 ? { disabled: !allowMasterOrchestration, protocol: "legacy", timeout: { execution: 43_200_000 } } : { enabled: allowMasterOrchestration, timeout: 43_200_000 }) };
   const config = v2 ? { permissions: rules, agents: { [agent]: { permissions: rules } }, mcp: { servers: { clef } } }
     : { permission: rules, agent: { [agent]: { permission: rules } }, mcp: { clef } };
+  if (!customProvider && cliEnv.OPENCODE_CONFIG_CONTENT) {
+    const inherited = JSON.parse(cliEnv.OPENCODE_CONFIG_CONTENT);
+    for (const [name, value] of Object.entries(inherited)) {
+      if (!(name in config)) config[name] = value;
+      else if (name === "mcp" && value) config.mcp = v2 ? { ...value, servers: { ...value.servers, ...config.mcp.servers } } : { ...value, ...config.mcp };
+    }
+  }
+  if (officialProviders) config.enabled_providers = officialProviders;
   let selectedModel = model;
   if (customProvider) {
     const providerId = `clef-${customProvider.id}`;
@@ -42,7 +50,7 @@ export function buildCommand({ prompt, cwd = process.cwd(), mode = "new", native
   if (selectedModel) args.push("-m", selectedModel);
   if (effort) args.push("--variant", effort);
   if (mode !== "new" && nativeSessionId) { args.push("-s", nativeSessionId); if (mode === "fork") args.push("--fork"); }
-  return { bin: resolveOpenCodeBin(), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
+  return { bin: resolveOpenCodeBin({ env: cliEnv }), args, cwd, stdinText: String(prompt || ""), model: selectedModel || null, effort: effort || null, sandbox: permission,
     env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config), OPENCODE_PERMISSION: JSON.stringify(rules) } };
 }
 
@@ -73,14 +81,20 @@ export function parseStreamLine(raw, ctx) {
   return out;
 }
 export function takeoverCommand(id, cwd) { return `${quoteShell(process.execPath)} ${quoteShell(join(APP_ROOT, "core/provider-terminal.mjs"))} opencode ${quoteShell(id)} ${quoteShell(cwd || process.cwd())}`; }
-export async function prepareEnv({ run, childEnv, job, custom }) {
-  const result = await run(resolveOpenCodeBin(), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
+export async function prepareEnv({ run, childEnv, job, custom, native }) {
+  const result = await run(resolveOpenCodeBin({ env: childEnv }), ["--version"], { encoding: "utf8", timeout: 10_000, env: childEnv });
   const model = custom ? job.model || custom.models?.[0]?.id || custom.modelProfiles?.[0]?.model : job.model;
   if (custom && !model) throw new Error("OpenCode 自定义服务商需要指定模型");
-  return { commandOptions: { cliVersion: String(result.stdout).match(/\d+\.\d+\.\d+/)?.[0] || "1.2.9", model } };
+  let officialProviders;
+  if (native?.mode === "oauth") {
+    officialProviders = native.official;
+    if (!officialProviders?.length) throw Error("未检测到 OpenCode 官方服务商凭据");
+    if (model && !officialProviders.includes(model.split("/")[0])) throw Error("所选模型不属于当前 OpenCode 官方服务商");
+  }
+  return { commandOptions: { officialProviders, cliVersion: String(result.stdout).match(/\d+\.\d+\.\d+/)?.[0] || "1.2.9", model } };
 }
-export async function listModels({ run, item, validModel }) {
-  const result = await run(resolveOpenCodeBin(), ["models"], { encoding: "utf8", timeout: 15000 });
+export async function listModels({ run, item, validModel, env = process.env, cwd }) {
+  const result = await run(resolveOpenCodeBin({ env }), ["models"], { env, cwd, encoding: "utf8", timeout: 15000 });
   return String(result.stdout).split(/\r?\n/).map((s) => s.trim()).filter((id) => validModel(id) && id.includes("/")).map((id) => item(id));
 }
 export async function authProbe({ run, env, home }) {

@@ -1,3 +1,4 @@
+import { subscriptionProviders } from "./native-profile.mjs";
 /**
  * Unified storage, title counter (lock-compatible with legacy codex-bridge),
  * master-session tracking, tightened two-tier question classification,
@@ -43,7 +44,7 @@ export const DEFAULT_SETTINGS = {
       enabled: false,
       modelProfiles: [{ id: "default", alias: "默认", model: catalog.defaultModel, effort: catalog.defaultEffort,
         fast: false, guardrails: structuredClone(defaults.guardrails), permissionMode: resolvePermissionMode({ permissionMode: defaults.permissionMode }) }],
-      allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
+      authMode: "native_env", allowMasterOrchestration: true, ...structuredClone(defaults.extraProfileFields),
     }];
   })),
 };
@@ -93,6 +94,8 @@ export function normalizeSettings(raw) {
       providers[key][field] = src[field] ?? structuredClone(def[field]);
     }
     Object.assign(providers[key], descriptor.normalizeProfile?.(src, def));
+    providers[key].authMode = subscriptionProviders.includes(key) && src.authMode === "oauth" ? "oauth" : "native_env";
+    if (key === "claude") providers[key].environmentSource = ["cli", "cc-switch-desktop"].includes(src.environmentSource) ? src.environmentSource : "auto";
   }
   const customProviders = (Array.isArray(raw?.customProviders) ? raw.customProviders : [])
     .filter((p) => p && CUSTOM_PROVIDER_ID_RE.test(p.id) && CUSTOM_PROTOCOLS.includes(normalizeCustomProtocol(p.protocol)))
