@@ -40,6 +40,9 @@ export function buildCommand({ cliEnv = process.env, prompt, cwd = process.cwd()
     const transport = { anthropic: "anthropic", "openai-responses": "openai", "openai-chat": "openai-compatible" }[customProvider.protocol];
     const baseURL = /\/v1\/?$/.test(customProvider.baseUrl) ? customProvider.baseUrl : `${customProvider.baseUrl.replace(/\/$/, "")}/v1`;
     const settings = { baseURL, apiKey: "{env:AGENT_BRIDGE_CUSTOM_API_KEY}" };
+    if (customProvider.protocol === "anthropic" && customProvider.credentialType === "bearer") {
+      settings.headers = { Authorization: "Bearer {env:AGENT_BRIDGE_CUSTOM_API_KEY}" };
+    }
     const provider = { name: customProvider.id, env: ["AGENT_BRIDGE_CUSTOM_API_KEY"], models: { [model]: { name: model } },
       ...(v2 ? { package: `@opencode/ai/providers/${transport}`, settings } : { npm: `@ai-sdk/${transport}`, options: settings }) };
     config[v2 ? "providers" : "provider"] = { [providerId]: provider };

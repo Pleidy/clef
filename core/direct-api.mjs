@@ -5,7 +5,7 @@ import { resolveProviderSelection } from "./provider-selection.mjs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { addUsage } from "./usage-math.mjs";
-import { DIRECT_DIR, appendEvent, atomicWriteJson, ensureDirs, getSessionMeta, livePath, normalizeProviderBaseUrl,
+import { anthropicHeaders, DIRECT_DIR, appendEvent, atomicWriteJson, ensureDirs, getSessionMeta, livePath, normalizeProviderBaseUrl,
   readJsonSafe, readLiveState, readSettings, upsertSessionMeta, withDirLock, writeLiveState } from "./store.mjs";
 
 const active = new Map();
@@ -25,8 +25,8 @@ export function directRequest(config, messages, { model, effort = "", stream = t
   const headers = { "Content-Type": "application/json" };
   let path, body;
   if (config.protocol === "anthropic") {
-    path = /\/v1$/.test(base) ? "/messages" : "/v1/messages";
-    Object.assign(headers, { "x-api-key": config.apiKey, "anthropic-version": "2023-06-01" });
+    path = "/v1/messages";
+    Object.assign(headers, anthropicHeaders(config));
     body = { model, messages, max_tokens: maxTokens, stream, ...(effort ? { output_config: { effort } } : {}) };
   } else {
     headers.Authorization = `Bearer ${config.apiKey}`;
@@ -90,7 +90,7 @@ export async function requestDirect(config, messages, { model, effort, signal, o
   let text = "", rawUsage = {}, finished = false;
   const append = (delta) => { if (typeof delta === "string" && delta) { text += delta; onText(streamText(text, config.apiKey)); } };
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    const data = await response.json();
+    const data = await response.json().catch(() => { throw new Error("模型服务返回了无效的 JSON"); });
     if (data.error) throw new Error("模型服务返回错误，请检查模型与服务配置");
     append(responseText(config.protocol, data)); rawUsage = data.usage || {}; onUsage(directUsage(config.protocol, rawUsage)); finished = true;
   } else {

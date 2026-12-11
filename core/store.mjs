@@ -108,6 +108,7 @@ export function normalizeSettings(raw) {
       return {
         id: p.id, name: String(p.name || ""), enabled: p.enabled !== false, residentSession: p.residentSession !== false,
         runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
+        ...(protocol === "anthropic" && ["bearer", "api-key"].includes(p.credentialType) ? { credentialType: p.credentialType } : {}),
         apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
         modelProfiles: normalizeModelProfiles(source).map((profile) => ({ ...profile, fast: false })), models: normalizeProviderModels(p.models || []),
         ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
@@ -184,6 +185,8 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       item.models = normalizeProviderModels(item.models || []);
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
+      if (item.protocol !== "anthropic" || !item.credentialType) delete item.credentialType;
+      else if (!["bearer", "api-key"].includes(item.credentialType)) throw new Error("无效的认证方式");
       item.runMode = item.runMode === "direct" ? "direct" : "cli";
       const drivers = driversForProtocol(item.protocol).filter((id) => merged.providers[id].enabled);
       item.defaultDriver = patch.defaultDriver ?? previous?.defaultDriver ?? drivers[0] ?? "";

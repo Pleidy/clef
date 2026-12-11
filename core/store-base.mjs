@@ -65,8 +65,19 @@ export function validateProviderBaseUrl(value) {
   return url.href.replace(/\/+$/, "");
 }
 
+export function anthropicHeaders(config) {
+  const auth = config.credentialType === "bearer" ? { Authorization: "Bearer " + config.apiKey } : { "x-api-key": config.apiKey };
+  return { ...auth, "anthropic-version": "2023-06-01" };
+}
+
 export function normalizeProviderBaseUrl(value, protocol = "") {
   const base = validateProviderBaseUrl(value);
+  // Claude Code appends /v1/messages itself. Keep the gateway's path prefix.
+  if (protocol === "anthropic") {
+    const url = new URL(base);
+    url.pathname = url.pathname.replace(/\/v1(?:\/(?:messages|models))?$/i, "");
+    return url.href.replace(/\/+$/, "");
+  }
   if (["openai-responses", "openai-chat"].includes(normalizeCustomProtocol(protocol)) && !/\/v1$/i.test(base)) return `${base}/v1`;
   return base;
 }

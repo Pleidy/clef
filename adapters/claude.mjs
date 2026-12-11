@@ -110,8 +110,9 @@ export function buildCommand({
   args.push("--permission-mode", cliMode);
   if (clefInstructions) args.push("--append-system-prompt", clefInstructions);
   if (isMaster || isWorkerMcp || readOnly) args.push("--allowed-tools", [...(readOnly ? CLAUDE_READONLY_ALLOWED_TOOLS : []), ...(isMaster || isWorkerMcp ? ["mcp__clef__*"] : [])].join(","));
-  if (customProvider?.credentialType === "bearer") {
-    args.push("--settings", JSON.stringify({ env: { ANTHROPIC_BASE_URL: customProvider.baseUrl, ANTHROPIC_API_KEY: "", ...proxyEnv }, apiKeyHelper: "" }));
+  if (customProvider?.credentialType) {
+    const unused = customProvider.credentialType === "bearer" ? "ANTHROPIC_API_KEY" : "ANTHROPIC_AUTH_TOKEN";
+    args.push("--settings", JSON.stringify({ env: { ANTHROPIC_BASE_URL: customProvider.baseUrl, [unused]: "", ...proxyEnv }, apiKeyHelper: "" }));
   } else if (customProvider) {
     // Keep credentials in childEnv. A fixed helper reads the key from that environment;
     // high-priority empty values override stale user-level API credentials.
@@ -144,6 +145,22 @@ export function buildCommand({
     sandbox: readOnly === true ? "read-only" : cliMode,
     env: { CLEF_PERMISSION_MODE: permission, CLEF_TASK_READ_ONLY: readOnly ? "1" : "0" },
   };
+}
+
+// Some CLI versions put the upstream status only in the human-readable result.
+// Return allowlisted diagnostics without copying a gateway's response body.
+function providerErrorSummary(raw, description) {
+  const status = Number(raw.apiErrorStatus ?? raw.error?.status ?? /\b(?:HTTP(?:\/\d(?:\.\d)?)?|API error)\s*[: ]\s*([45]\d\d)\b/i.exec(description)?.[1]);
+  const code = typeof raw.error === "string" ? raw.error : raw.error?.type;
+  const messages = { model_not_found: "模型或接口未找到", authentication_failed: "认证失败", rate_limit: "请求限流",
+    permission_denied: "服务商拒绝访问", invalid_request: "请求参数无效" };
+  let detail = Object.hasOwn(messages, code) ? messages[code] : "";
+  if (!detail && /selected model|unknown model|model.{0,60}(?:not found|does not exist|not supported|not available)/i.test(description)) detail = "请检查模型 ID、访问权限与服务地址";
+  if (Number.isInteger(status) && status >= 400 && status <= 599) {
+    const byStatus = { 400: "请求参数无效，请检查模型与协议", 401: "认证失败", 403: "服务商拒绝访问", 404: "模型或接口未找到", 429: "请求限流或额度不足" };
+    return `HTTP ${status} · ${detail || byStatus[status] || "模型请求失败"}`;
+  }
+  return detail;
 }
 
 /** Parse one NDJSON line from `claude -p --output-format stream-json --verbose`. */
@@ -202,6 +219,10 @@ export function parseStreamLine(raw, ctx) {
     return out;
   }
 
+  if (raw.type === "assistant" && (raw.isApiErrorMessage || raw.error)) {
+    const description = Array.isArray(raw.message?.content) ? raw.message.content.find(block => block.type === "text")?.text : "";
+    ctx.providerError = providerErrorSummary(raw, description || "") || ctx.providerError;
+  }
   if (raw.type === "assistant" && Array.isArray(raw.message?.content)) {
     for (const [index, block] of raw.message.content.entries()) {
       if (block.type === "thinking") {
@@ -297,8 +318,12 @@ export function parseStreamLine(raw, ctx) {
       ctx.deniedActions = raw.permission_denials;
     }
     ctx.usage = raw.usage || null;
-    if (ctx.isError && raw.result) {
-      ctx.errorMessage = String(raw.result);
+    if (ctx.isError) {
+      ctx.providerError ||= providerErrorSummary(raw, raw.result || "");
+      ctx.errorMessage = ctx.providerError || String(raw.result || "Claude 请求失败");
+    } else {
+      // A recovered transient error should not invalidate a successful turn.
+      delete ctx.providerError;
     }
     return out;
   }
@@ -338,8 +363,8 @@ export async function prepareEnv({ job, custom, childEnv, native, profile, proxy
     if (custom || oauth) isolateClaudeAuth(childEnv, oauth);
     if (custom) {
       childEnv.ANTHROPIC_BASE_URL = custom.baseUrl;
-      childEnv.ANTHROPIC_AUTH_TOKEN = custom.apiKey;
-      childEnv.ANTHROPIC_API_KEY = "";
+      childEnv.ANTHROPIC_AUTH_TOKEN = custom.credentialType === "api-key" ? "" : custom.apiKey;
+      childEnv.ANTHROPIC_API_KEY = custom.credentialType === "api-key" ? custom.apiKey : "";
     }
     const guard = await proxyCheck(profile.proxyGuard);
     proxyEnv = guard.env;

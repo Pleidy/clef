@@ -3570,14 +3570,14 @@
   }
   function providerModelRow(model = {}) {
     const key = model.id || crypto.randomUUID(), efforts = [...new Set(["low", "medium", "high", "max", ...(model.efforts || [])])];
-    return `<tr class="provider-model-row" data-model-key="${esc(key)}"><td><span class="model-drag-handle" draggable="true" title="拖拽排序">⠿</span></td><td><input data-model-field="label" value="${esc(model.label || model.id || "")}" placeholder="显示名"></td><td><input class="mono" data-model-field="id" value="${esc(model.id || "")}" placeholder="模型 ID"></td><td><input type="number" min="1" data-model-field="contextWindow" value="${esc(model.contextWindow ?? "")}" placeholder="可空"></td><td><div class="model-effort-checks">${efforts.map((value) => `<label><input type="checkbox" data-model-effort value="${value}" ${(model.efforts || []).includes(value) ? "checked" : ""}>${value}</label>`).join("")}</div></td><td><button type="button" class="icon-btn" data-action="delete-provider-model" aria-label="删除模型">⌫</button></td></tr>`;
+    return `<tr class="provider-model-row" data-model-key="${esc(key)}"><td><span class="model-drag-handle" draggable="true" title="拖拽排序">⠿</span></td><td><input data-model-field="label" value="${esc(model.label || model.id || "")}" placeholder="显示名"></td><td><input class="mono" data-model-field="id" value="${esc(model.id || "")}" placeholder="模型 ID"><small data-model-proof>${model.id ? "已配置" : ""}</small> <button type="button" class="cli-link" data-action="test-provider-model" aria-label="验证此模型">验证</button></td><td><input type="number" min="1" data-model-field="contextWindow" value="${esc(model.contextWindow ?? "")}" placeholder="可空"></td><td><div class="model-effort-checks">${efforts.map((value) => `<label><input type="checkbox" data-model-effort value="${value}" ${(model.efforts || []).includes(value) ? "checked" : ""}>${value}</label>`).join("")}</div></td><td><button type="button" class="icon-btn" data-action="delete-provider-model" aria-label="删除模型">⌫</button></td></tr>`;
   }
   function renderCustomProvider(cfg = {}, draft = "") {
     const key = cfg.id || draft || crypto.randomUUID(), protocol = cfg.protocol || "openai-responses", runMode = cfg.runMode || "cli";
     const drivers = compatibleDrivers(protocol), provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
     const models = (cfg.models || []).map((m) => typeof m === "string" ? { id: m, label: m, efforts: [] } : m);
     const field = (name, label, value = "", placeholder = "") => `<label class="zone-field"><span class="field-lbl">${label}</span><input data-custom-field="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}"><small class="custom-field-error" data-custom-error="${name}"></small></label>`;
-    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:22px"><col style="width:148px"><col style="width:158px"><col style="width:84px"><col><col style="width:30px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div><label class="general-setting-row ${runMode === "direct" || !["codex", "claude"].includes(provider) ? "hidden" : ""}" data-resident-field><span><strong>常驻会话</strong><small>使用驱动 CLI 的常驻协议；关闭后每轮 exec。</small></span><input type="checkbox" data-resident-session ${cfg.residentSession !== false ? "checked" : ""}></label></section><section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
+    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field ${protocol === "anthropic" ? "" : "hidden"}" data-credential-field><span class="field-lbl">认证方式</span><select data-custom-field="credentialType"><option value="api-key" ${cfg.credentialType === "api-key" || !cfg.id ? "selected" : ""}>API Key · x-api-key</option><option value="bearer" ${cfg.credentialType === "bearer" ? "selected" : ""}>Bearer Token</option><option value="" ${cfg.id && !cfg.credentialType ? "selected" : ""}>兼容旧配置</option></select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:22px"><col style="width:148px"><col style="width:158px"><col style="width:84px"><col><col style="width:30px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div><label class="general-setting-row ${runMode === "direct" || !["codex", "claude"].includes(provider) ? "hidden" : ""}" data-resident-field><span><strong>常驻会话</strong><small>使用驱动 CLI 的常驻协议；关闭后每轮 exec。</small></span><input type="checkbox" data-resident-session ${cfg.residentSession !== false ? "checked" : ""}></label></section><section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
   }
   function collectProviderModels(card) {
     return [...card.querySelectorAll(".provider-model-row")].map((row) => {
@@ -3588,11 +3588,12 @@
   }
   function savedCustomPayload(p) {
     p = { ...p, modelProfiles: modelProfiles(p), models: (p.models || []).map((m) => typeof m === "string" ? { id: m, label: m, contextWindow: null, efforts: [] } : m) };
-    return Object.fromEntries(["id", "name", "enabled", "runMode", "protocol", "defaultDriver", "baseUrl", "models", "modelProfiles", "residentSession"].filter((key) => p[key] !== undefined).map((key) => [key, p[key]]));
+    return Object.fromEntries(["id", "name", "enabled", "runMode", "protocol", "defaultDriver", "baseUrl", "credentialType", "models", "modelProfiles", "residentSession"].filter((key) => p[key] !== undefined).map((key) => [key, p[key]]));
   }
   function collectCustomProvider(card, validate = true, forModels = false) {
     const value = (key) => card.querySelector(`[data-custom-field="${key}"]`).value.trim();
     const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey", "defaultDriver", "runMode"].map((key) => [key, value(key)]));
+    if (fields.protocol === "anthropic") fields.credentialType = value("credentialType");
     if (validate) validateProfileAliases(card);
     const profiles = collectModelProfiles(card), standard = profiles.find((p) => p.id === "default"), models = collectProviderModels(card), errors = {};
     if (!fields.name || fields.name.length > 80) errors.name = "请填写 1–80 字符的名称";
@@ -3611,6 +3612,7 @@
   function updateCustomProvider(card) {
     const field = (name) => card.querySelector(`[data-custom-field="${name}"]`), direct = field("runMode").value === "direct";
     for (const node of card.querySelectorAll("[data-cli-driver], .profile-permission, .profile-guardrails")) node.classList.toggle("hidden", direct);
+    card.querySelector("[data-credential-field]")?.classList.toggle("hidden", field("protocol").value !== "anthropic");
     card.querySelector("[data-resident-field]")?.classList.toggle("hidden", direct || !["claude", "codex"].includes(field("defaultDriver").value));
     card.querySelector('[data-action="toggle-provider-key"]').classList.toggle("hidden", !field("apiKey").value);
     if (!field("apiKey").value) field("apiKey").type = "password";
@@ -4579,13 +4581,26 @@
     }
     if (action === "pick-auth-mode") { card.querySelector('[data-zone-field="authMode"]').value = button.dataset.authMode; updateZoneNotice(card); markSettingsDirty(card); return; }
     if (action === "launch-cli-auth") { await launchCliAuthFlow(button.dataset.provider); return; }
-    if (action === "test-custom-provider") {
-      const result = card.querySelector("[data-custom-test-result]"); button.disabled = true; result.textContent = "测试连接中…";
+    if (action === "test-custom-provider" || action === "test-provider-model") {
+      const row = button.closest(".provider-model-row");
+      const result = row ? row.querySelector("[data-model-proof]") : card.querySelector("[data-custom-test-result]");
+      const revision = card.dataset.configRevision;
+      button.disabled = true; result.textContent = "测试中…";
       try {
-        const config = collectCustomProvider(card), response = await apiPost("/api/provider/test", { provider: config }), data = await response.json();
+        const config = collectCustomProvider(card, true, Boolean(row));
+        if (row) {
+          const model = row.querySelector('[data-model-field="id"]').value.trim();
+          if (!model) throw new Error("请先填写实际模型 ID");
+          config.modelProfiles = config.modelProfiles.map(p => p.id === "default" ? { ...p, model } : p);
+        }
+        const response = await apiPost("/api/provider/test", { provider: config }), data = await response.json();
+        if (card.dataset.configRevision !== revision) { result.textContent = "配置已更改，请重新测试"; return; }
         result.dataset.testedAt = String(data.testedAtMs || Date.now()); result.dataset.ok = String(data.ok);
         result.classList.toggle("failed", !data.ok);
-        result.textContent = data.ok ? `✓ 连接正常 · ${data.durationMs}ms` : data.error || "连接失败";
+        result.textContent = data.ok ? (row ? "对话已验证" : `✓ ${data.model || ""} 对话已验证 · ${data.durationMs}ms`) : data.error || "连接失败";
+        if (!row) for (const modelRow of card.querySelectorAll(".provider-model-row")) {
+          if (modelRow.querySelector('[data-model-field="id"]').value === data.model) modelRow.querySelector("[data-model-proof]").textContent = data.ok ? "对话已验证" : result.textContent;
+        }
       } catch (error) { result.textContent = error.message; } finally { button.disabled = false; }
       return;
     }
@@ -4593,11 +4608,18 @@
       button.disabled = true;
       try {
         if (card.classList.contains("custom-provider-card")) {
+          const revision = card.dataset.configRevision;
           const config = collectCustomProvider(card, true, true), response = await apiPost("/api/provider/models", { provider: config }), data = await response.json();
+          if (card.dataset.configRevision !== revision) return;
           if (!response.ok || !data.ok) throw new Error(data.error || "模型拉取失败");
           const ids = new Set(config.models.map((m) => m.id));
           for (const model of data.models) if (!ids.has(model.id)) {
             const wrapper = document.createElement("tbody"); wrapper.innerHTML = providerModelRow(model); card.querySelector("[data-provider-models]").appendChild(wrapper.firstElementChild); ids.add(model.id);
+          }
+          const visible = new Set(data.models.map(m => m.id));
+          for (const row of card.querySelectorAll(".provider-model-row")) {
+            const proof = row.querySelector("[data-model-proof]");
+            if (proof.textContent !== "对话已验证") proof.textContent = visible.has(row.querySelector('[data-model-field="id"]').value) ? "目录可见" : "已配置";
           }
           refreshCardModelChoices(card); markSettingsDirty(card);
         } else { await loadModelCatalog({ provider: card.dataset.driver }, true); syncModelDropdownsFromCatalog(); }
@@ -4619,11 +4641,14 @@
       select.value = drivers.includes(previous) ? previous : drivers[0] || "";
     }
     if (card.classList.contains("custom-provider-card")) {
+      card.dataset.configRevision = String(Number(card.dataset.configRevision || 0) + 1);
       card.dataset.driver = card.querySelector('[data-custom-field="defaultDriver"]').value;
-      if (event.target.matches('[data-custom-field="baseUrl"], [data-custom-field="protocol"], [data-custom-field="apiKey"]')) {
+      if (event.target.matches('[data-custom-field="baseUrl"], [data-custom-field="protocol"], [data-custom-field="credentialType"], [data-custom-field="apiKey"], [data-custom-field="runMode"], [data-custom-field="defaultDriver"]')) {
+        for (const proof of card.querySelectorAll("[data-model-proof]")) proof.textContent = "已配置";
         delete state.modelCatalog[card.dataset.zone];
         card.querySelector("[data-custom-test-result]").textContent = "";
       }
+      if (event.target.matches('[data-model-field="id"]')) event.target.closest("tr").querySelector("[data-model-proof]").textContent = "已配置";
       if (event.target.closest(".provider-model-row")) refreshCardModelChoices(card);
     }
     if (event.target.matches("[data-model-select]")) {

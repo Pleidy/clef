@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { BRIDGE_CODEX_HOME } from "../adapters/codex.mjs";
 import { PROVIDER_CATALOG, getDescriptor, driversForProtocol, visibleProviderIds } from "../adapters/index.mjs";
 import { normalizeProviderModels } from "./model-profiles.mjs";
-import { normalizeProviderBaseUrl, readSettings } from "./store.mjs";
+import { anthropicHeaders, normalizeProviderBaseUrl, readSettings } from "./store.mjs";
 
 export const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_MODELS_BYTES = 512 * 1024;
@@ -18,7 +18,10 @@ const validModel = (id) => typeof id === "string" && (id === "" || /^[A-Za-z0-9.
 const item = (id, label = id, efforts = []) => ({ id, label: label || id || "跟随 CLI 默认", efforts });
 
 export async function readLimitedJson(response, maxBytes = MAX_MODELS_BYTES) {
-  if (!response.ok) throw new Error("模型接口请求失败");
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Object.assign(new Error("模型接口请求失败"), { status: response.status });
+  }
   if (Number(response.headers.get("content-length")) > maxBytes) { await response.body?.cancel(); throw new Error("模型响应超过 512 KB"); }
   const reader = response.body?.getReader();
   if (!reader) throw new Error("模型响应为空");
@@ -37,6 +40,7 @@ export async function readLimitedJson(response, maxBytes = MAX_MODELS_BYTES) {
 
 export function modelsEndpoint(provider) {
   const base = normalizeProviderBaseUrl(provider.baseUrl, provider.protocol);
+  if (provider.protocol === "anthropic") return `${base}/v1/models`;
   return provider.protocol === "openai-responses" ? `${base}/models` : /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
 }
 
@@ -49,7 +53,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       if (!custom) throw new Error("仅接受已保存的 customProviderId");
       const driver = provider || custom.defaultDriver || "";
       if (custom.runMode !== "direct" && driver && !driversForProtocol(custom.protocol).includes(driver)) throw new Error("自定义服务商与执行端不匹配");
-      const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.apiKey])).digest("hex");
+      const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.credentialType, custom.apiKey])).digest("hex");
       return { provider: custom.runMode === "direct" ? "direct" : driver, custom, key: `custom:${custom.id}:${digest}` };
     }
     if (!Object.hasOwn(PROVIDER_CATALOG, provider)) throw new Error("无效的模型服务商");
@@ -66,7 +70,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 6000);
       try {
         const headers = src.custom.protocol === "anthropic"
-          ? { "x-api-key": src.custom.apiKey, "anthropic-version": "2023-06-01" }
+          ? anthropicHeaders(src.custom)
           : { Authorization: `Bearer ${src.custom.apiKey}` };
         const response = await fetchImpl(modelsEndpoint(src.custom), { headers, redirect: "error", signal: ctrl.signal });
         const data = await readLimitedJson(response);
@@ -91,6 +95,10 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
     const entry = cache.get(src.key);
     const route = src.native;
     let models = entry?.models || fallback(src);
+    if (entry && src.custom) {
+      const discovered = new Set(models.map(m => m.id));
+      models = [...models, ...fallback(src).filter(m => !discovered.has(m.id))];
+    }
     if (route && ["codex","claude","antigravity","opencode","pi","dsh"].includes(src.provider)) {
       models = [item("", route.defaultModel ? "跟随配置默认 · " + route.defaultModel : "跟随 CLI 默认", PROVIDER_CATALOG[src.provider].efforts), ...models.filter(m => m.id)];
     }
@@ -98,6 +106,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       ...(route ? { mode: route.mode, origin: route.origin, directory: src.cwd, defaultModel: route.defaultModel,
         modelNotice: route.missing ? route.unavailableReason || "所选中转配置已不可用" : models.length === 1 ? "当前配置未提供模型列表" : "" } : {}),
       modelProfiles: (src.custom?.modelProfiles || settingsReader().providers?.[src.provider]?.modelProfiles || []).map(({ id, alias, model, effort, fast, permissionMode }) => ({ id, alias, model, effort, fast, permissionMode })),
+      ...(src.custom && entry ? { directoryModelIds: entry.models.map(m => m.id) } : {}),
       updatedAtMs: entry?.at || null, stale: !entry || now() - entry.at >= MODEL_CACHE_TTL_MS,
       refreshing: inFlight.has(src.key) };
   }
@@ -110,9 +119,9 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
         cache.set(src.key, { models: [...new Map(models.map((m) => [m.id, m])).values()], at: now() });
         if (cache.size > 100) cache.delete(cache.keys().next().value);
         return { ...result(src), stale: false, refreshing: false };
-      } catch {
+      } catch (error) {
         // Never expose remote error bodies (they may echo credentials), or timestamp a failed/empty response.
-        return { ...result(src), refreshing: false, error: src.native?.mode === "native_env" ? "当前配置的模型目录读取失败，可重新检测" : "模型拉取失败，可重新检测" };
+        return { ...result(src), refreshing: false, error: src.custom && error.status ? `模型目录 HTTP ${error.status}；手动模型可单独测试对话` : src.native?.mode === "native_env" ? "当前配置的模型目录读取失败，可重新检测" : "模型拉取失败，可重新检测" };
       } finally { inFlight.delete(src.key); }
     })();
     inFlight.set(src.key, promise);

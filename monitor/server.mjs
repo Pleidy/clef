@@ -952,7 +952,7 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode", "residentSession"];
+      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode", "residentSession", "credentialType"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
       const runMode = cfg?.runMode ?? "cli";
       if (!["cli", "direct"].includes(runMode)) throw new Error("无效的运行方式");
@@ -961,6 +961,10 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
       if (cfg.residentSession !== undefined) {
         if (typeof cfg.residentSession !== "boolean") throw Error("residentSession 必须是布尔值");
         next.residentSession = cfg.residentSession;
+      }
+      if (cfg.credentialType !== undefined) {
+        if (!["", "api-key", "bearer"].includes(cfg.credentialType)) throw new Error("无效的认证方式");
+        next.credentialType = protocol === "anthropic" ? cfg.credentialType : "";
       }
       if (cfg.id !== undefined && (!CUSTOM_PROVIDER_ID_RE.test(cfg.id) || ids.has(cfg.id) || PROVIDER_IDS.includes(cfg.id))) throw new Error("自定义服务商 ID 无效或重复");
       if (cfg.id) { ids.add(cfg.id); next.id = cfg.id; }
@@ -1537,7 +1541,8 @@ export const server = createServer(async (req, res) => {
       const catalog = createModelCatalog({ settingsReader: () => ({ ...settings, customProviders: [config] }) });
       const result = await catalog.refresh({ customProviderId: config.id });
       const entry = result.catalog[config.id];
-      return sendJson(res, { ok: !entry.error, models: entry.models, error: entry.error }, entry.error ? 400 : 200);
+      const directoryIds = new Set(entry.directoryModelIds || []);
+      return sendJson(res, { ok: !entry.error, models: entry.models.filter(m => directoryIds.has(m.id)), error: entry.error }, entry.error ? 400 : 200);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
   if (req.method === "POST" && p === "/api/proxy-test") {

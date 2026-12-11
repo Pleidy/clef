@@ -59,7 +59,10 @@ try {
         return response(data);
       }
       if(u.pathname==='/api/provider/models')return response({ok:true,models:[{id:'gpt-6.2-sol',label:'远程名称',efforts:['low']},{id:'gpt-6.2-astra',label:'远程名称'},{id:'fixture-extra',label:'新增模型',efforts:['high']}]});
-      if(u.pathname==='/api/provider/test')return response({ok:true,durationMs:268,testedAtMs:Date.now(),message:'fixture'});
+      if(u.pathname==='/api/provider/test'){
+        const model=body.provider.modelProfiles.find(p=>p.id==='default')?.model;
+        return response({ok:true,model,durationMs:268,testedAtMs:Date.now(),message:'fixture'});
+      }
       if(u.pathname==='/api/providers/install-plan')return response({ok:true,plan:{provider:body.provider,methodId:'fixture',action:body.action,command:'fixture-only-update',sourceLabel:'测试来源',estimatedDuration:'1 分钟',prerequisites:{tools:[]},network:false}});
       if(u.pathname==='/api/providers/install'){
         const task={id:'fixture-ui-update',provider:body.provider,action:body.action,state:'running',phase:'running',source:'npm',sourceLabel:'测试来源',command:'fixture-only-update',startedAtMs:Date.now(),logs:['隔离的界面任务；未执行安装命令']};window.__v9Tasks=[task];return response({ok:true,task});
@@ -194,6 +197,13 @@ try {
   await click(`${proxy} [data-action="refresh-zone-models"]`); await pause(100);
   assert.equal(await evaluate(`document.querySelectorAll('${proxy} .provider-model-row').length`), 3);
   assert.equal(await evaluate(`document.querySelector('${proxy} [data-model-field="label"]').value`), "保留自定义名称");
+  const extra = proxy + ' tr[data-model-key="fixture-extra"]';
+  assert.equal(await evaluate(`document.querySelector('${extra} [data-model-proof]').textContent`), "目录可见");
+  const previousSelection = await evaluate(`document.querySelector('${proxy} [data-model-select]').value`);
+  await click(extra + ' [data-action="test-provider-model"]');
+  await waitFor(`document.querySelector('${extra} [data-model-proof]').textContent === '对话已验证'`);
+  assert.equal(await evaluate(`window.__v9Requests.filter(r=>r.path==='/api/provider/test').at(-1).body.provider.modelProfiles.find(p=>p.id==='default').model`), "fixture-extra");
+  assert.equal(await evaluate(`document.querySelector('${proxy} [data-model-select]').value`), previousSelection);
   await evaluate(`(()=>{const body=document.querySelector('${proxy} [data-provider-models]'),row=body.children[2],target=body.children[0],data=new DataTransfer();data.setData('text/plain',row.dataset.modelKey);target.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data}));})()`);
   assert.equal(await evaluate(`document.querySelector('${proxy} [data-model-field="id"]').value`), "fixture-extra");
   await click("#btn-reset-settings");

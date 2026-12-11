@@ -248,6 +248,12 @@ assert.throws(() => catalog.get({ provider: "https://arbitrary.invalid" }));
 assert.equal(modelsEndpoint({ protocol: "openai", baseUrl: "https://fixture.invalid/v1/" }), "https://fixture.invalid/v1/models");
 assert.equal(modelsEndpoint({ protocol: "openai", baseUrl: "https://fixture.invalid" }), "https://fixture.invalid/v1/models");
 assert.equal(modelsEndpoint({ protocol: "anthropic", baseUrl: "https://messages.invalid" }), "https://messages.invalid/v1/models");
+assert.equal(modelsEndpoint({ protocol: "anthropic", baseUrl: "https://v1" }), "https://v1/v1/models");
+const manualProvider = { ...anthropic, models: ["manual-only"] };
+const partialCatalog = createModelCatalog({ settingsReader: () => ({ ...settings, customProviders: [manualProvider] }), fetchImpl: modelFetch });
+const partial = (await partialCatalog.refresh({ customProviderId: anthropic.id })).catalog[anthropic.id];
+assert.deepEqual(partial.models.map(m => m.id), ["custom-discovered", "manual-only"]);
+assert.deepEqual(partial.directoryModelIds, ["custom-discovered"]);
 await assert.rejects(readLimitedJson(new Response("x".repeat(512 * 1024 + 1))), /512 KB/);
 await assert.rejects(readLimitedJson(new Response("{}", { headers: { "Content-Length": String(512 * 1024 + 1) } })), /512 KB/);
 console.log("PASS V3 models: exact 24h TTL; in-flight dedup; stale/empty failures never cached as success; Codex precedence/visibility/real efforts; local Claude; async agy; saved IDs/auth/redirect/512KB limits");
@@ -329,9 +335,46 @@ const messagesContext = await prepareWorkerCommand(claude, { ...authJob, customP
 assert.equal(messagesContext.childEnv.ANTHROPIC_AUTH_TOKEN, secret);
 assert(!JSON.stringify(messagesContext.cmdSpec.args).includes(secret));
 assert(JSON.parse(messagesContext.cmdSpec.args[messagesContext.cmdSpec.args.indexOf("--settings") + 1]).apiKeyHelper.includes("AGENT_BRIDGE_CUSTOM_API_KEY"));
+for (const credentialType of ["api-key", "bearer"]) {
+  const config = { ...anthropic, credentialType, baseUrl: "https://fixture.invalid/my-gateway/v1/messages" };
+  const { cmdSpec, childEnv } = await prepareWorkerCommand(claude, { ...authJob, customProviderId: config.id }, {
+    parentEnv, proxyCheck, settingsReader: () => ({ ...settings, customProviders: [config] }),
+  });
+  const active = credentialType === "bearer" ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  const other = credentialType === "bearer" ? "ANTHROPIC_API_KEY" : "ANTHROPIC_AUTH_TOKEN";
+  const overrides = JSON.parse(cmdSpec.args[cmdSpec.args.indexOf("--settings") + 1]);
+  assert.equal(childEnv.ANTHROPIC_BASE_URL, "https://fixture.invalid/my-gateway");
+  assert.equal(childEnv[active], secret); assert.equal(childEnv[other], "");
+  assert.equal(overrides.env[other], ""); assert.equal(overrides.apiKeyHelper, "");
+  assert(!JSON.stringify(cmdSpec).includes(secret));
+}
 chmodSync(SETTINGS_FILE, 0o644);
 await assert.rejects(prepareWorkerCommand(codex, { ...authJob, provider: "codex", customProviderId: custom.id, model: "m" }), /0600/);
 chmodSync(SETTINGS_FILE, 0o600);
+const { testProviderConnection } = await import("../core/provider-test.mjs");
+const probeBin = join(root, "probe-claude"), previousBin = process.env.CLEF_CLAUDE_BIN;
+try {
+  process.env.CLEF_CLAUDE_BIN = probeBin;
+  const result = (text, error = false) => ({ type: "result", subtype: "success", is_error: error, result: text });
+  for (const [frames, exitCode, ok, error] of [
+    [[result("OK")], 0, true],
+    [[result("")], 0, false],
+    [[{ type: "assistant", message: { content: [{ type: "text", text: "partial" }] } }], 0, false],
+    [["not JSON"], 0, false],
+    [[{ type: "assistant", isApiErrorMessage: true, apiErrorStatus: 404, error: "model_not_found" }, result(secret, true)], 1, false, /HTTP 404/],
+    [[result("API Error: 400 " + secret, true)], 0, false, /HTTP 400/],
+  ]) {
+    put(probeBin, "#!/bin/sh\ncat >/dev/null\ncat <<'FRAMES'\n" + frames.map(f => typeof f === "string" ? f : JSON.stringify(f)).join("\n") + "\nFRAMES\nexit " + exitCode + "\n");
+    chmodSync(probeBin, 0o700);
+    const probe = await testProviderConnection({ ...anthropic, models: ["fixture-probe"], modelProfiles: [] });
+    assert.equal(probe.ok, ok, JSON.stringify(probe));
+    if (error) assert.match(probe.error, error);
+    assert(!JSON.stringify(probe).includes(secret));
+  }
+} finally {
+  if (previousBin) process.env.CLEF_CLAUDE_BIN = previousBin;
+  else delete process.env.CLEF_CLAUDE_BIN;
+}
 console.log("PASS V3 launch: native env preserved; OAuth final cwd/env/status/login error; plugin env retained; custom credentials only in childEnv; secret-free argv; independent safe TOML flags/stable provider key/responses/no forced effort; 0600 enforced");
 
 // Actual worker persistence/logging, including a failed guard and escaped secrets in CLI output.

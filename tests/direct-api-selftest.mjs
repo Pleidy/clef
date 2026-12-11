@@ -20,6 +20,7 @@ const mock = createServer(async (req, res) => {
   let text = ""; for await (const chunk of req) text += chunk;
   const body = text ? JSON.parse(text) : {}, protocol = req.url.startsWith("/anthropic/") ? "anthropic" : req.url.startsWith("/responses/") ? "openai-responses" : "openai-chat";
   requests.push({ url: req.url, headers: req.headers, body, protocol });
+  if (body.model === "empty-reply") { res.setHeader("Content-Type", "application/json"); res.end('{"content":[]}'); return; }
   if (req.url.endsWith("/models")) { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ data: [{ id: "fixture-model", supported_reasoning_efforts: ["low", "high"] }] })); return; }
   const messages = body.messages || body.input, prompt = messages?.at(-1)?.content || "";
   if (prompt.startsWith("status-")) { res.writeHead(Number(prompt.slice(7)), { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: { message: key } })); return; }
@@ -125,6 +126,24 @@ try {
   assert.equal(cli.status, 200, JSON.stringify(cli.data)); assert.match(cli.data.message, /CLI 请求成功/);
   const invocations = readFileSync(join(process.env.CLEF_FIXTURE_DIR, "invocations.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   assert(invocations.at(-1).prompt.includes("只回复 OK")); assert(invocations.at(-1).args.some((arg) => arg === 'sandbox_mode="read-only"'));
+  for (const credentialType of ["bearer", "api-key"]) {
+    for (const suffix of ["", "/v1", "/v1/models/", "/v1/messages"]) {
+      const provider = { ...profiles[0], credentialType, baseUrl: mockBase + "/anthropic" + suffix, models: ["manual-only"] };
+      const directory = await post("/api/provider/models", { provider });
+      assert.deepEqual(directory.data.models.map(m => m.id), ["fixture-model"]);
+      assert.equal(requests.at(-1).url, "/anthropic/v1/models");
+      const headers = requests.at(-1).headers;
+      const probe = await post("/api/provider/test", { provider });
+      assert.equal(probe.data.ok, true); assert.equal(probe.data.model, "fixture-model");
+      assert.equal(requests.at(-1).url, "/anthropic/v1/messages");
+      for (const h of [headers, requests.at(-1).headers]) {
+        assert.equal(h.authorization, credentialType === "bearer" ? "Bearer " + key : undefined);
+        assert.equal(h["x-api-key"], credentialType === "api-key" ? key : undefined);
+      }
+    }
+  }
+  const empty = await post("/api/provider/test", { provider: { ...profiles[0], modelProfiles: [{ id: "default", alias: "默认", model: "empty-reply" }] } });
+  assert.equal(empty.data.ok, false); assert.match(empty.data.error, /空回复/);
   for (const directory of [store.EVENTS_DIR, store.LIVE_DIR, store.LOGS_DIR, store.DIRECT_DIR]) {
     for (const file of readdirSync(directory).filter((name) => !name.endsWith(".lock"))) assert(!readFileSync(join(directory, file), "utf8").includes(key), `${directory}/${file}: API key leaked`);
   }

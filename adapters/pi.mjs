@@ -30,7 +30,7 @@ export async function prepareEnv({ job, custom }) {
   if (!model) throw new Error("pi 自定义服务商需要指定模型");
   const agentDir = managedDir(custom, model), api = { anthropic: "anthropic-messages", "openai-chat": "openai-completions", "openai-responses": "openai-responses" }[custom.protocol];
   const baseUrl = custom.protocol !== "anthropic" && !/\/v1\/?$/.test(custom.baseUrl) ? `${custom.baseUrl.replace(/\/$/, "")}/v1` : custom.baseUrl;
-  atomicWriteJson(join(agentDir, "models.json"), { providers: { [`clef-${custom.id}`]: { baseUrl, api, apiKey: "$AGENT_BRIDGE_CUSTOM_API_KEY", models: [{ id: model }] } } }, { mode: 0o600 });
+  atomicWriteJson(join(agentDir, "models.json"), { providers: { [`clef-${custom.id}`]: { baseUrl, api, apiKey: "$AGENT_BRIDGE_CUSTOM_API_KEY", ...(api === "anthropic-messages" && custom.credentialType === "bearer" ? { authHeader: true } : {}), models: [{ id: model }] } } }, { mode: 0o600 });
   return { commandOptions: { agentDir, model } };
 }
 export function normalizeUsage(raw) {
