@@ -86,8 +86,7 @@ const CALLER_SUB_HELP =
 const PROVIDER_ENUM = PROVIDER_IDS;
 const DISPATCH_ENUM = [...PROVIDER_IDS];
 const DISPATCH_PROVIDER = { type: "string", enum: DISPATCH_ENUM, description: "执行端 id 或代理端名称（走其默认驱动）" };
-const dispatchProxyNames = () => dispatchTargets(readSettings()).map((t) => t.name).filter((name) => !normalizeProvider(name));
-const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
+const enabledProviderIds = (settings = readSettings()) => PROVIDER_IDS.filter((id) => settings.providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
   "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，三档与单次只读任务均可委派。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
@@ -123,7 +122,7 @@ const execProps = {
 const TOOLS = [
   {
     name: "agent_start",
-    description: "点名执行端或需子会话时直接调用，prompt 原样转交，不先查环境；返回后只调一次 agent_wait，不要轮询。高风险问用户；waiting_input 用 agent_reply，自行处理用 agent_resolve_waiting 结案。",
+    description: "点名执行端或需子会话时直接调用，prompt 原样转交，不先查环境。返回后按提示等待：支持阻塞等待时只调一次 agent_wait，其余客户端在后台运行返回的等待命令。高风险问用户；waiting_input 用 agent_reply，自行处理用 agent_resolve_waiting 结案。",
     inputSchema: {
       type: "object",
       properties: {
@@ -325,9 +324,13 @@ const TOOLS = [
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 function visibleTools() {
-  const ids = enabledProviderIds(), dispatchIds = [...new Set([...ids, ...dispatchProxyNames()])];
+  const settings = readSettings();
+  const ids = enabledProviderIds(settings);
+  const dispatchIds = [...new Set(dispatchTargets(settings).map(({ name }) => name))];
   const copy = (value) => value === PROVIDER_ENUM ? ids : value === DISPATCH_ENUM ? dispatchIds : Array.isArray(value) ? value.map(copy) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copy(item)])) : value;
-  return copy(TOOLS).map((tool) => tool.name === "agent_start" ? { ...tool, description: `${tool.description} 可派发：${dispatchTargets(readSettings()).map((target) => target.name).join("、") || "无"}。` } : tool);
+  return copy(TOOLS).map((tool) => tool.name === "agent_start" || tool.name === "agent_run"
+    ? { ...tool, description: `${tool.description} 可派发：${dispatchIds.join("、") || "无"}。` }
+    : tool);
 }
 const textResult = (id, text, isError = false) =>
   send({ jsonrpc: "2.0", id, result: { isError, content: [{ type: "text", text }] } });
