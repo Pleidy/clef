@@ -36,6 +36,7 @@ const serial = new Set([
   "checkpoint-selftest.mjs", "chat-coverage-finishing-selftest.mjs", "chat-foundation-selftest.mjs",
   "chat-foundation-ui-selftest.mjs", "desktop-ui-smoke.mjs", "session-host-selftest.mjs",
   "session-host-ui-selftest.mjs", "nested-dispatch-selftest.mjs", "optimization-selftest.mjs",
+  "shell-env-selftest.mjs",
 ]);
 const parallel = files.map((name, index) => ({ name, index })).filter((t) => !serial.has(t.name));
 let next = 0;
