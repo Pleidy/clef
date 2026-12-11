@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
+  chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,7 +10,8 @@ import { promisify } from "node:util";
 import { APP_ROOT, DATA_ROOT, isPidAlive, configWritePath } from "./store-base.mjs";
 import { getDescriptor, PROVIDER_IDS, visibleProviderIds } from "../adapters/index.mjs";
 import { readSettings } from "./store.mjs";
-import { cliExecutionEnv, executableExists, resolveCliBin, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
+import { cliExecutionEnv, executableExists, resolveCliBin, desktopClients, PROBE_TIMEOUT_MS, probeTimedOut } from "./shell.mjs";
+import { AGENT_SKILL_MARKER, renderAgentSkill } from "./dispatch-targets.mjs";
 
 const runFile = promisify(execFile);
 const targets = () => PROVIDER_IDS.filter((id) => getDescriptor(id).integration);
@@ -27,12 +28,12 @@ function readObject(file) {
   }
 }
 
-function atomicJson(file, value) {
+function atomicText(file, value) {
   file = configWritePath(file);
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
     chmodSync(temp, 0o600);
     renameSync(temp, file);
     chmodSync(file, 0o600);
@@ -69,6 +70,7 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     }
     return clis;
   }
+  const atomicJson = (file, value) => atomicText(file, JSON.stringify(value, null, 2) + "\n");
 
   function startProbe(all = false) {
     if (cache && Date.now() - cache.at < TTL_MS) return;
@@ -96,7 +98,11 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
       label: getDescriptor(id).label, cli: { ...cache.clis[id] },
       ...getDescriptor(id).integration.state({ ...context(), read, errors }),
     }]));
-    return { ok: true, targets, errors, checkedAtMs: Date.now(), versionCacheMs: TTL_MS };
+    for (const entry of Object.values(targets)) {
+      entry.skill ??= null;
+      entry.targetsSynced ??= entry.mcp && !entry.needsRepair;
+    }
+    return { ok: true, targets, desktopClients: desktopClients({ home }), errors, checkedAtMs: Date.now(), versionCacheMs: TTL_MS };
   }
 
   async function lock(fn) {
@@ -132,13 +138,13 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
     }
   }
 
-  const context = () => ({ files, pluginDir, nodePath, serverPath, readObject, atomicJson, commandRunner, cliEnvironment, updatePluginDirs });
+  const context = () => ({ files, pluginDir, nodePath, serverPath, readObject, atomicJson, atomicText, expectedSkill: renderAgentSkill(readSettings()), commandRunner, cliEnvironment, updatePluginDirs });
 
   async function change(target, enabled) {
     return lock(async () => {
       const before = state(true);
       await getDescriptor(target).integration.change({ ...context(), enabled, before, cli: before.targets[target].cli });
-      return { ok: true, target, enabled, ...state() };
+      return { ok: true, target, enabled, ...state(true) };
     });
   }
 
@@ -150,11 +156,18 @@ export function createIntegrations({ home = homedir(), appRoot = APP_ROOT, dataR
   }
   async function probeVersions() { startProbe(); if (refresh) await refresh; return state(); }
   function resetCache() { cache = null; startProbe(true); }
-  return { getState: state, toggle, probeVersions, resetCache };
+  // The skill lists dispatch targets; keep an installed copy current when settings change.
+  function syncSkill() {
+    if (!existsSync(files.skill)) return;
+    const current = readFileSync(files.skill, "utf8"), expected = renderAgentSkill(readSettings());
+    if (current.includes(AGENT_SKILL_MARKER) && current !== expected) atomicText(files.skill, expected);
+  }
+  return { getState: state, toggle, probeVersions, resetCache, syncSkill };
 }
 
 const integrations = createIntegrations();
-export const getIntegrations = () => integrations.getState();
+export const getIntegrations = (all = false) => integrations.getState(all);
 export const toggleIntegration = (target, enabled) => integrations.toggle(target, enabled);
 export const probeIntegrationVersions = () => integrations.probeVersions();
 export const resetIntegrationCache = () => integrations.resetCache();
+export const syncAgentSkill = () => integrations.syncSkill();

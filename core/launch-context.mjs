@@ -7,6 +7,7 @@ import { checkClaudeProxyGuard } from "./proxy-guard.mjs";
 import { nativeProfile } from "./native-profile.mjs";
 import { cliExecutionEnv, loginShellEnv } from "./shell.mjs";
 import { clefMcpEnv } from "./store-base.mjs";
+import { providerNetworkEnv } from "./provider-network.mjs";
 
 const runAsync = promisify(execFile);
 export async function prepareWorkerCommand(adapter, job, { settingsReader = readSettings, parentEnv = process.env,
@@ -46,7 +47,9 @@ export async function prepareWorkerCommand(adapter, job, { settingsReader = read
     if (!connection.apiKey) throw new Error("自定义服务商尚未保存 API Key");
     childEnv.AGENT_BRIDGE_CUSTOM_API_KEY = connection.apiKey;
   }
-  const preparation = await adapter.descriptor.prepareEnv?.({ job, custom: connection, childEnv, native,
+  const networkEnv = custom ? await providerNetworkEnv(custom.network, childEnv, { run }) : {};
+  Object.assign(childEnv, networkEnv);
+  const preparation = await adapter.descriptor.prepareEnv?.({ job, custom: connection, childEnv, native, networkEnv,
     profile, proxyCheck, run }) || {};
   // Only non-secret provider metadata is allowed into command builders/argv.
   const cmdSpec = adapter.buildCommand({ ...job, prompt: job.effectivePrompt || job.prompt,

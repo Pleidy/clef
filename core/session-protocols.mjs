@@ -192,6 +192,7 @@ export class NativeTransport extends EventEmitter {
       this.emit("output", { type: p.turn?.status === "failed" ? "turn.failed" : "turn.completed", error: p.turn?.error, usage: this.usage });
       this.emit("complete", { status: ({ interrupted: "interrupted", failed: "failed" })[p.turn?.status] || "completed" });
     }
+    if (method === "error" && p.willRetry) this.emit("event", { type: "reconnecting", message: p.error?.message || p.message });
     if (method === "error" && !p.willRetry) this.emit("output", { type: "error", message: p.error?.message || p.message });
   }
   completeClaude() {

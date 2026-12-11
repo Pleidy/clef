@@ -53,12 +53,13 @@ import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles 
 import { reconcileCommandDeliveries, resolveSessionOptions } from "../core/runner.mjs";
 import { resolveProviderSelection } from "../core/provider-selection.mjs";
 import { CUSTOM_PROTOCOLS, normalizeCustomProtocol, APP_ROOT, DATA_ROOT, STATE_DIR, sanitizeSettingsForPublic, validateProviderBaseUrl, CUSTOM_PROVIDER_ID_RE } from "../core/store.mjs";
+import { validateProviderNetwork } from "../core/provider-network.mjs";
 import { activeDescendants, resolveWaitingSession, supersedeWaitingSessions, cleanupBatchWorktree, cleanupSessionWorktree, mergeSessionWorktree, promoteQueuedToWorktree } from "../core/runner.mjs";
 import { readDispatchTree, addDispatchBudget, isDispatchMaster } from "../core/dispatch-tree.mjs";
 import { canQueueSession, readSessionCommands, readQueuedMessages } from "../core/store.mjs";
 import { quotaReader } from "../core/quota.mjs";
 import { nativeSessions } from "../core/native-sessions.mjs";
-import { getIntegrations, toggleIntegration, resetIntegrationCache } from "../core/integrations.mjs";
+import { getIntegrations, toggleIntegration, resetIntegrationCache, syncAgentSkill } from "../core/integrations.mjs";
 import { cliAuth } from "../core/cli-auth.mjs";
 import { INSTALL_ACTIVATION } from "../core/cli-install.mjs";
 import { loginShellEnv } from "../core/shell.mjs";
@@ -283,8 +284,8 @@ function loadSessionTimeline(meta, live) {
     if (rollout.turns.length || rollout.usage) {
       const last = rollout.turns.at(-1);
       const complete = evs.turns.findLast((turn) => turn.completedAtMs);
-      if (evs.commands.length || evs.turns.some(turn => turn.nativeTurnId || turn.nativeTurnIds?.length)) {
-        const managed = evs.turns.filter((turn) => turn.clientMessageId || turn.nativeTurnId || turn.nativeTurnIds?.length);
+      if (evs.commands.length || evs.turns.some(turn => turn.nativeTurnId || turn.nativeTurnIds?.length || turn.firstOutputMs != null || turn.reconnecting)) {
+        const managed = evs.turns.filter((turn) => turn.clientMessageId || turn.nativeTurnId || turn.nativeTurnIds?.length || turn.firstOutputMs != null || turn.reconnecting);
         const boundary = Math.min(...managed.filter((turn) => turn.provider).map((turn) => turn.processStartedAtMs || turn.startedAtMs));
         // Identity wins over timestamps: native startup can precede process.started.
         const matched = new Set(), nativeByJournal = new Map();
@@ -889,8 +890,14 @@ function settingsPayload(settings) {
 }
 
 export function validateSettingsUpdate(body, settings = readSettings()) {
-  objectFields(body, ["notificationsEnabled", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater", "residentSessions"], "设置");
+  objectFields(body, ["notificationsEnabled", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater", "residentSessions", "onboarding"], "设置");
   const out = {};
+  if (body.onboarding !== undefined) {
+    objectFields(body.onboarding, ["completedAt", "integrationSkippedAt", "promptedTargets"], "首次接入");
+    for (const key of ["completedAt", "integrationSkippedAt"]) if (body.onboarding[key] != null && (!Number.isFinite(body.onboarding[key]) || body.onboarding[key] < 0)) throw Error(`onboarding.${key} 无效`);
+    if (body.onboarding.promptedTargets !== undefined && (!Array.isArray(body.onboarding.promptedTargets) || body.onboarding.promptedTargets.some((id) => !PROVIDER_IDS.includes(id)))) throw Error("无效的接入提示目标");
+    out.onboarding = body.onboarding;
+  }
   if (body.notificationsEnabled !== undefined) { if (typeof body.notificationsEnabled !== "boolean") throw Error("notificationsEnabled 必须是布尔值"); out.notificationsEnabled = body.notificationsEnabled; }
   if (body.residentSessions !== undefined) {
     objectFields(body.residentSessions, ["enabled", "idleMinutes", "maxSessions"], "常驻会话");
@@ -952,12 +959,20 @@ export function validateSettingsUpdate(body, settings = readSettings()) {
     if (!Array.isArray(body.customProviders) || body.customProviders.length > 30) throw new Error("customProviders 必须为至多 30 项的数组");
     const ids = new Set();
     out.customProviders = body.customProviders.map((cfg) => {
-      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode", "residentSession", "credentialType"];
+      const extra = ["id", "name", "enabled", "protocol", "baseUrl", "apiKey", "models", "defaultDriver", "runMode", "residentSession", "credentialType", "modelMap", "network"];
       const protocol = normalizeCustomProtocol(cfg?.protocol);
       const runMode = cfg?.runMode ?? "cli";
       if (!["cli", "direct"].includes(runMode)) throw new Error("无效的运行方式");
       const driver = cfg?.defaultDriver ?? driversForProtocol(protocol).find(enabled) ?? "";
       const next = validateProfile(cfg, runMode === "direct" ? "" : driver, extra);
+      if (cfg.modelMap !== undefined) {
+        objectFields(cfg.modelMap, ["haiku", "sonnet", "opus"], "档位映射");
+        next.modelMap = Object.fromEntries(["haiku", "sonnet", "opus"].map((tier) => [tier, validateModel(cfg.modelMap[tier] || "")]));
+      }
+      if (cfg.network !== undefined) {
+        objectFields(cfg.network, ["mode", "proxyUrl"], "网络出口");
+        next.network = validateProviderNetwork(cfg.network);
+      }
       if (cfg.residentSession !== undefined) {
         if (typeof cfg.residentSession !== "boolean") throw Error("residentSession 必须是布尔值");
         next.residentSession = cfg.residentSession;
@@ -1593,6 +1608,7 @@ export const server = createServer(async (req, res) => {
         const custom = settings.customProviders.find((p) => p.id === getSessionMeta(entry.sessionId)?.customProviderId);
         if (!settings.residentSessions.enabled || custom?.residentSession === false) hostControl(entry.sessionId, { type: "shutdown" });
       }
+      syncAgentSkill();
       resetIntegrationCache();
       cliAuth.clearCache();
       return sendJson(res, settingsPayload(settings));
@@ -1601,7 +1617,7 @@ export const server = createServer(async (req, res) => {
     }
   }
   if (req.method === "GET" && p === "/api/integrations") {
-    return sendJson(res, getIntegrations());
+    return sendJson(res, getIntegrations(url.searchParams.get("all") === "1"));
   }
   if (req.method === "POST" && p === "/api/integrations/toggle") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;

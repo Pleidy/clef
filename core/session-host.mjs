@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { appendEvent, appendLog, atomicWriteJson, batchPath, classifyFinalMessageQuestion, getSessionMeta, isPidAlive, readJsonSafe, readLiveState, readSessionCommands, readSettings,
   sanitizeTerminalValue, upsertSessionMeta, withDirLock, writeLiveState } from "./store.mjs";
 import { prepareWorkerCommand } from "./launch-context.mjs";
+import { trackTurnOutput } from "./turn-output.mjs";
 import { approvalCommandText, evaluateApproval } from "./policy.mjs";
 import { acquireLease, hostControl, hostPaths, hosts, HOST_REGISTRY, persistentEnabled, readInbox, releaseLease, updateHost, withLease } from "./session-runtime.mjs";
 import { nativeCapabilities, persistentCommand } from "./session-protocols.mjs";
@@ -58,6 +59,7 @@ function sync(status, extra = {}) {
 }
 function output(ev) {
   if (!nativeReady || !current || finishing) return;
+  if (trackTurnOutput(current, ev, (data) => event({ ...data, turnId: current.turnId }))) { sync("running"); return; }
   if (ev.type === "message") { context.lastMessage = ev.text; if (ev.phase === "final") context.finalMessage = ev.text; }
   if (ev.type === "error") { context.isError = true; context.errorMessage = ev.message; }
   if (ev.type === "stream_delta") {
@@ -187,6 +189,7 @@ async function connect(next) {
   updateHost(sessionId, { cliPid: transport.child.pid });
   transport.on("stderr", (line) => {
     guarded(() => appendLog(sessionId, safe(line) + "\n"));
+    if (current && trackTurnOutput(current, { type: "stderr", message: line }, (data) => event({ ...data, turnId: current.turnId }))) sync("running");
     const marker = String(line).indexOf("[CLEF_MCP_DIAGNOSTIC]");
     if (marker >= 0) {
       let notice; try { notice = JSON.parse(String(line).slice(marker + "[CLEF_MCP_DIAGNOSTIC]".length)); } catch {}

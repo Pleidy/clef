@@ -86,3 +86,14 @@ console.log('PASS an anonymous stream block keeps its view identity when the com
 
 const interruptedThought={steps:[]};projectThinking(interruptedThought,{id:'identified',delta:'推理片段'},1000);finishThinking(interruptedThought,1500);assert.equal(interruptedThought.steps[0].status,'running');projectThinking(interruptedThought,{id:'identified',text:'推理片段',status:'completed'},13900);assert.equal(interruptedThought.steps[0].durationMs,12900);
 console.log('PASS identified thinking waits for its protocol completion; overlapping commentary/tool events do not shorten its duration');
+const { trackTurnOutput } = await import('../core/turn-output.mjs');
+const timing = { startedAtMs:1000 }, outputEvents = [], outputId = 'output-timing';
+const recordOutput = event => { outputEvents.push(event); store.appendEvent(outputId,{...event,turnId:'output',ts:1500}); };
+trackTurnOutput(timing,{type:'error',message:'Reconnecting... 2/5'},recordOutput,1200);
+trackTurnOutput(timing,{type:'stream_delta',thinkingDelta:'开始'},recordOutput,1500);
+trackTurnOutput(timing,{type:'message',text:'完成'},recordOutput,1700);
+const outputTurn = store.parseBridgeEventsIncremental(store.eventsPath(outputId)).turns[0];
+const retryContext = {};
+codex.parseStreamLine({type:'error',message:'Reconnecting... 2/5'},retryContext);
+assert.deepEqual([outputEvents.filter(event=>event.type==='turn.first_output').length,outputTurn.firstOutputMs,outputTurn.reconnecting,Boolean(retryContext.isError)], [1,500,null,false]);
+console.log('PASS first output is journaled once per turn; reconnect n/m is projected and clears after output without marking a fatal error');

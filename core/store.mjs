@@ -14,6 +14,7 @@ import { normalizeSessionPermissions, resolvePermissionMode } from "./permission
 import { EventEmitter } from "node:events";
 export const sessionChanges = new EventEmitter();
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
+import { validateProviderNetwork } from "./provider-network.mjs";
 import {
   appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
@@ -110,6 +111,8 @@ export function normalizeSettings(raw) {
         runMode: p.runMode === "direct" ? "direct" : "cli", protocol, defaultDriver, baseUrl: String(p.baseUrl || ""),
         ...(protocol === "anthropic" && ["bearer", "api-key"].includes(p.credentialType) ? { credentialType: p.credentialType } : {}),
         apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+        network: validateProviderNetwork(p.network),
+        ...(protocol === "anthropic" ? { modelMap: Object.fromEntries(["haiku", "sonnet", "opus"].map((tier) => [tier, p.modelMap?.[tier] || ""])) } : {}),
         modelProfiles: normalizeModelProfiles(source).map((profile) => ({ ...profile, fast: false })), models: normalizeProviderModels(p.models || []),
         ...(typeof p.allowMasterOrchestration === "boolean" ? { allowMasterOrchestration: p.allowMasterOrchestration } : {}),
       };
@@ -127,7 +130,9 @@ export function normalizeSettings(raw) {
   };
   const residentSessions = { enabled: raw?.residentSessions?.enabled !== false, idleMinutes: Number(raw?.residentSessions?.idleMinutes) > 0 ? Number(raw.residentSessions.idleMinutes) : 10,
     maxSessions: Number.isInteger(raw?.residentSessions?.maxSessions) && raw.residentSessions.maxSessions > 0 ? raw.residentSessions.maxSessions : 8 };
-  const settings = { permissionVersion: 3, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
+  const onboarding = raw?.onboarding ? { completedAt: raw.onboarding.completedAt ?? null, integrationSkippedAt: raw.onboarding.integrationSkippedAt ?? null,
+    promptedTargets: raw.onboarding.promptedTargets || [] } : raw ? undefined : { completedAt: null, integrationSkippedAt: null, promptedTargets: [] };
+  const settings = { permissionVersion: 3, onboarding, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
   return settings;
 }
 
@@ -163,6 +168,7 @@ function mergeProfile(previous, patch) {
 
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
+  if (next?.onboarding) merged.onboarding = { ...merged.onboarding, ...next.onboarding };
   if (typeof next?.notificationsEnabled === "boolean") merged.notificationsEnabled = next.notificationsEnabled;
   if (next?.residentSessions) merged.residentSessions = { ...merged.residentSessions, ...next.residentSessions };
   if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
@@ -185,6 +191,8 @@ export function writeSettings(next, settingsPath = SETTINGS_FILE) {
       item.models = normalizeProviderModels(item.models || []);
       if (patch.allowMasterOrchestration === null) delete item.allowMasterOrchestration;
       item.protocol = normalizeCustomProtocol(item.protocol);
+      item.network = validateProviderNetwork(item.network);
+      if (item.protocol !== "anthropic") delete item.modelMap;
       if (item.protocol !== "anthropic" || !item.credentialType) delete item.credentialType;
       else if (!["bearer", "api-key"].includes(item.credentialType)) throw new Error("无效的认证方式");
       item.runMode = item.runMode === "direct" ? "direct" : "cli";
@@ -853,6 +861,9 @@ function applyBridgeEvent(entry, ev) {
 
   if (ev.type.startsWith("host.")) return;
   const t = ensureTurn(turnId);
+
+  if (ev.type === "turn.first_output") { t.firstOutputMs = ev.durationMs; return; }
+  if (ev.type === "turn.reconnecting") { t.reconnecting = ev.attempt == null ? null : { attempt: ev.attempt, total: ev.total }; return; }
 
   if (ev.type === "turn.permission") { t.permissionEscalated = ev.permissionEscalated; return; }
   if (ev.type === "turn.native") {

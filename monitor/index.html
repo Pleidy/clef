@@ -66,8 +66,8 @@
       </div>
 
       <footer class="sidebar-footer">
-        <button id="btn-bridge-info" type="button" class="sidebar-settings-btn" title="设置管理"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2l.5-1h3l.5 1 1.5.9 1.2-.1 1.5 2.6-.7 1.1v1.9l.7 1.1-1.5 2.6-1.2-.1-1.5.9-.5 1h-3l-.5-1-1.5-.9-1.2.1L1.8 9.5l.7-1.1V6.5l-.7-1.1 1.5-2.6 1.2.1L6 2ZM10.5 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg><span>设置</span><span id="update-dot" class="update-dot hidden" aria-hidden="true"></span></button>
-        <button id="btn-sidebar-update" type="button" class="sidebar-update-btn" data-action="open-updates" title="查看当前版本与检查更新"><span id="sidebar-version-label">Clef v1.1.3</span><span class="sidebar-ver-dot hidden" id="sidebar-update-dot" aria-hidden="true"></span><span id="sidebar-update-tag" class="sidebar-update-tag">检查更新</span></button>
+        <button id="btn-bridge-info" type="button" class="sidebar-settings-btn" title="设置管理"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2l.5-1h3l.5 1 1.5.9 1.2-.1 1.5 2.6-.7 1.1v1.9l.7 1.1-1.5 2.6-1.2-.1-1.5.9-.5 1h-3l-.5-1-1.5-.9-1.2.1L1.8 9.5l.7-1.1V6.5l-.7-1.1 1.5-2.6 1.2.1L6 2ZM10.5 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg><span>设置</span><span id="update-dot" class="update-dot hidden" aria-hidden="true"></span><span id="onboarding-settings-dot" class="onboarding-dot hidden" aria-label="有客户端待接入"></span></button>
+        <button id="btn-sidebar-update" type="button" class="sidebar-update-btn" data-action="open-updates" title="查看当前版本与检查更新"><span id="sidebar-version-label">Clef v1.1.4</span><span class="sidebar-ver-dot hidden" id="sidebar-update-dot" aria-hidden="true"></span><span id="sidebar-update-tag" class="sidebar-update-tag">检查更新</span></button>
         <button id="btn-new-session" class="new-chat-pill" title="新聊天" aria-label="新聊天"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3l3 3M3 10l7.7-7.7a1.5 1.5 0 0 1 2.1 2.1L5 12H2.5Z"/></svg><span>新聊天</span></button>
       </footer>
     </aside>
@@ -292,8 +292,8 @@
             <div class="snav-title">设置</div>
             <button type="button" class="snav-item active" data-settings-tab="providers"><span class="snav-left">▦ 执行端</span><span id="settings-enabled-count" class="snav-badge is-default">0/6</span></button>
             <button type="button" class="snav-item" data-settings-tab="general"><span class="snav-left">☷ 常规</span></button>
-            <button type="button" class="snav-item" data-settings-tab="integrations"><span class="snav-left">↗ 多端 MCP 接入</span><span class="snav-meta" id="snav-mcp-badge"></span></button>
-            <button type="button" class="snav-item" data-settings-tab="system"><span class="snav-left">↓ 版本更新</span><span class="snav-meta" id="snav-update-badge">v1.1.3</span></button>
+            <button type="button" class="snav-item" data-settings-tab="integrations"><span class="snav-left">↗ 多端 MCP 接入</span><span class="snav-meta" id="snav-mcp-badge"></span><span id="onboarding-mcp-dot" class="onboarding-dot hidden" aria-label="有客户端待接入"></span></button>
+            <button type="button" class="snav-item" data-settings-tab="system"><span class="snav-left">↓ 版本更新</span><span class="snav-meta" id="snav-update-badge">v1.1.4</span></button>
             <div class="snav-divider"></div><p class="nav-note">本机 CLI 与服务商代理端<br>在「执行端」中统一管理。</p>
           </nav>
 
@@ -417,6 +417,8 @@
   </dialog>
   <div id="desktop-feedback" class="desktop-feedback hidden" role="status"></div>
   <div id="delegation-mention-menu" class="mention-menu hidden" role="listbox" aria-label="委派给执行端"></div>
+  <section id="onboarding" class="onboarding-shell hidden" role="dialog" aria-modal="true" aria-label="首次接入 Clef"><p id="onboarding-error" class="custom-field-error" role="status"></p></section>
+  <div id="onboarding-toast" class="onboarding-toast hidden" role="status"></div>
   <script src="/app.js"></script>
 </body>
 </html>

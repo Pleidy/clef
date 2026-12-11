@@ -83,10 +83,14 @@ const schemas = () => {
   const cli = spawnSync(process.execPath, [join(store.APP_ROOT, "mcp/server.mjs")], { encoding: "utf8", env: { ...process.env, CLEF_SESSION_ID: "", AGENT_BRIDGE_ROLE: "" }, input: [{ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { jsonrpc: "2.0", id: 2, method: "tools/list" }].map((r) => JSON.stringify(r)).join("\n") + "\n", timeout: 10000 });
   assert.equal(cli.status, 0, cli.stderr);
   const responses = cli.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  assert.match(responses.find((r) => r.id === 1).result.instructions, /直接调用 agent_start/);
   assert.equal(responses.find((r) => r.id === 1).result.serverInfo.version, JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version);
   return responses.find((r) => r.id === 2).result.tools;
 };
 assert.deepEqual(schemas().find((t) => t.name === "agent_start").inputSchema.properties.provider.enum, ["codex", "claude", "antigravity"]);
+store.writeSettings({ customProviders: [{ id:'dispatch-proxy',name:'cc-ocgo',protocol:'anthropic',defaultDriver:'claude',baseUrl:'https://relay.example',apiKey:'fixture' }] });
+assert(schemas().filter(tool => ['agent_start','agent_run'].includes(tool.name)).every(tool => tool.description.includes('cc-ocgo') && tool.inputSchema.properties.provider.enum.includes('cc-ocgo')));
+store.writeSettings({ customProviders: [] });
 store.writeSettings({ providers: Object.fromEntries(registry.PROVIDER_IDS.map((id) => [id, { enabled: true }])) });
 assert.deepEqual(schemas().find((t) => t.name === "agent_batch").inputSchema.properties.tasks.items.properties.provider.enum, registry.PROVIDER_IDS);
 const { createIntegrations } = await import("../core/integrations.mjs");
@@ -125,3 +129,16 @@ for (const id of ids) {
   await until(() => store.readLiveState(held.sessionId)?.status === "interrupted");
 }
 console.log("PASS fake workers: all three end-to-end custom-provider completions and key-free raw logs; SIGTERM interruption/process cleanup");
+const missingHome = join(root, 'no-claude-cli'); mkdirSync(missingHome);
+const configFile = join(missingHome, '.claude.json');
+writeFileSync(configFile, JSON.stringify({ projects: { keep: true }, mcpServers: { other: { command: 'other' } } }));
+const missingCli = createIntegrations({ home: missingHome, environment: { HOME: missingHome, PATH: '', CLEF_CLAUDE_BIN: join(missingHome, 'absent') }, commandRunner() { throw Error('must not call missing CLI'); } });
+await missingCli.toggle('claude', true);
+const connected = JSON.parse(readFileSync(configFile)), skillFile = join(missingHome, '.claude/skills/agent/SKILL.md');
+assert.deepEqual([connected.projects, connected.mcpServers.other, connected.mcpServers.clef.args, missingCli.getState(true).targets.claude.targetsSynced], [{keep:true},{command:'other'},[join(store.APP_ROOT,'mcp/server.mjs')],true]);
+const { AGENT_SKILL_MARKER } = await import('../core/store-base.mjs');
+writeFileSync(skillFile, `${AGENT_SKILL_MARKER}\nold targets`);
+assert.equal(missingCli.getState(true).targets.claude.needsRepair, true);
+await missingCli.toggle('claude', true); await missingCli.toggle('claude', false);
+assert(!existsSync(skillFile) && !JSON.parse(readFileSync(configFile)).mcpServers.clef);
+console.log('PASS Claude registration without CLI preserves other config; generated skill detects stale targets, repairs and is removed on disable');

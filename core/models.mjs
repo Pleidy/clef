@@ -1,4 +1,5 @@
 import { nativeProfile } from "./native-profile.mjs";
+import { providerFetch } from "./provider-network.mjs";
 import { cliExecutionEnv } from "./shell.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -53,7 +54,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
       if (!custom) throw new Error("仅接受已保存的 customProviderId");
       const driver = provider || custom.defaultDriver || "";
       if (custom.runMode !== "direct" && driver && !driversForProtocol(custom.protocol).includes(driver)) throw new Error("自定义服务商与执行端不匹配");
-      const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.credentialType, custom.apiKey])).digest("hex");
+      const digest = createHash("sha256").update(JSON.stringify([custom.protocol, custom.baseUrl, custom.credentialType, custom.apiKey, custom.network])).digest("hex");
       return { provider: custom.runMode === "direct" ? "direct" : driver, custom, key: `custom:${custom.id}:${digest}` };
     }
     if (!Object.hasOwn(PROVIDER_CATALOG, provider)) throw new Error("无效的模型服务商");
@@ -72,7 +73,7 @@ export function createModelCatalog({ home = homedir(), codexHome = process.env.B
         const headers = src.custom.protocol === "anthropic"
           ? anthropicHeaders(src.custom)
           : { Authorization: `Bearer ${src.custom.apiKey}` };
-        const response = await fetchImpl(modelsEndpoint(src.custom), { headers, redirect: "error", signal: ctrl.signal });
+        const response = await (fetchImpl === fetch ? providerFetch(modelsEndpoint(src.custom), { headers, redirect: "error", signal: ctrl.signal }, src.custom.network) : fetchImpl(modelsEndpoint(src.custom), { headers, redirect: "error", signal: ctrl.signal }));
         const data = await readLimitedJson(response);
         return (Array.isArray(data.data) ? data.data : []).filter((x) => validModel(x.id) && x.id).map((x) => item(x.id, x.name || x.id, Array.isArray(x.efforts) ? x.efforts : Array.isArray(x.supported_reasoning_efforts) ? x.supported_reasoning_efforts : []));
       } finally { clearTimeout(timer); }

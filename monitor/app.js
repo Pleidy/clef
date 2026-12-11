@@ -1095,6 +1095,23 @@
     const lines = String(text || "").trim().split(/(?<=[。！？.!?])\s*|\n/).filter(Boolean);
     return (lines.at(-1) || "").replace(/^[#*\s]+/, "");
   }
+  function mergeReasoningSteps(steps) {
+    const merged = [];
+    for (const step of steps) {
+      const previous = merged.at(-1);
+      if (step.kind === "reasoning" && previous?.kind === "reasoning") {
+        const elapsed = previous.status === "running" ? Math.max(0, Date.now() - previous.startedAtMs) : previous.durationMs || 0;
+        merged[merged.length - 1] = { ...previous, status: step.status, detail: [previous.detail, step.detail].filter(Boolean).join("\n\n"),
+          durationMs: elapsed + (step.durationMs || 0), startedAtMs: step.status === "running" ? step.startedAtMs - elapsed : previous.startedAtMs };
+      } else merged.push({ ...step });
+    }
+    return merged;
+  }
+  function collapsedThinking(steps) {
+    const reasoning = steps.filter((step) => step.kind === "reasoning");
+    return reasoning.length ? `<div class="flow-action-row thinking-label thinking-total"><span class="flow-action-icon">${actionIconSvg("reasoning")}</span><span>思考 ${reasoning.length} 段 · 合计 ${formatChatDuration(reasoning.reduce((sum, step) => sum + (step.durationMs || 0), 0))}</span></div>` : "";
+  }
+  const firstOutputLabel = (turn) => turn?.firstOutputMs == null ? "" : `<span class="turn-first-output">首字耗时 ${(turn.firstOutputMs / 1000).toFixed(1)} 秒</span>`;
   function renderFlowItem(step, keyPrefix, sessionId = state.selectedId || "") {
     if (!step) return "";
     if (step.kind === "agentMessage") {
@@ -1186,21 +1203,23 @@
   }
 
   function summarizeGroup(items) {
-    let cmds = 0, files = 0, imgs = 0, denied = 0, tools = 0;
+    let cmds = 0, files = 0, imgs = 0, denied = 0, tools = 0, thinking = 0;
     for (const s of items) {
       if (s.denied || s.kind === "deniedAction") denied++;
       else if (s.kind === "commandExecution") cmds++;
       else if (s.kind === "fileChange") files++;
       else if (s.kind === "imageView") imgs++;
+      else if (s.kind === "reasoning") thinking += s.durationMs || 0;
       else tools++;
     }
     const parts = [];
-    if (cmds) parts.push(`运行了 ${cmds} 条命令`);
+    if (cmds) parts.push(`执行 ${cmds} 条命令`);
+    if (thinking) parts.push(`思考 ${formatChatDuration(thinking)}`);
     if (files) parts.push(`编辑了 ${files} 处文件`);
     if (imgs) parts.push(`查看了 ${imgs} 张图片`);
     if (tools) parts.push(`调用了 ${tools} 项工具`);
     if (denied) parts.push(`被拒绝 ${denied} 项`);
-    return parts.join("、") || `完成了 ${items.length} 个步骤`;
+    return parts.join(" · ") || `完成了 ${items.length} 个步骤`;
   }
 
   function renderStepSequence(rawSteps, keyPrefix, isLiveTurn, sessionId = state.selectedId || "") {
@@ -1211,8 +1230,8 @@
     });
 
     const segments = [];
-    for (const st of visible) {
-      if (["agentMessage", "reasoning", "imageGeneration"].includes(st.kind) || st.denied || st.kind === "deniedAction") {
+    for (const st of mergeReasoningSteps(visible)) {
+      if (["agentMessage", "imageGeneration"].includes(st.kind) || st.kind === "reasoning" && (st.status === "running" || String(st.detail || "").trim()) || st.denied || st.kind === "deniedAction") {
         segments.push({ type: "single", step: st });
       } else {
         const prev = segments[segments.length - 1];
@@ -1223,9 +1242,9 @@
 
     const out = [];
     const renderGroup = (items, gKey) => {
-      const open = state.expandedGroups.has(gKey);
+      const open = state.expandedGroups.has(gKey) || items.some((s) => s.status === "running");
       const inner = open
-        ? `<div class="flow-group-body">${items.map((st) => renderFlowItem(st, keyPrefix, sessionId)).filter(Boolean).join("")}</div>`
+        ? `<div class="flow-group-body">${items.filter((st) => st.kind !== "reasoning" || String(st.detail || "").trim()).map((st) => renderFlowItem(st, keyPrefix, sessionId)).filter(Boolean).join("")}</div>`
         : "";
       return `
         <div class="flow-group ${open ? "expanded" : ""}">
@@ -1246,6 +1265,10 @@
         return;
       }
       const items = seg.items;
+      if (items.some((s) => s.kind === "reasoning") && items.some((s) => s.kind !== "reasoning")) {
+        out.push(renderGroup(items, `${keyPrefix}:grp:${idx}:${items[0]?.id || ""}`));
+        return;
+      }
       const isTail = isLiveTurn && (items.some((s) => s.status === "running") || idx === segments.length - 1);
       if (isTail && items.length > 6) {
         out.push(renderGroup(items.slice(0, -3), `${keyPrefix}:grp:${idx}:head:${items[0]?.id || ""}`));
@@ -1453,6 +1476,7 @@
       turn.status, turn.stoppedDescendants, turn.commandType, turn.permissionOverrideOnce, turn.permissionEscalated, JSON.stringify(turn.injections || []), JSON.stringify(turn.approvals || []), JSON.stringify(turn.interactionNotices || []), JSON.stringify(turn.changes || {}), Boolean(state.diffCache[turnKey]), state.openDiffCards.has(turnKey), [...state.openDiffFiles].filter((key) => key.startsWith(turnKey + ":")).join(","), [...state.expandedDiffs].filter((key) => key.startsWith(turnKey + ":")).join(","), turn.changesRestored, JSON.stringify(session.compactions || []), Boolean(session.capabilities?.fork), Boolean(session.capabilities?.rewind), isBusySession(session),
       JSON.stringify(images), JSON.stringify(steps.filter(step => step.kind === "reasoning")),
       turn.durationMs ?? "",
+      turn.firstOutputMs ?? "",
       steps.length,
       lastStep?.id || "",
       (turn.userMessage || "").length,
@@ -1477,12 +1501,10 @@
           if (finalText && !visible.some((step) => step.kind === "agentMessage" && String(step.detail || "").trim() === finalText.trim())) {
             bodyHtml += `<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
           }
-        } else if (finalText) {
+        } else if (finalText || hasProcess) {
           const deniedSteps = visible.filter((s) => s.denied || s.kind === "deniedAction");
           const deniedHtml = deniedSteps.map((s) => renderFlowItem(s, turnKey, session.sessionId)).join("");
-          bodyHtml = `${visible.filter(step => step.kind === "reasoning").map(step => renderFlowItem(step, turnKey, session.sessionId)).join("")}${deniedHtml}<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>`;
-        } else if (hasProcess) {
-          bodyHtml = renderStepSequence(visible, turnKey, false, session.sessionId).join("");
+          bodyHtml = `${collapsedThinking(visible)}${deniedHtml}${finalText ? `<div class="flow-prose">${renderAssistantMarkdown(finalText, session.sessionId)}</div>` : ""}`;
         }
 
         const leftHead = hasProcess
@@ -1496,7 +1518,7 @@
 
         const copyBtn = turnFeatureMenu(session, turn, finalText);
 
-        const headerHtml = leftHead || copyBtn ? `<div class="turn-head-row"><div class="turn-head-left">${leftHead}${turn.status === "interrupted" ? `<span class="turn-note turn-interrupted">已停止${turn.stoppedDescendants ? `（含 ${turn.stoppedDescendants} 个子会话）` : ""}</span>` : ""}</div>${copyBtn}</div>` : "";
+        const headerHtml = leftHead || copyBtn ? `<div class="turn-head-row"><div class="turn-head-left">${leftHead}${firstOutputLabel(turn)}${turn.status === "interrupted" ? `<span class="turn-note turn-interrupted">已停止${turn.stoppedDescendants ? `（含 ${turn.stoppedDescendants} 个子会话）` : ""}</span>` : ""}</div>${copyBtn}</div>` : "";
         return `
           <div class="turn-group" data-block-key="turn:${esc(turn.turnId)}" data-sig="${esc(sig)}">
             ${renderTurnPrompt(session, turn, turnKey)}
@@ -1523,7 +1545,7 @@
     const cs = session.currentStep;
 
     const promptExpanded = state.expandedPrompts.has(keyPrefix);
-    const headSig = `${prompt.length}|${promptExpanded ? 1 : 0}|${startMs}|${runningTurn?.commandType || ""}|${Boolean(runningTurn?.permissionOverrideOnce)}|${Boolean(runningTurn?.permissionEscalated)}|${JSON.stringify(runningTurn?.injections || [])}|${JSON.stringify(session.pendingApprovals || [])}|${JSON.stringify(runningTurn?.interactionNotices || [])}`;
+    const headSig = `${prompt.length}|${promptExpanded ? 1 : 0}|${startMs}|${runningTurn?.firstOutputMs ?? ""}|${runningTurn?.commandType || ""}|${Boolean(runningTurn?.permissionOverrideOnce)}|${Boolean(runningTurn?.permissionEscalated)}|${JSON.stringify(runningTurn?.injections || [])}|${JSON.stringify(session.pendingApprovals || [])}|${JSON.stringify(runningTurn?.interactionNotices || [])}`;
     const stepsSig = [
       steps.length,
       steps.map((s) => `${s.id || ""}:${s.status || ""}:${s.detail || ""}:${s.imagePath || ""}:${JSON.stringify(s.image || "")}:${JSON.stringify(s.images || [])}:${JSON.stringify(s.toolInput || "")}:${(s.outputPreview || "").length}`).join(","),
@@ -1534,10 +1556,11 @@
     const streamSig = `${streamText.length}|${streamText.slice(-32)}`;
     // Key thinking by block id: resident hosts refresh cs.startedAtMs on every chunk.
     const liveReasoningId = steps.findLast(step => step.kind === "reasoning" && step.status === "running")?.id || "";
-    const statusSig = [liveReasoningId, session.status, cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? "", cs?.id || "", cs?.status || ""].join("|");
+    const statusSig = [JSON.stringify(runningTurn?.reconnecting), liveReasoningId, session.status, cs?.kind || "", cs?.label || "", cs?.lastActionLabel || "", cs?.durationMs ?? "", cs?.id || "", cs?.status || ""].join("|");
 
     const renderHead = () => `
       ${renderTurnPrompt(session, runningTurn, keyPrefix)}
+      ${firstOutputLabel(runningTurn)}
       ${interactionNotices(runningTurn)}
       ${state.viewMode !== "single" ? approvalCards(sessionApprovals(session)) : ""}
     `;
@@ -1549,9 +1572,9 @@
       return parts.join("");
     };
     const hasThinking = runStatusLabel(cs, session) === "正在思考" && steps.some(step => step.kind === "reasoning" && step.status === "running");
-    const renderStatus = () => hasThinking ? "" : renderLiveStatusRow(cs, session, runningTurn?.processStartedAtMs || startMs);
+    const renderStatus = () => runningTurn?.reconnecting ? `<div class="turn-reconnecting"><span class="cli-spinner"></span>上游重连中 ${runningTurn.reconnecting.attempt}/${runningTurn.reconnecting.total}</div>` : hasThinking ? "" : renderLiveStatusRow(cs, session, runningTurn?.processStartedAtMs || startMs);
     const statusLabelText = runStatusLabel(cs, session);
-    const statusShapeSig = `${hasThinking}|${liveReasoningId}|${session.status}|${cs?.kind || ""}|${cs?.durationMs ?? ""}|${cs?.id || ""}|${cs?.status || ""}`;
+    const statusShapeSig = `${JSON.stringify(runningTurn?.reconnecting)}|${hasThinking}|${liveReasoningId}|${session.status}|${cs?.kind || ""}|${cs?.durationMs ?? ""}|${cs?.id || ""}|${cs?.status || ""}`;
 
     return {
       key: `active:${activeTurnId}`,
@@ -3572,12 +3595,16 @@
     const key = model.id || crypto.randomUUID(), efforts = [...new Set(["low", "medium", "high", "max", ...(model.efforts || [])])];
     return `<tr class="provider-model-row" data-model-key="${esc(key)}"><td><span class="model-drag-handle" draggable="true" title="拖拽排序">⠿</span></td><td><input data-model-field="label" value="${esc(model.label || model.id || "")}" placeholder="显示名"></td><td><input class="mono" data-model-field="id" value="${esc(model.id || "")}" placeholder="模型 ID"><small data-model-proof>${model.id ? "已配置" : ""}</small> <button type="button" class="cli-link" data-action="test-provider-model" aria-label="验证此模型">验证</button></td><td><input type="number" min="1" data-model-field="contextWindow" value="${esc(model.contextWindow ?? "")}" placeholder="可空"></td><td><div class="model-effort-checks">${efforts.map((value) => `<label><input type="checkbox" data-model-effort value="${value}" ${(model.efforts || []).includes(value) ? "checked" : ""}>${value}</label>`).join("")}</div></td><td><button type="button" class="icon-btn" data-action="delete-provider-model" aria-label="删除模型">⌫</button></td></tr>`;
   }
+  function proxyConnectionFields(cfg) {
+    const modelIds = [...new Set([...(cfg.models || []).map((m) => typeof m === "string" ? m : m.id), ...Object.values(cfg.modelMap || {})].filter(Boolean))];
+    return `<section class="proxy-detail-block ${cfg.protocol === "anthropic" ? "" : "hidden"}" data-tier-map><h3>档位映射</h3><p class="proxy-field-help">可选。留空则用主模型。</p><div class="proxy-tier-grid">${["haiku", "sonnet", "opus"].map((tier) => `<label class="zone-field"><span class="field-lbl">${tier[0].toUpperCase() + tier.slice(1)}</span><select data-model-map="${tier}"><option value="">留空 · 使用主模型</option>${modelIds.map((id) => `<option value="${esc(id)}" ${cfg.modelMap?.[tier] === id ? "selected" : ""}>${esc(id)}</option>`).join("")}</select></label>`).join("")}</div></section><section class="proxy-detail-block"><h3>网络出口</h3><div class="custom-fields-grid"><label class="zone-field"><span class="field-lbl">连接方式</span><select data-network-mode>${[["system", "跟随系统代理"], ["proxy", "指定 HTTP 代理"], ["direct", "直连"]].map(([value, label]) => `<option value="${value}" ${(cfg.network?.mode || "system") === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="zone-field ${cfg.network?.mode === "proxy" ? "" : "hidden"}" data-network-address><span class="field-lbl">HTTP 代理地址</span><input class="mono" data-network-url value="${esc(cfg.network?.proxyUrl || "http://127.0.0.1:7897")}"></label></div><p class="proxy-field-help">跟随系统代理时，已有代理环境变量优先使用。</p></section>`;
+  }
   function renderCustomProvider(cfg = {}, draft = "") {
     const key = cfg.id || draft || crypto.randomUUID(), protocol = cfg.protocol || "openai-responses", runMode = cfg.runMode || "cli";
     const drivers = compatibleDrivers(protocol), provider = drivers.includes(cfg.defaultDriver) ? cfg.defaultDriver : drivers[0] || "";
     const models = (cfg.models || []).map((m) => typeof m === "string" ? { id: m, label: m, efforts: [] } : m);
     const field = (name, label, value = "", placeholder = "") => `<label class="zone-field"><span class="field-lbl">${label}</span><input data-custom-field="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}"><small class="custom-field-error" data-custom-error="${name}"></small></label>`;
-    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field ${protocol === "anthropic" ? "" : "hidden"}" data-credential-field><span class="field-lbl">认证方式</span><select data-custom-field="credentialType"><option value="api-key" ${cfg.credentialType === "api-key" || !cfg.id ? "selected" : ""}>API Key · x-api-key</option><option value="bearer" ${cfg.credentialType === "bearer" ? "selected" : ""}>Bearer Token</option><option value="" ${cfg.id && !cfg.credentialType ? "selected" : ""}>兼容旧配置</option></select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:22px"><col style="width:148px"><col style="width:158px"><col style="width:84px"><col><col style="width:30px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div><label class="general-setting-row ${runMode === "direct" || !["codex", "claude"].includes(provider) ? "hidden" : ""}" data-resident-field><span><strong>常驻会话</strong><small>使用驱动 CLI 的常驻协议；关闭后每轮 exec。</small></span><input type="checkbox" data-resident-session ${cfg.residentSession !== false ? "checked" : ""}></label></section><section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
+    return `<div class="provider-zone-card custom-provider-card" data-zone="${esc(key)}" data-custom-id="${esc(key)}" data-draft="${!cfg.id}" data-enabled="${cfg.enabled !== false}" data-has-api-key="${Boolean(cfg.hasApiKey)}" data-driver="${esc(provider)}"><h2 class="sr-only">${esc(cfg.name || "新增代理端")}</h2><section class="proxy-detail-block"><h3>连接</h3><div class="custom-fields-grid">${field("name", "名称", cfg.name, "例如：opencodego")}<label class="zone-field"><span class="field-lbl">协议</span><select data-custom-field="protocol">${state.protocols.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === protocol ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select></label><label class="zone-field ${protocol === "anthropic" ? "" : "hidden"}" data-credential-field><span class="field-lbl">认证方式</span><select data-custom-field="credentialType"><option value="api-key" ${cfg.credentialType === "api-key" || !cfg.id ? "selected" : ""}>API Key · x-api-key</option><option value="bearer" ${cfg.credentialType === "bearer" ? "selected" : ""}>Bearer Token</option><option value="" ${cfg.id && !cfg.credentialType ? "selected" : ""}>兼容旧配置</option></select></label><label class="zone-field"><span class="field-lbl">API Key ${providerApiKeyLink(cfg)}</span><span class="key-input-row"><input type="password" data-custom-field="apiKey" autocomplete="new-password" value="" placeholder="${cfg.hasApiKey ? "已保存 · 输入新 Key 以替换" : "输入 API Key"}"><button type="button" class="icon-btn hidden" data-action="toggle-provider-key" aria-label="显示本次输入的 API Key">${newUiIcon("eye")}</button></span><small class="custom-field-error" data-custom-error="apiKey"></small></label><label class="zone-field"><span class="field-lbl">请求地址 <span class="provider-connection-status" data-custom-test-result></span></span><span class="provider-url-row"><input data-custom-field="baseUrl" value="${esc(cfg.baseUrl || "")}" placeholder="https://api.example.com/v1"><button type="button" class="cli-link" data-action="test-custom-provider">测试连接</button></span><small class="custom-field-error" data-custom-error="baseUrl"></small></label></div></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>模型列表</h3><div><button type="button" class="copy-btn" data-action="refresh-zone-models">获取模型列表</button><button type="button" class="copy-btn" data-action="add-provider-model">+ 手动添加</button></div></div><table class="provider-model-table"><colgroup><col style="width:22px"><col style="width:148px"><col style="width:158px"><col style="width:84px"><col><col style="width:30px"></colgroup><thead><tr><th></th><th>显示名</th><th>实际模型 ID</th><th>上下文窗口</th><th>可用思考等级</th><th></th></tr></thead><tbody data-provider-models>${models.map(providerModelRow).join("")}</tbody></table></section><section class="proxy-detail-block"><div class="named-profiles-head"><h3>驱动 CLI</h3><select data-custom-field="runMode" aria-label="运行方式"><option value="cli" ${runMode === "cli" ? "selected" : ""}>CLI 驱动</option><option value="direct" ${runMode === "direct" ? "selected" : ""}>直接 API</option></select></div><div class="proxy-driver-row ${runMode === "direct" ? "hidden" : ""}" data-cli-driver><span data-driver-mark>${providerMark(provider, "", false, `proxy-driver-${key}`)}</span><select data-custom-field="defaultDriver">${drivers.length ? providerOptions(drivers, provider) : `<option value="">${esc(driverUnavailable(protocol))}</option>`}</select><small data-driver-hint>${drivers.length ? `兼容 ${esc(protocolLabel(protocol))} · 支持文件、命令与工具` : esc(driverUnavailable(protocol))}</small><small class="custom-field-error" data-custom-error="defaultDriver"></small></div><label class="general-setting-row ${runMode === "direct" || !["codex", "claude"].includes(provider) ? "hidden" : ""}" data-resident-field><span><strong>常驻会话</strong><small>使用驱动 CLI 的常驻协议；关闭后每轮 exec。</small></span><input type="checkbox" data-resident-session ${cfg.residentSession !== false ? "checked" : ""}></label></section>${proxyConnectionFields({ ...cfg, protocol })}<section class="proxy-detail-block">${modelProfileSection(key, provider, { ...cfg, id: key, runMode })}</section></div>`;
   }
   function collectProviderModels(card) {
     return [...card.querySelectorAll(".provider-model-row")].map((row) => {
@@ -3588,12 +3615,14 @@
   }
   function savedCustomPayload(p) {
     p = { ...p, modelProfiles: modelProfiles(p), models: (p.models || []).map((m) => typeof m === "string" ? { id: m, label: m, contextWindow: null, efforts: [] } : m) };
-    return Object.fromEntries(["id", "name", "enabled", "runMode", "protocol", "defaultDriver", "baseUrl", "credentialType", "models", "modelProfiles", "residentSession"].filter((key) => p[key] !== undefined).map((key) => [key, p[key]]));
+    return Object.fromEntries(["id", "name", "enabled", "runMode", "protocol", "defaultDriver", "baseUrl", "credentialType", "models", "modelProfiles", "residentSession", "modelMap", "network"].filter((key) => p[key] !== undefined).map((key) => [key, p[key]]));
   }
   function collectCustomProvider(card, validate = true, forModels = false) {
     const value = (key) => card.querySelector(`[data-custom-field="${key}"]`).value.trim();
     const fields = Object.fromEntries(["name", "protocol", "baseUrl", "apiKey", "defaultDriver", "runMode"].map((key) => [key, value(key)]));
     if (fields.protocol === "anthropic") fields.credentialType = value("credentialType");
+    fields.modelMap = Object.fromEntries([...card.querySelectorAll("[data-model-map]")].map((node) => [node.dataset.modelMap, node.value]));
+    fields.network = { mode: card.querySelector("[data-network-mode]").value, ...(card.querySelector("[data-network-mode]").value === "proxy" ? { proxyUrl: card.querySelector("[data-network-url]").value.trim() } : {}) };
     if (validate) validateProfileAliases(card);
     const profiles = collectModelProfiles(card), standard = profiles.find((p) => p.id === "default"), models = collectProviderModels(card), errors = {};
     if (!fields.name || fields.name.length > 80) errors.name = "请填写 1–80 字符的名称";
@@ -3613,6 +3642,8 @@
     const field = (name) => card.querySelector(`[data-custom-field="${name}"]`), direct = field("runMode").value === "direct";
     for (const node of card.querySelectorAll("[data-cli-driver], .profile-permission, .profile-guardrails")) node.classList.toggle("hidden", direct);
     card.querySelector("[data-credential-field]")?.classList.toggle("hidden", field("protocol").value !== "anthropic");
+    card.querySelector("[data-tier-map]")?.classList.toggle("hidden", field("protocol").value !== "anthropic");
+    card.querySelector("[data-network-address]")?.classList.toggle("hidden", card.querySelector("[data-network-mode]").value !== "proxy");
     card.querySelector("[data-resident-field]")?.classList.toggle("hidden", direct || !["claude", "codex"].includes(field("defaultDriver").value));
     card.querySelector('[data-action="toggle-provider-key"]').classList.toggle("hidden", !field("apiKey").value);
     if (!field("apiKey").value) field("apiKey").type = "password";
@@ -3958,7 +3989,7 @@
   function renderUpdaterBadges() {
     const u = state.updater;
     const hasUpdate = Boolean(u?.hasUpdate);
-    const curVer = u?.currentVersion || "1.1.3";
+    const curVer = u?.currentVersion || "1.1.4";
     $("update-dot")?.classList.toggle("hidden", !hasUpdate);
     const navBadge = $("snav-update-badge");
     if (navBadge) {
@@ -4017,7 +4048,7 @@
         <div>
           <div class="scard-title">版本与自动更新</div>
           <div class="updater-ver-row">
-            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.3")}</span>
+            <span class="updater-ver-pill">当前 v${esc(u.currentVersion || "1.1.4")}</span>
             ${u.hasUpdate
               ? `<span class="updater-ver-pill is-new">可更新至 v${esc(u.latestVersion)}</span>`
               : `<span>${u.latestVersion ? `已是最新（v${esc(u.latestVersion)}）` : "尚未发布远端 Release"}</span>`}
@@ -4154,9 +4185,9 @@
         <div class="integration-row">
           <div class="integration-main"><strong>${esc(entry.label)}</strong><span>${entry.cli.installed ? `${esc(entry.cli.name)} ${esc(entry.cli.version || (entry.cli.versionPending ? "检测版本中…" : "版本未知"))}` : "未找到 CLI"}</span>
           <code title="${esc(entry.cli.path || "")}">${esc(entry.cli.path || "")}</code>
-          <span>${entry.needsRepair ? "需要修复" : entry.mcp ? "MCP 已接入" : "MCP 未接入"}${target === "claude" ? ` · 技能${entry.skill ? "已安装" : "未安装"} · clef-watch ${entry.clefWatch ?? entry.agentWatch ? "已启用" : "未启用"}` : ""}${entry.partial ? " · 部分接入" : ""}</span></div>
-          ${entry.needsRepair ? `<button type="button" class="copy-btn" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="false">重新接入</button>` : ""}
-          <button type="button" class="integration-toggle ${entry.enabled ? "enabled" : ""}" role="switch" aria-checked="${entry.enabled}" aria-label="${esc(entry.label)} 接入" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="${entry.enabled}" ${target !== "antigravity" && !entry.cli.installed ? "disabled" : ""}>${entry.enabled ? "已开启" : "开启"}</button>
+          <span class="integration-states"><span class="${entry.mcp ? "integration-good" : "integration-warn"}">${entry.mcp ? "✓ MCP 已注册" : "· MCP 未注册"}</span><span class="${entry.skill ? "integration-good" : entry.skill === null ? "" : "integration-warn"}">${entry.skill === null ? "技能无需安装" : entry.skill ? "✓ 技能已安装" : "· 技能未安装"}</span><span class="${entry.targetsSynced ? "integration-good" : "integration-warn"}">${entry.targetsSynced ? "✓ 目标列表已同步" : "· 目标列表未同步"}</span></span></div>
+          ${entry.needsRepair ? `<button type="button" class="copy-btn" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="false">修复</button>` : ""}
+          <button type="button" class="integration-toggle ${entry.enabled ? "enabled" : ""}" role="switch" aria-checked="${entry.enabled}" aria-label="${esc(entry.label)} 接入" data-action="toggle-integration" data-target="${esc(target)}" data-enabled="${entry.enabled}" ${target !== "antigravity" && !(target === "claude" && integrationData.desktopClients?.claude?.installed) && !entry.cli.installed ? "disabled" : ""}>${entry.enabled ? "已开启" : "开启"}</button>
         </div>`).join("");
       const login = isDesktop ? await desktopCall("getLaunchAtLogin") : null;
       integEl.innerHTML = `
@@ -4164,6 +4195,7 @@
         ${Object.keys(integrationData.errors || {}).length ? `<div class="form-error">${esc(Object.values(integrationData.errors).join(" · "))}</div>` : ""}
         <div id="integration-feedback" role="status"></div>
       `;
+      void checkOnboardingPrompt();
       sysEl.innerHTML = `
         ${isDesktop ? `<div class="info-kv"><span>开机自启</span><button type="button" class="copy-btn" data-action="toggle-login" data-enabled="${Boolean(login?.enabled)}">${login?.enabled ? "已开启" : "开启"}${login?.requiresApproval ? "（待系统批准）" : ""}</button></div>` : ""}
         <div class="info-kv"><span>监听服务</span><code>127.0.0.1:${esc(d.port)} · PID ${esc(d.pid)}</code></div>
@@ -4430,6 +4462,165 @@
     }
   }
 
+  // ==================== FIRST-RUN CLIENT ONBOARDING ====================
+  let onboardingView = "", onboardingData = null, onboardingBusy = false, onboardingChecking = false;
+  const onboardingSelected = new Set(), onboardingResults = new Map();
+  const subscriptionIds = ["claude", "codex", "antigravity", "opencode"];
+  const subscriptionLoggedIn = (auth) => auth?.modes?.oauth ? auth.modes.oauth.status === "ok" && ["oauth", "oauth_token", "claude.ai", "chatgpt", "google_oauth"].includes(auth.modes.oauth.method) : auth?.loggedIn;
+  const onboardingAvailable = (id, entry) => entry.cli.installed || id === "claude" && onboardingData?.desktopClients?.claude?.installed || id === "antigravity" && entry.enabled;
+  async function onboardingFetch(url) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw Error("检测未确认");
+    return response.json();
+  }
+  async function saveOnboarding(patch) {
+    const data = await cliRequest("/api/settings", { onboarding: { ...state.settings.onboarding, ...patch } });
+    state.settings = data.settings;
+  }
+  function onboardingPage(content, stage) {
+    $("onboarding").classList.remove("hidden");
+    $("onboarding").innerHTML = `<header class="onboard-header"><div class="onboard-brand"><img src="/favicon.png" width="22" height="22" alt="">Clef</div><div class="onboard-stepper">${["检测", "接入客户端", "连接模型"].map((label, i) => `<span class="${i === stage ? "active" : i < stage ? "done" : ""}"><b>${i < stage ? "✓" : i + 1}</b>${label}</span>`).join("")}</div></header><div class="onboard-page"><div class="onboard-content">${content}<p id="onboarding-error" class="custom-field-error" role="status"></p></div></div>`;
+  }
+  function onboardingFooter(note, actions) { return `<footer class="onboard-footer"><span>${note}</span><div>${actions}</div></footer>`; }
+  function onboardingButton(label, action, primary = false, extra = "") { return `<button type="button" class="copy-btn cli-btn ${primary ? "cli-primary" : ""}" data-onboarding="${action}" ${extra}>${label}</button>`; }
+  async function scanOnboarding(dataPromise) {
+    onboardingView = "scan";
+    const ids = settingsProviderIds();
+    const rows = [...ids.map((id) => [id, `${providerInfo(id).label} · CLI`]), ["desktop", "桌面客户端"], ["mcp", "各端 MCP 接入"], ["auth", "订阅登录"]];
+    onboardingPage(`<div class="onboard-eyebrow">欢迎使用 Clef</div><h1>正在了解这台电脑</h1><p class="onboard-lead">检测已安装的客户端与订阅登录状态。</p><div class="onboard-scan">${rows.map(([id, label], i) => `<div class="onboard-scan-row" data-scan="${id}" style="--row:${i}"><span class="cli-spinner"></span><span>${esc(label)}</span><small>检测中…</small></div>`).join("")}</div><p class="onboard-lead">各项并行检测，单项最多等待 8 秒。</p>`, 0);
+    const result = (id, status, text) => {
+      const row = document.querySelector(`[data-scan="${id}"]`);
+      if (!row) return;
+      row.firstElementChild.outerHTML = `<span class="${status === "✓" ? "integration-good" : status === "?" ? "integration-warn" : "muted"}">${status}</span>`;
+      row.querySelector("small").textContent = text;
+    };
+    const detection = dataPromise.then((data) => {
+      onboardingData = data;
+      ids.forEach((id) => { const cli = data.targets[id]?.cli; result(id, cli?.installed ? "✓" : "—", cli?.installed ? `已安装${cli.version ? ` · ${cli.version}` : ""}` : "未安装"); });
+      const apps = Object.values(data.desktopClients || {}).filter((app) => app.installed).map((app) => app.label);
+      result("desktop", apps.length ? "✓" : "—", apps.join(" · ") || "未安装桌面客户端");
+      const connected = Object.values(data.targets).filter((entry) => entry.enabled && !entry.needsRepair).length;
+      result("mcp", "✓", `${connected} 项已接入`);
+    }).catch(() => { rows.filter(([id]) => id !== "auth").forEach(([id]) => result(id, "?", "未确认")); });
+    const authDetection = Promise.all(subscriptionIds.filter((id) => ids.includes(id)).map(async (id) => {
+      try { const data = await onboardingFetch(`/api/cli-auth?provider=${id}`); state.cliAuth[id] = data.auth[id]; return data.auth[id]; }
+      catch { return null; }
+    })).then((auth) => result("auth", auth.some((entry) => !entry) ? "?" : "✓", `${auth.filter(subscriptionLoggedIn).length} 项已登录${auth.some((entry) => !entry) ? " · 部分未确认" : ""}`));
+    await Promise.all([detection, authDetection]);
+    document.querySelector("#onboarding h1").textContent = "已了解这台电脑";
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    if (!onboardingData) {
+      onboardingPage(`<h1>检测未确认</h1><p class="onboard-lead">可重新检测，或稍后在设置中接入。</p>${onboardingFooter("", onboardingButton("重新检测", "rescan", true) + onboardingButton("跳过", "skip"))}`, 0);
+      return;
+    }
+    onboardingSelected.clear(); onboardingResults.clear();
+    for (const [id, entry] of Object.entries(onboardingData.targets)) if (onboardingAvailable(id, entry) && (!entry.enabled || entry.needsRepair)) onboardingSelected.add(id);
+    renderOnboardingClients();
+  }
+  function renderOnboardingClients() {
+    onboardingView = "clients";
+    const targets = Object.entries(onboardingData.targets);
+    const rows = targets.map(([id, entry]) => {
+      const available = onboardingAvailable(id, entry), result = onboardingResults.get(id), ready = entry.enabled && !entry.needsRepair;
+      const label = id === "claude" ? "Claude Code / Claude Desktop" : entry.label;
+      const selection = ready ? '<span class="integration-good">✓</span>' : `<input type="checkbox" data-onboarding-select="${id}" ${onboardingSelected.has(id) ? "checked" : ""} ${!available || onboardingBusy ? "disabled" : ""} aria-label="选择 ${esc(label)}">`;
+      const status = result?.status === "busy" ? '<span class="cli-spinner"></span>接入中…' : result?.status === "failed" ? `接入失败 ${onboardingButton("重试", "connect", false, `data-target="${id}"`)}` : ready ? "✓ 已接入" : !available ? "— 未安装" : entry.needsRepair ? `需要修复 ${onboardingButton("修复", "connect", false, `data-target="${id}"`)}` : "待接入";
+      return `<div class="onboard-client ${available ? "" : "is-disabled"}">${selection}${providerMark(id, "", false, `onboarding-${id}`)}<div><strong>${esc(label)}${id === "claude" ? '<small class="onboard-tag">Code 标签页</small>' : ""}</strong><p>${esc(result?.error || (ready ? "接入配置已就绪" : available ? "已安装" : "未安装"))}</p></div><span class="onboard-client-state ${result?.status === "failed" ? "integration-warn" : ready ? "integration-good" : ""}">${status}</span></div>`;
+    }).join("");
+    const done = [...onboardingResults.values()].filter((result) => result.status === "done").length;
+    const finished = !onboardingBusy && (done > 0 || targets.every(([id, entry]) => !onboardingAvailable(id, entry) || entry.enabled && !entry.needsRepair));
+    const notice = done && !onboardingBusy ? `<div class="cli-notice good"><div>已完成 ${done} 项接入或修复。<p>已打开的 Claude / Codex 会话需新开才会加载 Clef。</p></div></div>` : "";
+    const files = targets.filter(([id]) => onboardingSelected.has(id)).flatMap(([id]) => id === "claude" ? ["~/.claude.json", "~/.claude/settings.json", "~/.claude/skills/agent/SKILL.md"] : id === "codex" ? ["~/.codex/config.toml"] : id === "opencode" ? ["~/.config/opencode/opencode.json"] : id === "pi" ? ["~/.pi/agent/mcp.json"] : id === "antigravity" ? ["~/.gemini/config/mcp_config.json"] : ["~/.dsh/cordis.patch.yml"]);
+    onboardingPage(`<div class="onboard-eyebrow">让任务交给 Clef</div><h1>接入你的 AI 客户端</h1><p class="onboard-lead">在这些客户端里说「调用 codex…」「让 cc-ocgo…」，任务会交给 Clef 执行。</p><div class="onboard-clients">${rows}</div>${notice}<details class="onboard-files"><summary>将修改的文件</summary><div>${files.length ? files.map((file) => `<code>${file}</code>`).join("") : "未选择客户端"}</div></details>${onboardingFooter(`已选 ${onboardingSelected.size} 项`, onboardingBusy ? onboardingButton("接入中…", "connect", true, "disabled") : finished ? onboardingButton("连接模型", "models", true) : onboardingButton("一键接入所选", "connect", true, onboardingSelected.size ? "" : "disabled"))}<div class="onboard-skip">${onboardingButton("跳过", "skip", false, onboardingBusy ? "disabled" : "")}</div>`, 1);
+  }
+  async function connectOnboarding(target) {
+    if (onboardingBusy) return;
+    onboardingBusy = true;
+    for (const id of target ? [target] : [...onboardingSelected]) {
+      onboardingResults.set(id, { status: "busy" }); renderOnboardingClients();
+      try {
+        const data = await cliRequest("/api/integrations/toggle", { target: id, enabled: true });
+        onboardingData.targets = { ...onboardingData.targets, ...data.targets };
+        onboardingResults.set(id, { status: "done" });
+        onboardingSelected.delete(id);
+      } catch (error) { onboardingResults.set(id, { status: "failed", error: error.message }); }
+    }
+    onboardingBusy = false; renderOnboardingClients();
+  }
+  function renderOnboardingModels() {
+    onboardingView = "models";
+    const rows = subscriptionIds.filter((id) => settingsProviderIds().includes(id)).map((id) => {
+      const auth = state.cliAuth[id], loggedIn = subscriptionLoggedIn(auth), installed = auth?.installed || onboardingData?.targets[id]?.cli.installed;
+      return `<div class="onboard-auth">${providerMark(id, "", false, `onboard-auth-${id}`)}<strong>${esc(providerInfo(id).label)}</strong><span class="${loggedIn ? "integration-good" : "muted"}">${loggedIn ? "已登录 ✓" : !installed ? "未安装" : "未登录"}</span>${installed && !loggedIn ? onboardingButton("登录", "login", false, `data-target="${id}"`) : ""}</div>`;
+    }).join("");
+    onboardingPage(`<div class="onboard-eyebrow">连接你的模型</div><h1>连接模型</h1><p class="onboard-lead">登录已有订阅，或添加服务商代理端。</p><section class="proxy-detail-block onboard-models"><h3>① 订阅登录</h3>${rows}</section><section class="proxy-detail-block"><h3>服务商代理端</h3><p class="onboard-lead">使用其他服务商的地址、Key 和模型。</p>${onboardingButton("新增服务商代理端", "add")}</section>${onboardingFooter("之后也可在设置中继续配置。", onboardingButton("跳过", "finish") + onboardingButton("开始使用 Clef", "finish", true))}`, 2);
+  }
+  function onboardingDots(data) {
+    const pending = Object.entries(data.targets).some(([id, entry]) => onboardingAvailable(id, entry) && (!entry.enabled || entry.needsRepair));
+    for (const id of ["onboarding-settings-dot", "onboarding-mcp-dot"]) $(id)?.classList.toggle("hidden", !pending);
+  }
+  async function updateOnboardingPrompt(data) {
+    onboardingData = data; onboardingDots(data);
+    if (onboardingView || !state.settings.onboarding?.completedAt) return;
+    const prompted = state.settings.onboarding.promptedTargets || [];
+    const target = Object.entries(data.targets).find(([id, entry]) => !prompted.includes(id) && onboardingAvailable(id, entry) && (!entry.enabled || entry.needsRepair));
+    if (!target) return;
+    await saveOnboarding({ promptedTargets: [...prompted, target[0]] });
+    $("onboarding-toast").classList.remove("hidden");
+    $("onboarding-toast").innerHTML = `<span>检测到 ${esc(target[1].label)}，接入 Clef？</span>${onboardingButton("接入", "prompt-connect", true, `data-target="${target[0]}"`)}<button type="button" class="icon-btn" data-onboarding="dismiss" aria-label="关闭提示">×</button>`;
+  }
+  async function checkOnboardingPrompt() {
+    if (onboardingChecking || onboardingView) return;
+    onboardingChecking = true;
+    try { await updateOnboardingPrompt(await onboardingFetch("/api/integrations?all=1")); } catch {}
+    finally { onboardingChecking = false; }
+  }
+  async function finishOnboarding() {
+    const seen = Object.entries(onboardingData?.targets || {}).filter(([id, entry]) => onboardingAvailable(id, entry)).map(([id]) => id);
+    await saveOnboarding({ completedAt: Date.now(), promptedTargets: [...new Set([...(state.settings.onboarding?.promptedTargets || []), ...seen])] });
+    onboardingView = ""; $("onboarding").classList.add("hidden");
+    if (onboardingData) onboardingDots(onboardingData);
+  }
+  async function initializeOnboarding() {
+    window.addEventListener("focus", () => { if (onboardingView === "models") void loadCliAuth({ force: true, all: true }).then(() => { if (onboardingView === "models") renderOnboardingModels(); }); else void checkOnboardingPrompt(); });
+    const stored = state.settings.onboarding;
+    if (stored && !stored.completedAt && !stored.integrationSkippedAt) { await scanOnboarding(onboardingFetch("/api/integrations?all=1")); return; }
+    try {
+      const data = await onboardingFetch("/api/integrations?all=1");
+      onboardingData = data;
+      if (!stored && !Object.values(data.targets).some((entry) => entry.enabled)) { await scanOnboarding(Promise.resolve(data)); return; }
+      if (!stored || !stored.completedAt) { await finishOnboarding(); }
+      await updateOnboardingPrompt(data);
+    } catch {}
+  }
+  document.addEventListener("change", (event) => {
+    const id = event.target.dataset.onboardingSelect;
+    if (id) { event.target.checked ? onboardingSelected.add(id) : onboardingSelected.delete(id); renderOnboardingClients(); }
+  });
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-onboarding]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.onboarding;
+    try {
+      if (action === "connect") await connectOnboarding(button.dataset.target);
+      if (action === "rescan") await scanOnboarding(onboardingFetch("/api/integrations?all=1"));
+      if (action === "skip") { await saveOnboarding({ integrationSkippedAt: Date.now() }); if (onboardingData) onboardingDots(onboardingData); renderOnboardingModels(); }
+      if (action === "models") renderOnboardingModels();
+      if (action === "login") await launchCliAuthFlow(button.dataset.target);
+      if (["finish", "add"].includes(action)) { await finishOnboarding(); if (action === "add") { $("btn-bridge-info").click(); applySettingsTab("providers"); $("btn-add-custom-provider").click(); } }
+      if (action === "dismiss") $("onboarding-toast").classList.add("hidden");
+      if (action === "prompt-connect") {
+        button.disabled = true;
+        await cliRequest("/api/integrations/toggle", { target: button.dataset.target, enabled: true });
+        $("onboarding-toast").classList.add("hidden"); await checkOnboardingPrompt();
+      }
+    } catch (error) {
+      button.disabled = false;
+      if (onboardingView) $("onboarding-error").textContent = error.message;
+      else desktopFeedback(error.message);
+    }
+  });
+
   // ==================== EVENTS ====================
 
   $("input-search").addEventListener("input", (e) => {
@@ -4510,6 +4701,11 @@
   function markSettingsDirty(card) { if (card) { card.dataset.dirty = "true"; card.dataset.saved = ""; } else state.generalSettingsDirty = true; updateSettingsSaveState(); }
   function refreshCardModelChoices(card) {
     const models = collectProviderModels(card), key = card.dataset.zone, provider = card.dataset.driver;
+    for (const select of card.querySelectorAll("[data-model-map]")) {
+      const value = select.value, ids = [...new Set([...models.map((model) => model.id), value].filter(Boolean))];
+      select.innerHTML = '<option value="">留空 · 使用主模型</option>' + ids.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join("");
+      select.value = value;
+    }
     for (const node of card.querySelectorAll(".named-profile")) {
       const current = collectPreset(node), known = !current.model || models.some((m) => m.id === current.model), select = node.querySelector("[data-model-select]");
       select.innerHTML = `<option value="">跟随 CLI 默认</option>${models.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}<option value="__custom__">自定义模型…</option>`;
@@ -5792,6 +5988,6 @@
   installExperienceUI();
   state.tickTimer = setInterval(updateTimers, 1000);
   poll(true);
-  void loadSettingsData().then(() => render());
+  void loadSettingsData().then(async () => { render(); await initializeOnboarding(); });
   void loadUpdaterStatus();
 })();

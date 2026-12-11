@@ -107,4 +107,16 @@ try {
   assert.equal(findExecTurn(record, [{ ...turn, clientUserMessageId: "other" }]), null);
   assert.equal(findExecTurn(record, [{ ...turn, finalMessage: "different" }]), null);
   console.log("PASS Codex rounded legacy timestamps, distinct repeated prompts and ambiguous matches");
+  const { providerNetworkEnv } = await import("../core/provider-network.mjs");
+  const scutil = async () => ({ stdout: 'HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : 7897\n' });
+  const system = await providerNetworkEnv({}, { NO_PROXY: 'internal.example' }, { run: scutil, platform: 'darwin' });
+  const inherited = await providerNetworkEnv({}, { HTTPS_PROXY: 'http://existing:8080' }, { run: () => { throw Error('must not inspect system'); } });
+  const explicit = await providerNetworkEnv({ mode: 'proxy', proxyUrl: 'http://chosen:8080' }, {}, { run: scutil });
+  const direct = await providerNetworkEnv({ mode: 'direct' }, { HTTPS_PROXY: 'http://existing:8080' });
+  assert.deepEqual([system.HTTPS_PROXY, system.NO_PROXY, inherited.HTTPS_PROXY, explicit.HTTP_PROXY, direct.HTTPS_PROXY], ['http://127.0.0.1:7897','internal.example,127.0.0.1,localhost,::1','http://existing:8080','http://chosen:8080','']);
+  const custom = { id: 'mapped', protocol: 'anthropic', credentialType: 'bearer', apiKey: 'fixture-only', baseUrl: 'https://relay.example', network: { mode: 'direct' }, modelMap: { haiku: 'flash', sonnet: '', opus: 'pro' } };
+  const mapped = await prepareWorkerCommand(getAdapter('claude'), { ...job, customProviderId: custom.id }, { settingsReader: () => ({ providers: { claude: {} }, customProviders: [custom] }), parentEnv: {}, checkSettingsMode() {}, proxyCheck() { throw Error('custom providers must not inherit executor proxyGuard'); } });
+  const modelSettings = JSON.parse(mapped.cmdSpec.args[mapped.cmdSpec.args.indexOf('--settings') + 1]).env;
+  assert.deepEqual(Object.fromEntries(['ANTHROPIC_MODEL','ANTHROPIC_DEFAULT_HAIKU_MODEL','ANTHROPIC_DEFAULT_SONNET_MODEL','ANTHROPIC_DEFAULT_OPUS_MODEL','CLAUDE_CODE_SUBAGENT_MODEL','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].map(key => [key, modelSettings[key]])), { ANTHROPIC_MODEL:'mapped',ANTHROPIC_DEFAULT_HAIKU_MODEL:'flash',ANTHROPIC_DEFAULT_SONNET_MODEL:'mapped',ANTHROPIC_DEFAULT_OPUS_MODEL:'pro',CLAUDE_CODE_SUBAGENT_MODEL:'mapped',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1' });
+  console.log('PASS provider network exits, inherited proxy priority, local NO_PROXY, Claude tier/subagent model injection and executor proxy isolation');
 } finally { rmSync(home, { recursive: true, force: true }); }

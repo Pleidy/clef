@@ -339,8 +339,9 @@ export function parseStreamLine(raw, ctx) {
   }
 
   if (raw.type === "turn.failed" || raw.type === "error") {
-    ctx.isError = true;
     const msg = raw.error?.message || raw.message || JSON.stringify(raw);
+    if (raw.type === "error" && /reconnecting[.\s…]*\d+\s*\/\s*\d+/i.test(msg)) { out.push({ type: "reconnecting", message: msg }); return out; }
+    ctx.isError = true;
     ctx.errorMessage = msg;
     out.push({ type: "error", message: msg });
   }

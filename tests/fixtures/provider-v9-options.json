@@ -53,7 +53,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "2704cf738b762e5aa8966876a833102422b24b681748b34e983f25a2e1f152b2"
+    "argvEnvSha256": "f617f7f6f87f384d18cfa884f5a2e5ce8f43116810cc03be20947e2d6622999a"
   },
   "codex/proxy/standard": {
     "profile": "default",
@@ -61,7 +61,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "2704cf738b762e5aa8966876a833102422b24b681748b34e983f25a2e1f152b2"
+    "argvEnvSha256": "f617f7f6f87f384d18cfa884f5a2e5ce8f43116810cc03be20947e2d6622999a"
   },
   "codex/proxy/deep": {
     "profile": "deep",
@@ -69,7 +69,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "afbc98e9244e4c19dfd9c6af93fce7de55a535c41febbeeef4325e47fd208643"
+    "argvEnvSha256": "a2d9f98aadd0f807dfc95d140383253713c792bea760e4f437c77bb23d06d9b3"
   },
   "codex/proxy/alias": {
     "profile": "orchestrator",
@@ -77,7 +77,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "d41a0f1bbe706cb79eab1920cb792d70e9d6fd867a3cd82cbdd23795549ac958"
+    "argvEnvSha256": "751120e292c3850f6fb549fca7041ef2d3d8fc65e61972740ad0cb6ccbcf92b5"
   },
   "codex/proxy/profileWins": {
     "profile": "orchestrator",
@@ -85,7 +85,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "d41a0f1bbe706cb79eab1920cb792d70e9d6fd867a3cd82cbdd23795549ac958"
+    "argvEnvSha256": "751120e292c3850f6fb549fca7041ef2d3d8fc65e61972740ad0cb6ccbcf92b5"
   },
   "codex/proxy/override": {
     "profile": "orchestrator",
@@ -93,7 +93,7 @@
     "effort": "low",
     "permissionMode": "full-access",
     "fast": false,
-    "argvEnvSha256": "cfe6491b673b0ae943adee3ce457583de5e6979b1a7d3cb3f4fdc9232ba562fe"
+    "argvEnvSha256": "a6f95039036dd7816806d991cd20ad5ec2940411d46b6993e4464a677a3877a1"
   },
   "claude/native/default": {
     "profile": "default",
@@ -149,7 +149,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "829c461422a377426144184691713b0e765729c88e6b28d73c49e8b5df8c0905"
+    "argvEnvSha256": "bbad755329930f8c3813b20e05eed44e98db64329ed94023387636cd1d36493d"
   },
   "claude/proxy/standard": {
     "profile": "default",
@@ -157,7 +157,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "829c461422a377426144184691713b0e765729c88e6b28d73c49e8b5df8c0905"
+    "argvEnvSha256": "bbad755329930f8c3813b20e05eed44e98db64329ed94023387636cd1d36493d"
   },
   "claude/proxy/deep": {
     "profile": "deep",
@@ -165,7 +165,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "d515d48aa50dec6c310be99867fc02d9fa4e2f7e9ae53cc2a1543ffeafac01be"
+    "argvEnvSha256": "f8e74d3da78555bca8c9ee1ca8641af0e519d10f3c825f64b4bb41d40457a3c0"
   },
   "claude/proxy/alias": {
     "profile": "orchestrator",
@@ -173,7 +173,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "2634ce221d66ab42200261670277ffc7bde2f3bd64ee0b9a16098fd78f1a6652"
+    "argvEnvSha256": "03d8256138fd94908bb1f159108c02ec9919016ebcfa117ca802141c704dc705"
   },
   "claude/proxy/profileWins": {
     "profile": "orchestrator",
@@ -181,7 +181,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "2634ce221d66ab42200261670277ffc7bde2f3bd64ee0b9a16098fd78f1a6652"
+    "argvEnvSha256": "03d8256138fd94908bb1f159108c02ec9919016ebcfa117ca802141c704dc705"
   },
   "claude/proxy/override": {
     "profile": "orchestrator",
@@ -189,7 +189,7 @@
     "effort": "low",
     "permissionMode": "full-access",
     "fast": false,
-    "argvEnvSha256": "d3ad1d6f9e5260f35cddb19b790d0bedb5a9c726a89ddf253f91d59ee23a9b90"
+    "argvEnvSha256": "9e1dc390efc97c80c691ff507bc484cacfdc899235ca98ebeffd8647bdc68d26"
   },
   "antigravity/native/default": {
     "profile": "default",
@@ -293,7 +293,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "bbecc39851fdab026891c81e46b4514cd54163e511b42679485c875751ed7ac5"
+    "argvEnvSha256": "b69444638478717df172eb89491ff04449cbfc8ba73ce160891b2c5f8c0461c4"
   },
   "opencode/proxy/standard": {
     "profile": "default",
@@ -301,7 +301,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "bbecc39851fdab026891c81e46b4514cd54163e511b42679485c875751ed7ac5"
+    "argvEnvSha256": "b69444638478717df172eb89491ff04449cbfc8ba73ce160891b2c5f8c0461c4"
   },
   "opencode/proxy/deep": {
     "profile": "deep",
@@ -309,7 +309,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "dc62a065dad0e7be6cb3d87189f960776355cec596b7189d7f69404eaf71817e"
+    "argvEnvSha256": "160ad11185d552098fcdeca84a4e16586a5b633c85cbeb0486ea097e0a38a0af"
   },
   "opencode/proxy/alias": {
     "profile": "orchestrator",
@@ -317,7 +317,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "4cc369177e44d60fd543072e579519e3e1d625eab0ffdce6c1e37b973e576d87"
+    "argvEnvSha256": "6381e532729e341b704a261cc3bf9911b066fffd8de57e5d0cb28cb66fabe661"
   },
   "opencode/proxy/profileWins": {
     "profile": "orchestrator",
@@ -325,7 +325,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "4cc369177e44d60fd543072e579519e3e1d625eab0ffdce6c1e37b973e576d87"
+    "argvEnvSha256": "6381e532729e341b704a261cc3bf9911b066fffd8de57e5d0cb28cb66fabe661"
   },
   "opencode/proxy/override": {
     "profile": "orchestrator",
@@ -333,7 +333,7 @@
     "effort": "low",
     "permissionMode": "full-access",
     "fast": false,
-    "argvEnvSha256": "d7347caa3e9a8a3b21eb233418302eb2f5e498b89337f880389a3ccb9e9cabf5"
+    "argvEnvSha256": "7a2b8220922e726a285409e27e3f7a9d7846a4656b8fa85a1e4936a890e36861"
   },
   "pi/native/default": {
     "profile": "default",
@@ -389,7 +389,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "524d0b1ce08ec68f57eb3ba71def6f588ff9a3d017eeee689a733d7b4bc82f32"
+    "argvEnvSha256": "657684157e8aa659f6905f596c016cd2fac54529cfe9988a012efe095c13a526"
   },
   "pi/proxy/standard": {
     "profile": "default",
@@ -397,7 +397,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "524d0b1ce08ec68f57eb3ba71def6f588ff9a3d017eeee689a733d7b4bc82f32"
+    "argvEnvSha256": "657684157e8aa659f6905f596c016cd2fac54529cfe9988a012efe095c13a526"
   },
   "pi/proxy/deep": {
     "profile": "deep",
@@ -405,7 +405,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "5f0c2002b83e14a97866ae4c60c065c74bece15d5bbc251ddab2a453ab9f5b9c"
+    "argvEnvSha256": "afcdb442b39a56d968bb88b0f5c0b0cd203461a16d76d3910608ee79c18aa32c"
   },
   "pi/proxy/alias": {
     "profile": "orchestrator",
@@ -413,7 +413,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "8f73bd01bf90d77811f69a810d588bff03f545bab517884c2a61e855351fe4f6"
+    "argvEnvSha256": "d921540e958f0088dc1831acab149c49783426d51a93dbe15bcb9dfe9eade195"
   },
   "pi/proxy/profileWins": {
     "profile": "orchestrator",
@@ -421,7 +421,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "8f73bd01bf90d77811f69a810d588bff03f545bab517884c2a61e855351fe4f6"
+    "argvEnvSha256": "d921540e958f0088dc1831acab149c49783426d51a93dbe15bcb9dfe9eade195"
   },
   "pi/proxy/override": {
     "profile": "orchestrator",
@@ -429,7 +429,7 @@
     "effort": "low",
     "permissionMode": "full-access",
     "fast": false,
-    "argvEnvSha256": "ac3d8ce81bbca69e776f3c2ab9ffd7d7d308e0d369d9a154eb648ba3adb7443c"
+    "argvEnvSha256": "2209225755726d843c4a12952745e8a60316f0ebf6e4f4c67b803b18fda33c1a"
   },
   "dsh/native/default": {
     "profile": "default",
@@ -485,7 +485,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "a48f0753d126a214ab28ed4ddaccbe1ac8953da5efcf7c8ff1315a594c253dc6"
+    "argvEnvSha256": "a15100f135cb815b9975b03d70799d58f92eed8d483c0c19877e98d0642efbf5"
   },
   "dsh/proxy/standard": {
     "profile": "default",
@@ -493,7 +493,7 @@
     "effort": "low",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "a48f0753d126a214ab28ed4ddaccbe1ac8953da5efcf7c8ff1315a594c253dc6"
+    "argvEnvSha256": "a15100f135cb815b9975b03d70799d58f92eed8d483c0c19877e98d0642efbf5"
   },
   "dsh/proxy/deep": {
     "profile": "deep",
@@ -501,7 +501,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "ab1e295a9d86f3e6e2af3526dfdf8879c694ea9f5ede4036d279fa48325b313c"
+    "argvEnvSha256": "657a29aa5b58763aeb0c9c5586402ead091eeac3823cb8142af49b61e93392ab"
   },
   "dsh/proxy/alias": {
     "profile": "orchestrator",
@@ -509,7 +509,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "d6dd7cd6aaaadf02866233f828e7b0c477fc7ac6ad418b3495153e1363f0d23d"
+    "argvEnvSha256": "38b4035a62f3d46a1c4e24d950eb53e74916fede971906c46f657abcdd1d87da"
   },
   "dsh/proxy/profileWins": {
     "profile": "orchestrator",
@@ -517,7 +517,7 @@
     "effort": "high",
     "permissionMode": "ask",
     "fast": false,
-    "argvEnvSha256": "d6dd7cd6aaaadf02866233f828e7b0c477fc7ac6ad418b3495153e1363f0d23d"
+    "argvEnvSha256": "38b4035a62f3d46a1c4e24d950eb53e74916fede971906c46f657abcdd1d87da"
   },
   "dsh/proxy/override": {
     "profile": "orchestrator",
@@ -525,6 +525,6 @@
     "effort": "low",
     "permissionMode": "full-access",
     "fast": false,
-    "argvEnvSha256": "0546fc06b2c34414e837e0c253162925fee6dc8047dfb2bafbf4f526fc1afea0"
+    "argvEnvSha256": "35501c2076baac13d13f79ea195e6d593c0890ffa1701f23e924cf1a4b0ac08f"
   }
 }

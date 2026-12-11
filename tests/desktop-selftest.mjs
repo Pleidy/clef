@@ -22,6 +22,7 @@ import { takeoverCommand as agyTakeover, parseStreamLine as parseAgyStream } fro
 import { resolvePermissionMode } from "../core/permissions.mjs";
 import { getDescriptor } from "../adapters/index.mjs";
 import { addUsage, normalizeUsage } from "../core/usage.mjs";
+import { trackTurnOutput } from "../core/turn-output.mjs";
 
 // Module constants must see the fixture home before they are imported. Keep the
 // real OS home available for the explicit read-only native-session assertions.
@@ -195,7 +196,7 @@ async function workerUsage(provider, previous, raw, outcome = {}) {
   await vm.runInNewContext(`(async () => {${workerSource}})()`, {
     process: { argv: ["node", "worker", "fixture-job"], env: {}, pid: 123, on: noop, exit: noop, stdout: { write: noop }, stderr: { write: noop } },
     console: { log: noop, error: noop }, spawn: () => child, createInterface: ({ input }) => input === child.stdout ? lines : new EventEmitter(),
-    resolvePermissionMode,
+    resolvePermissionMode, trackTurnOutput,
     prepareWorkerCommand: async () => ({ cmdSpec: { bin: "fixture", args: [], cwd: root, stdinText: null, sandbox: "read-only" }, childEnv: {}, secrets: [] }),
     readFileSync: () => JSON.stringify({ provider, sessionId: "fixture-worker", turnId: "turn", cwd: root, prompt: "test" }), unlinkSync: noop,
     normalizeProvider: (p) => p, getAdapter: () => ({ descriptor: getDescriptor(provider), parseStreamLine, buildCommand: () => ({ bin: "fixture", args: [], stdinText: null, sandbox: "read-only" }) }),

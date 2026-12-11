@@ -28,6 +28,7 @@ store.atomicWriteJson(store.SETTINGS_FILE, { defaultProvider: "claude", provider
   { id: "messages", name: "Messages", protocol: "anthropic", baseUrl: "https://messages.invalid", apiKey: "fixture-key" },
 ] });
 let settings = store.readSettings();
+assert.deepEqual(settings.customProviders.map(p => p.network), [{mode:'system'},{mode:'system'}]);
 assert.equal(settings.customProviders[0].protocol, "openai-responses");
 assert.equal(settings.customProviders[0].defaultDriver, "codex");
 assert.equal(settings.customProviders[1].defaultDriver, "claude");
@@ -77,3 +78,7 @@ try {
   assert.deepEqual(enabled.protocols.find((p) => p.id === "openai-chat").drivers, ["opencode", "pi", "dsh"]);
 } finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 console.log("PASS provider compatibility: stored and HTTP validation; chat has compatible drivers; incompatible defaults rejected");
+const phaseOne = validateSettingsUpdate({ onboarding: { completedAt:123, integrationSkippedAt:100, promptedTargets:['codex'] }, customProviders:[{id:'phase-one',name:'cc-ocgo',protocol:'anthropic',baseUrl:'https://relay.example',defaultDriver:'claude',modelMap:{haiku:'flash',sonnet:'',opus:'pro'},network:{mode:'proxy',proxyUrl:'http://127.0.0.1:7897'}}] });
+const saved = store.writeSettings(phaseOne);
+assert.deepEqual([saved.onboarding,saved.customProviders[0].modelMap,saved.customProviders[0].network], [{completedAt:123,integrationSkippedAt:100,promptedTargets:['codex']},{haiku:'flash',sonnet:'',opus:'pro'},{mode:'proxy',proxyUrl:'http://127.0.0.1:7897'}]);
+console.log('PASS onboarding, Anthropic model map and provider network survive validated settings roundtrip');

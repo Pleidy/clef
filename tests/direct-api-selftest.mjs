@@ -14,6 +14,14 @@ os.homedir = () => root; syncBuiltinESMExports();
 Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), CODEX_HOME: join(root, ".codex"),
   CLAUDE_CONFIG_DIR: join(root, ".claude"), CLEF_CODEX_HOME: join(root, "codex-home"), BRIDGE_CODEX_HOME: join(root, "codex-home"), CLEF_UPDATER_DISABLED: "1" });
 installFakeClis(root);
+const { providerFetch } = await import('../core/provider-network.mjs');
+let proxyPath = '';
+const exitProxy = createServer((req,res) => { proxyPath=req.url; res.end('proxy-ok'); });
+await new Promise(resolve => exitProxy.listen(0,'127.0.0.1',resolve));
+try {
+  const viaProxy = await providerFetch('http://upstream.example/models',{method:'GET'},{mode:'proxy',proxyUrl:`http://127.0.0.1:${exitProxy.address().port}`});
+  assert.deepEqual([await viaProxy.text(),proxyPath],['proxy-ok','http://upstream.example/models']);
+} finally { exitProxy.closeAllConnections(); await new Promise(resolve=>exitProxy.close(resolve)); }
 const key = "TEST_DIRECT_KEY_NOT_A_REAL_SECRET", requests = [];
 let aborted = false;
 const mock = createServer(async (req, res) => {

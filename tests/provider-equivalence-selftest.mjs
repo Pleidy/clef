@@ -23,11 +23,12 @@ const agyCapabilities = (await import("../adapters/antigravity.mjs")).checkAgyVe
 const nestedFixture = new URL("./fixtures/provider-equivalence-nested.json", import.meta.url);
 const { APP_ROOT } = await import("../core/store-base.mjs");
 const actual = {};
-const snapshotHash = (result) => {
+const snapshotHash = (result, custom) => {
   const childEnv = { ...result.childEnv };
   assert.equal(childEnv.NODE_USE_ENV_PROXY, "1", "C12 enables environment proxies for every driver");
-  assert.equal(childEnv.NO_PROXY, "127.0.0.1,localhost");
-  assert.equal(childEnv.no_proxy, "127.0.0.1,localhost");
+  const noProxy = custom ? "127.0.0.1,localhost,::1" : "127.0.0.1,localhost";
+  assert.equal(childEnv.NO_PROXY, noProxy);
+  assert.equal(childEnv.no_proxy, noProxy);
   delete childEnv.NODE_USE_ENV_PROXY;
   delete childEnv.NO_PROXY; delete childEnv.no_proxy;
   const snapshot = JSON.stringify({ ...result.cmdSpec, bin: "$BIN", childEnv, envKeys: Object.keys(childEnv).sort(), secrets: result.secrets })
@@ -56,15 +57,17 @@ for (const provider of ["codex", "claude", "antigravity"]) {
             assert.equal(result.cmdSpec.args[result.cmdSpec.args.indexOf("--resume") + 1], "fixture-session");
             assert(result.cmdSpec.args.includes("--fork-session"));
           }
-          actual[key] = snapshotHash(result);
+          if (auth === "custom") assert.equal(result.childEnv.HTTPS_PROXY, undefined, "代理端不继承执行端 proxyGuard");
+          actual[key] = snapshotHash(result, auth === "custom");
         }
       }
     }
   }
 }
 if (process.argv.includes("--update-nested-fixture")) {
+  const previous = JSON.parse(readFileSync(nestedFixture, "utf8"));
+  for (const [key, value] of Object.entries(actual)) if (!key.endsWith("/custom")) assert.equal(value, previous[key], key);
   writeFileSync(nestedFixture, JSON.stringify(actual, null, 2) + "\n");
-  process.exit(0);
 }
 assert.deepEqual(actual, JSON.parse(readFileSync(nestedFixture, "utf8")));
 const raw = { input_tokens: 10, cached_input_tokens: 4, cache_write_input_tokens: 2, cache_read_input_tokens: 3,

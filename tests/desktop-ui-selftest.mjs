@@ -257,6 +257,7 @@ const fetch = async (path, options = {}) => {
   ], templates: [], protocols: [{ id: "anthropic", label: "Anthropic Messages 兼容" }, { id: "openai-responses", label: "OpenAI Responses 兼容" }, { id: "openai-chat", label: "OpenAI Chat Completions 兼容" }] });
   if (url.pathname === "/api/settings") {
     const settings = {
+      onboarding: { completedAt: 1, integrationSkippedAt: null, promptedTargets: ["claude", "codex", "antigravity"] },
       customProviders: [{ id: "fixture-custom", name: "Fixture Messages", protocol: "anthropic", defaultDriver: "claude", baseUrl: "https://fixture.invalid", hasApiKey: true, apiKeyMasked: "••••••••", models: [{ id: "custom-plan", label: "custom-plan", efforts: [] }, { id: "custom-build", label: "custom-build", efforts: [] }], deep: { model: "custom-plan", effort: "" }, standard: { model: "custom-build", effort: "" } }],
       providers: {
         ...Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: false }])),
@@ -291,7 +292,7 @@ const fetch = async (path, options = {}) => {
   if (url.pathname === "/api/proxy-test") return response({ ok: true, region: "US" });
   if (url.pathname === "/api/bridge-info") return response({ port: 43917, pid: 123, codexHome: "/fixture", authHardened: true, nodeVersion: "22.13.0", nodePath: "/fixture/runtime/current/bin/node", gitAvailable: false });
   if (url.pathname === "/api/integrations/toggle") { integrationEnabled = JSON.parse(options.body).enabled; integrationNeedsRepair = false; return response({ ok: true }); }
-  if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, needsRepair: target === "codex" && integrationNeedsRepair, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
+  if (url.pathname === "/api/integrations") return response({ targets: Object.fromEntries(["claude", "codex", "antigravity"].map((target) => [target, { label: target, enabled: integrationEnabled, mcp: integrationEnabled, skill: target === "claude" ? true : null, targetsSynced: integrationEnabled && !(target === "codex" && integrationNeedsRepair), needsRepair: target === "codex" && integrationNeedsRepair, cli: { installed: true, name: target, path: "/fixture/cli", version: "1.0.0" } }])) });
   return response({ ok: true });
 };
 let registryFailure = false;
@@ -355,7 +356,7 @@ await settle();
 assert(!$("detail-settings").classList.contains("hidden"));
 assert.equal(($("settings-integrations-body").innerHTML.match(/class="integration-row"/g) || []).length, 3);
 assert.equal(($("settings-providers-body").innerHTML.match(/class="provider-zone-card/g) || []).length, 7);
-assert($("settings-integrations-body").innerHTML.includes("需要修复") && $("settings-integrations-body").innerHTML.includes("重新接入"));
+assert($("settings-integrations-body").innerHTML.includes("目标列表未同步") && $("settings-integrations-body").innerHTML.includes(">修复</button>"));
 assert($("settings-system-body").innerHTML.includes("22.13.0") && $("settings-system-body").innerHTML.includes("未检测到 Git，工作树功能不可用"));
 const repair = new Element(); repair.dataset = { action: "toggle-integration", target: "codex", enabled: "false" };
 await listeners.click({ target: repair }); await settle();

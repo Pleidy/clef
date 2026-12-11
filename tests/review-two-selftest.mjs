@@ -101,11 +101,12 @@ try {
   const integration = createIntegrations({ home: join(root, "integration-home"), commandRunner: async () => ({ stdout: "1.5.25" }) });
   await integration.toggle("claude", true); assert(lstatSync(settingsLink).isSymbolicLink()); assert(JSON.parse(readFileSync(target)).env.CLAUDE_CODE_PLUGIN_DIRS);
   const baseSource = readFileSync(join(store.APP_ROOT, "core/store-base.mjs"), "utf8"), integrationSource = readFileSync(join(store.APP_ROOT, "core/integrations.mjs"), "utf8");
-  const atomicSource = integrationSource.slice(integrationSource.indexOf("function atomicJson("), integrationSource.indexOf("/** Pure helper:"));
+  const atomicTextSource = integrationSource.slice(integrationSource.indexOf("function atomicText("), integrationSource.indexOf("/** Pure helper:"));
+  const atomicSource = integrationSource.match(/^  const atomicJson = (.+);$/m)[1];
   for (const source of [store.atomicWriteJson.toString(), atomicSource]) {
     const paths = [], context = vm.createContext({ mkdirSync, dirname, randomBytes, configWritePath: store.configWritePath, chmodSync, renameSync, unlinkSync,
       process: { pid: process.pid }, Date: { now: () => 123 }, writeFileSync: (file, ...args) => { paths.push(file); writeFileSync(file, ...args); } });
-    vm.runInContext(`globalThis.write = (${source});`, context);
+    vm.runInContext(atomicTextSource + `\nglobalThis.write = (${source});`, context);
     const file = join(root, `atomic-${randomUUID()}.json`); context.write(file, { version: 1 }, { mode: 0o600 }); context.write(file, { version: 2 }, { mode: 0o600 });
     assert.equal(new Set(paths).size, 2); assert.equal(JSON.parse(readFileSync(file)).version, 2);
   }

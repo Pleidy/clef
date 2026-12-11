@@ -36,6 +36,7 @@ import { snapshotDescendants, signalSnapshot, reapSnapshot } from "./process-tre
 import { classifyStopCause } from "./stop-cause.mjs";
 import { cliAuth } from "./cli-auth.mjs";
 import { prepareWorkerCommand } from "./launch-context.mjs";
+import { trackTurnOutput } from "./turn-output.mjs";
 import { resolvePermissionMode } from "./permissions.mjs";
 import { beginCheckpoint, finishCheckpoint } from "./checkpoints.mjs";
 
@@ -422,6 +423,7 @@ createInterface({ input: child.stderr }).on("line", (line) => {
   const safe = stripTerminalOsc(redact(line)) + "\n";
   process.stderr.write(safe);
   stderrTail = (stderrTail + safe).slice(-4000);
+  trackTurnOutput(outputTiming, { type: "stderr", message: safe }, (data) => appendEvent(sessionId, { ...data, turnId }));
 });
 child.on("error", () => {
   ctx.isError = true;
@@ -430,6 +432,7 @@ child.on("error", () => {
 });
 
 const rl = createInterface({ input: child.stdout });
+const outputTiming = { startedAtMs };
 let lastNativeSynced = initialNativeId || "";
 
 function flushStreamLiveNow() {
@@ -495,6 +498,7 @@ rl.on("line", (line) => {
   let hasStreamDelta = false;
 
   for (const ev of events) {
+    if (trackTurnOutput(outputTiming, ev, (data) => appendEvent(sessionId, { ...data, turnId }))) { hasDurableEvent = true; continue; }
     if (ev.type === "stream_delta") {
       if ((ev.textDelta || ev.activeTool) && streamState.thinkingActive) { appendEvent(sessionId, { type: "thinking.end", turnId }); streamState.thinkingActive = false; }
       if (ev.thinkingDelta) { streamState.thinkingActive = true; appendEvent(sessionId, { type: "thinking", turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" }); }

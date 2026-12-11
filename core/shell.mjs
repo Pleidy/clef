@@ -22,6 +22,11 @@ const companionApps = {
   agy: { id: "com.google.antigravity", names: ["Antigravity"], entries: ["Resources/bin/agy", "Resources/app/bin/agy"] },
 };
 let registeredApps = {};
+export function desktopClients({ home = homedir() } = {}) {
+  return Object.fromEntries([["claude", "Claude Desktop", "Claude"], ["codex", "Codex App", "Codex"]].map(([id, label, name]) => [id, {
+    label, installed: Boolean(registeredApps[companionApps[id].id]) || [join(home, "Applications", `${name}.app`), join("/Applications", `${name}.app`)].some(existsSync),
+  }]));
+}
 function refreshRegisteredApps() {
   if (process.platform !== "darwin") return Promise.resolve();
   const env = cliExecutionEnv();

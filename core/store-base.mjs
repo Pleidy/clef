@@ -226,3 +226,5 @@ export function workerSilenceNotice(live, now = Date.now()) {
   return ["running", "starting", "interrupting"].includes(live?.status) && minutes >= 10 ? `已 ${minutes} 分钟无输出` : "";
 }
 
+/** Marks a Claude skill file written by Clef; files without it are the user's own. */
+export const AGENT_SKILL_MARKER = "<!-- clef:generated -->";

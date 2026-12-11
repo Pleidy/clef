@@ -8,7 +8,7 @@ export function installFakeClis(root) {
   if (!process.env.NODE_OPTIONS?.includes(registration)) process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--import=${registration}`].filter(Boolean).join(" ");
   const state = join(root, ".clef", "state");
   mkdirSync(state, { recursive: true });
-  if (!existsSync(join(state, "settings.json"))) writeFileSync(join(state, "settings.json"), JSON.stringify({ providers: Object.fromEntries(["codex", "claude", "antigravity", "opencode", "pi", "dsh"].map((id, i) => [id, { enabled: i < 3 }])) }));
+  if (!existsSync(join(state, "settings.json"))) writeFileSync(join(state, "settings.json"), JSON.stringify({ onboarding: { completedAt: 1, integrationSkippedAt: null, promptedTargets: [] }, providers: Object.fromEntries(["codex", "claude", "antigravity", "opencode", "pi", "dsh"].map((id, i) => [id, { enabled: i < 3 }])) }));
   process.env.DEEPSEEK_API_KEY = "clef-fixture-dsh-key";
   mkdirSync(join(root, "bin"), { recursive: true });
   process.env.CLEF_FIXTURE_DIR = join(root, "processes");

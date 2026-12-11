@@ -1,6 +1,8 @@
 import { promptWithAttachments } from "./text-attachments.mjs";
 import { resolveProfileOptions } from "./model-profiles.mjs";
 import { resolveProviderSelection } from "./provider-selection.mjs";
+import { providerFetch } from "./provider-network.mjs";
+import { trackTurnOutput } from "./turn-output.mjs";
 /** Text-only model transport and persisted conversations. No CLI or dispatch tools. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -79,7 +81,7 @@ export async function requestDirect(config, messages, { model, effort, signal, o
   if (!config.apiKey) throw new Error("请先配置 API Key");
   const request = directRequest(config, messages, { model, effort, maxTokens });
   let response;
-  try { response = await fetch(request.url, { method: "POST", headers: request.headers, body: JSON.stringify(request.body), signal, redirect: "error" }); }
+  try { response = await providerFetch(request.url, { method: "POST", headers: request.headers, body: JSON.stringify(request.body), signal, redirect: "error" }, config.network); }
   catch (error) { if (signal?.aborted) throw error; throw new Error("无法连接模型服务，请检查服务地址与网络"); }
   if (!response.ok) {
     await response.body?.cancel();
@@ -183,10 +185,12 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
 async function executeTurn(id, turnId, profile, history, controller, clientMessageId) {
   let delivered = false;
   const meta = getSessionMeta(id), startedAtMs = Date.now();
+  const outputTiming = { startedAtMs };
   let text = "", usage = directUsage(profile.protocol), status = "completed", error = null, lastFlush = 0;
   try {
     const result = await requestDirect(profile, history.messages, { model: meta.model, effort: meta.effort, signal: controller.signal, onDelivered() { delivered = true; if (clientMessageId) appendEvent(id, { type: "command.delivered", clientMessageId, turnId }); appendEvent(id, { type: "process.started", turnId }); }, onUsage(value) { usage = value; },
       onText(value) {
+        trackTurnOutput(outputTiming, { type: "message", text: value }, (event) => appendEvent(id, { ...event, turnId }));
         text = value;
         if (Date.now() - lastFlush < 100) return;
         lastFlush = Date.now();

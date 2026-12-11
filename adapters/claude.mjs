@@ -11,11 +11,11 @@ import { readFile, readdir, stat } from "node:fs/promises";
  *    `--disallowed-tools` destructive blocklist for writable (captures denials in `result.permission_denials`)
  */
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { APP_ROOT, STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
+import { AGENT_SKILL_MARKER, APP_ROOT, STATE_DIR, atomicWriteJson, readJsonSafe, workerMcpConfig, ensureDirs, ensureMasterMcpFile, truncateText } from "../core/store-base.mjs";
 import { execGit } from "../core/git.mjs";
 import { validateProxyGuard } from "../core/proxy-guard.mjs";
 import { PERMISSION_MODES, resolvePermissionMode } from "../core/permissions.mjs";
@@ -355,7 +355,7 @@ function isClaudeOAuth(status) {
     (!status.authMethod || ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod));
 }
 
-export async function prepareEnv({ job, custom, childEnv, native, profile, proxyCheck, run }) {
+export async function prepareEnv({ job, custom, childEnv, native, profile, proxyCheck, run, networkEnv = {} }) {
   if ((job.role === "worker" || job.headless) && resolvePermissionMode(job) !== "read-only") childEnv.MCP_TOOL_TIMEOUT = "43200000";
   let proxyEnv = {};
   const oauth = !custom && profile.authMode === "oauth";
@@ -365,9 +365,14 @@ export async function prepareEnv({ job, custom, childEnv, native, profile, proxy
       childEnv.ANTHROPIC_BASE_URL = custom.baseUrl;
       childEnv.ANTHROPIC_AUTH_TOKEN = custom.credentialType === "api-key" ? "" : custom.apiKey;
       childEnv.ANTHROPIC_API_KEY = custom.credentialType === "api-key" ? custom.apiKey : "";
+      const model = job.model || custom.modelProfiles?.find((p) => p.id === "default")?.model || "";
+      if (job.customProviderId) Object.assign(childEnv, {
+        ANTHROPIC_MODEL: model, CLAUDE_CODE_SUBAGENT_MODEL: model,
+        ...Object.fromEntries(["haiku", "sonnet", "opus"].map((tier) => [`ANTHROPIC_DEFAULT_${tier.toUpperCase()}_MODEL`, custom.modelMap?.[tier] || model])),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      });
     }
-    const guard = await proxyCheck(profile.proxyGuard);
-    proxyEnv = guard.env;
+    proxyEnv = job.customProviderId ? { ...networkEnv, ...Object.fromEntries(Object.entries(childEnv).filter(([key]) => /^ANTHROPIC_(?:MODEL|DEFAULT_.*_MODEL)$|^CLAUDE_CODE_(?:SUBAGENT_MODEL|DISABLE_NONESSENTIAL_TRAFFIC)$/.test(key))) } : (await proxyCheck(profile.proxyGuard)).env;
     if (native?.delegated) {
       const host = new URL(native.baseUrl).hostname;
       const noProxy = [...new Set([host, ...(proxyEnv.NO_PROXY || childEnv.NO_PROXY || childEnv.no_proxy || "").split(",").filter(Boolean)])].join(",");
@@ -560,15 +565,17 @@ export async function listModels({ home, item, validModel }) {
 
 const integration = {
   files: (home) => ({ claude: join(home, ".claude.json"), settings: join(home, ".claude", "settings.json"), skill: join(home, ".claude", "skills", "agent", "SKILL.md") }),
-  state({ files, read, pluginDir }) {
+  state({ files, read, pluginDir, expectedSkill }) {
     const claude = read("claude"), settings = read("settings");
     const dirs = typeof settings.env?.CLAUDE_CODE_PLUGIN_DIRS === "string" ? settings.env.CLAUDE_CODE_PLUGIN_DIRS.split(":") : [];
     const mcp = Boolean(claude.mcpServers?.clef), clefWatch = dirs.includes(pluginDir);
-    return { mcp, skill: existsSync(files.skill), clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch,
-      needsRepair: mcp && !mcpPathsExist(claude.mcpServers.clef.command, claude.mcpServers.clef.args) };
+    // A skill without Clef's marker belongs to the user: report it as present and never rewrite it.
+    const skill = existsSync(files.skill), text = skill ? readFileSync(files.skill, "utf8") : "";
+    const targetsSynced = skill && (text === expectedSkill || !text.includes(AGENT_SKILL_MARKER));
+    return { mcp, skill, targetsSynced, clefWatch, agentWatch: clefWatch, enabled: mcp && clefWatch, partial: mcp !== clefWatch,
+      needsRepair: mcp && (!clefWatch || !targetsSynced || !mcpPathsExist(claude.mcpServers.clef.command, claude.mcpServers.clef.args)) };
   },
-  async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson, updatePluginDirs, pluginDir }) {
-    if (!cli.path) throw new Error(`未找到 ${cli.name} CLI，请安装后重试`);
+  async change({ files, enabled, before, cli, nodePath, serverPath, commandRunner, cliEnvironment, readObject, atomicJson, atomicText, expectedSkill, updatePluginDirs, pluginDir }) {
     const check = (settings) => {
       if (settings.env !== undefined && (!settings.env || typeof settings.env !== "object" || Array.isArray(settings.env))) throw new Error("Claude env 配置无效");
       if (settings.env?.CLAUDE_CODE_PLUGIN_DIRS !== undefined && typeof settings.env.CLAUDE_CODE_PLUGIN_DIRS !== "string") throw new Error("Claude 插件目录配置必须是字符串");
@@ -576,8 +583,14 @@ const integration = {
     check(readObject(files.settings));
     const alreadyMcp = before.targets.claude.mcp;
     const repair = enabled && before.targets.claude.needsRepair;
-    if (repair) await commandRunner(cli.path, ["mcp", "remove", "-s", "user", "clef"], { encoding: "utf8", timeout: 20_000, env: cliEnvironment() });
-    if ((enabled || alreadyMcp) && (!(enabled && alreadyMcp) || repair)) {
+    if (!cli.path) {
+      const config = readObject(files.claude);
+      config.mcpServers ||= {};
+      if (enabled) config.mcpServers.clef = { type: "stdio", command: nodePath, args: [serverPath], env: { AGENT_BRIDGE_CALLER: "claude" } };
+      else delete config.mcpServers.clef;
+      atomicJson(files.claude, config);
+    } else if ((enabled || alreadyMcp) && (!(enabled && alreadyMcp) || repair)) {
+      if (repair) await commandRunner(cli.path, ["mcp", "remove", "-s", "user", "clef"], { encoding: "utf8", timeout: 20_000, env: cliEnvironment() });
       const args = enabled ? ["mcp", "add", "-s", "user", "clef", "-e", "AGENT_BRIDGE_CALLER=claude", "--", nodePath, serverPath] : ["mcp", "remove", "-s", "user", "clef"];
       await commandRunner(cli.path, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024, env: cliEnvironment() });
     }
@@ -588,6 +601,9 @@ const integration = {
     if (next) settings.env.CLAUDE_CODE_PLUGIN_DIRS = next;
     else delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
     atomicJson(files.settings, settings);
+    const userSkill = existsSync(files.skill) && !readFileSync(files.skill, "utf8").includes(AGENT_SKILL_MARKER);
+    if (enabled && !userSkill) atomicText(files.skill, expectedSkill);
+    else if (!enabled && existsSync(files.skill) && !userSkill) unlinkSync(files.skill);
   },
 };
 

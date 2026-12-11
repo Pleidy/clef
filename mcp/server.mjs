@@ -26,6 +26,7 @@ import { waitForTargets, waitProgressMessage } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
 import { loginShellEnv } from "../core/shell.mjs";
 import { readLease } from "../core/session-runtime.mjs";
+import { dispatchTargets, dispatchInstructions } from "../core/dispatch-targets.mjs";
 
 void loginShellEnv().catch(() => {});
 const CALLER = process.env.AGENT_BRIDGE_CALLER || "cli";
@@ -85,7 +86,7 @@ const CALLER_SUB_HELP =
 const PROVIDER_ENUM = PROVIDER_IDS;
 const DISPATCH_ENUM = [...PROVIDER_IDS];
 const DISPATCH_PROVIDER = { type: "string", enum: DISPATCH_ENUM, description: "执行端 id 或代理端名称（走其默认驱动）" };
-const dispatchProxyNames = () => readSettings().customProviders.filter((p) => p.enabled !== false && p.runMode !== "direct" && p.name && !normalizeProvider(p.name)).map((p) => p.name);
+const dispatchProxyNames = () => dispatchTargets(readSettings()).map((t) => t.name).filter((name) => !normalizeProvider(name));
 const enabledProviderIds = () => PROVIDER_IDS.filter((id) => readSettings().providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
 const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
@@ -122,7 +123,7 @@ const execProps = {
 const TOOLS = [
   {
     name: "agent_start",
-    description: "用户点名执行端或要求子会话时直接调用，prompt 原样转交，不先读技能/文件或查环境；返回入口后只调用一次 agent_wait 阻塞等待，不要轮询。高风险停下问用户；waiting_input 用 agent_reply 续接，自行处理后用 agent_resolve_waiting 结案。失败如实说明，禁止 shell CLI/原生子代理绕路。",
+    description: "点名执行端或需子会话时直接调用，prompt 原样转交，不先查环境；返回后只调一次 agent_wait，不要轮询。高风险问用户；waiting_input 用 agent_reply，自行处理用 agent_resolve_waiting 结案。",
     inputSchema: {
       type: "object",
       properties: {
@@ -326,7 +327,7 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 function visibleTools() {
   const ids = enabledProviderIds(), dispatchIds = [...new Set([...ids, ...dispatchProxyNames()])];
   const copy = (value) => value === PROVIDER_ENUM ? ids : value === DISPATCH_ENUM ? dispatchIds : Array.isArray(value) ? value.map(copy) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copy(item)])) : value;
-  return copy(TOOLS);
+  return copy(TOOLS).map((tool) => tool.name === "agent_start" ? { ...tool, description: `${tool.description} 可派发：${dispatchTargets(readSettings()).map((target) => target.name).join("、") || "无"}。` } : tool);
 }
 const textResult = (id, text, isError = false) =>
   send({ jsonrpc: "2.0", id, result: { isError, content: [{ type: "text", text }] } });
@@ -749,7 +750,7 @@ async function handle(msg) {
           protocolVersion: params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: "clef", version: readCurrentVersion() },
-          ...(READ_ONLY ? {} : { instructions: INSTRUCTIONS }),
+          ...(READ_ONLY ? {} : { instructions: `${dispatchInstructions(readSettings())}\n${INSTRUCTIONS}` }),
         },
       });
     case "ping":

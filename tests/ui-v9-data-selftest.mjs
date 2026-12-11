@@ -197,7 +197,7 @@ for (const authMode of ["oauth", "native_env"]) {
   for (const customProviderId of ["", "proxy"]) {
     const proxy = { ...custom, protocol: "anthropic", defaultDriver: "claude" }; config.customProviders = [proxy];
     const result = await prepareWorkerCommand(getAdapter("claude"), { provider: "claude", mode: "new", fast: true, cwd: root, model: "fixture-model", prompt: "fixture", customProviderId }, { settingsReader: () => config, parentEnv: {}, checkSettingsMode() {}, run: async () => ({ stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' }), proxyCheck: async () => ({ env: { HTTPS_PROXY: "http://127.0.0.1:7897" } }) });
-    const json = JSON.parse(result.cmdSpec.args[result.cmdSpec.args.indexOf("--settings") + 1]); assert.equal(json.fastMode, !customProviderId); assert.equal(json.env.HTTPS_PROXY, "http://127.0.0.1:7897");
+    const json = JSON.parse(result.cmdSpec.args[result.cmdSpec.args.indexOf("--settings") + 1]); assert.equal(json.fastMode, !customProviderId); assert.equal(json.env.HTTPS_PROXY, customProviderId ? undefined : "http://127.0.0.1:7897");
     if (customProviderId || authMode === "oauth") assert.equal(typeof json.apiKeyHelper, "string");
     assert(!JSON.stringify(result.cmdSpec.args).includes("fixture-only-key"));
   }
@@ -233,7 +233,11 @@ for (const provider of PROVIDER_IDS) {
   }
 }
 const snapshotFile = new URL("./fixtures/provider-v9-options.json", import.meta.url);
-if (process.argv.includes("--record-fixtures")) { writeFileSync(snapshotFile, JSON.stringify(snapshots, null, 2) + "\n"); process.exit(0); }
+if (process.argv.includes("--record-fixtures")) {
+  const previous = JSON.parse(readFileSync(snapshotFile, "utf8"));
+  for (const [key, value] of Object.entries(snapshots)) if (key.includes("/native/")) assert.deepEqual(value, previous[key], key);
+  writeFileSync(snapshotFile, JSON.stringify(snapshots, null, 2) + "\n");
+}
 assert.deepEqual(snapshots, JSON.parse(readFileSync(snapshotFile, "utf8")));
 console.log(`PASS v9 argv/env snapshots: ${Object.keys(snapshots).length} native/proxy cases across six drivers`);
 
