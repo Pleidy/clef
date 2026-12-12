@@ -32,7 +32,8 @@ export async function startPipeChrome() {
     }
   });
   const cdp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++sequence, timer = setTimeout(() => { pending.delete(id); reject(Error(`CDP timeout: ${method}`)); }, 20000);
+    const timeout = process.env.CI && method === "Page.captureScreenshot" ? 60000 : 20000;
+    const id = ++sequence, timer = setTimeout(() => { pending.delete(id); reject(Error(`CDP timeout: ${method}`)); }, timeout);
     pending.set(id, { resolve, reject, timer });
     chrome.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId && !method.startsWith("Target.") ? { sessionId } : {}) }) + "\0");
   });
