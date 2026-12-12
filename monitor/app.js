@@ -4379,9 +4379,11 @@
     const detail = settingsProviderIds().includes(tab) || [...$("settings-custom-providers-body").querySelectorAll(".custom-provider-card")].some((card) => card.dataset.zone === tab);
     if (detail) { state.settingsDetail = tab; tab = "providers"; }
     else if (tab !== "providers") state.settingsDetail = "";
-    if (!["providers", "general", "integrations", "system"].includes(tab)) tab = "providers";
+    if (!["providers", "general", "integrations", "phone", "system"].includes(tab)) tab = "providers";
+    const changed = state.settingsTab !== tab;
     state.settingsTab = tab;
-    for (const pane of ["general", "providers", "integrations", "system"]) $("settings-pane-" + pane).classList.toggle("hidden", tab !== pane);
+    for (const pane of ["general", "providers", "integrations", "phone", "system"]) $("settings-pane-" + pane).classList.toggle("hidden", tab !== pane);
+    if (tab === "phone" && changed) void phoneSettings?.refresh();
     $("btn-save-general").classList.toggle("hidden", tab !== "general");
     if (tab === "general") void standaloneFiles?.detect();
     for (const card of document.querySelectorAll(".provider-zone-card[data-zone]")) card.classList.toggle("is-active-panel", card.dataset.zone === state.settingsDetail);
@@ -6601,7 +6603,7 @@
   }
 
   function paletteSettings() {
-    const tabs = [["providers", "执行端"], ["general", "常规"], ["integrations", "多端 MCP 接入"], ["system", "版本更新"]];
+    const tabs = [["providers", "执行端"], ["general", "常规"], ["integrations", "多端 MCP 接入"], ["phone", "手机协同"], ["system", "版本更新"]];
     return [
       ...[...document.querySelectorAll("#settings-pane-general .general-setting-row")].flatMap(row => {
         const label = row.querySelector("strong")?.textContent;
@@ -6659,6 +6661,11 @@
     submit: () => false,
   };
   window.__clefComposerShortcut = composerMenus.shortcut;
+
+  const phoneSettings = window.installPhoneSettings?.({
+    root: $("settings-pane-phone"), esc, syncMarkup, token: BRIDGE_TOKEN, post: cliRequest, desktopCall, foreground, feedback: desktopFeedback,
+    open: () => navigatePaletteSetting("phone"),
+  });
 
   Object.assign(Attachments, Attachments.install?.({
     token: BRIDGE_TOKEN, desktop: isDesktop, desktopCall,

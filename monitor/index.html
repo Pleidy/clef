@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/turn-content.css" />
   <link rel="stylesheet" href="/composer-menus.css" />
   <link rel="stylesheet" href="/attachments.css" />
+  <link rel="stylesheet" href="/phone-settings.css" />
 </head>
 <body>
   <div id="provider-registry-error" class="registry-error hidden" role="alert"><span id="provider-registry-message"></span> <button id="provider-registry-retry" type="button" class="copy-btn">重试</button></div>
@@ -332,6 +333,7 @@
             <button type="button" class="snav-item active" data-settings-tab="providers"><span class="snav-left">▦ 执行端</span><span id="settings-enabled-count" class="snav-badge is-default">0/6</span></button>
             <button type="button" class="snav-item" data-settings-tab="general"><span class="snav-left">☷ 常规</span></button>
             <button type="button" class="snav-item" data-settings-tab="integrations"><span class="snav-left">↗ 多端 MCP 接入</span><span class="snav-meta" id="snav-mcp-badge"></span><span id="onboarding-mcp-dot" class="onboarding-dot hidden" aria-label="有客户端待接入"></span></button>
+            <button type="button" class="snav-item" data-settings-tab="phone"><span class="snav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>手机协同</span></button>
             <button type="button" class="snav-item" data-settings-tab="system"><span class="snav-left">↓ 版本更新</span><span class="snav-meta" id="snav-update-badge">v1.1.5</span></button>
             <div class="snav-divider"></div><p class="nav-note">本机 CLI 与服务商代理端<br>在「执行端」中统一管理。</p>
           </nav>
@@ -401,6 +403,7 @@
                   <div id="settings-integrations-body"></div>
                 </section>
 
+                <section id="settings-pane-phone" class="settings-pane hidden"></section>
 
                 <section id="settings-pane-system" class="settings-pane hidden">
                   <div class="sp-hero">
@@ -535,6 +538,8 @@
   <script src="/terminal-panel.js"></script>
   <script src="/turn-git.js"></script>
   <script src="/attachments.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="/phone-settings.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

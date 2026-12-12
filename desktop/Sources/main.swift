@@ -505,6 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var pendingRuntimeStatus = ""
     private var pageReady = false
     private var pendingSelection: String?
+    private var pendingPairing: String?
     private var pendingNewSession = false
     private var pendingOpenUpdates = false
     private var hotKey: EventHotKeyRef?
@@ -952,6 +953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if let id = pendingSelection { pendingSelection = nil; selectSession(id) }
         if pendingNewSession { pendingNewSession = false; newSession() }
         if pendingOpenUpdates { pendingOpenUpdates = false; checkUpdates() }
+        if let id = pendingPairing { pendingPairing = nil; openPairing(id) }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
@@ -963,6 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let fields: [String: Set<String>] = [
             "getWindowState": ["action"], "pickDirectory": ["action"], "pickExportPath": ["action", "filename"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
             "updateBadge": ["action", "running", "waitingHigh"], "notify": ["action", "sessionId", "title", "body"],
+            "notifyPairing": ["action", "requestId", "deviceName"],
             "droppedAttachments": ["action"], "pickedAttachments": ["action"], "pastedAttachments": ["action"],
             "openTerminal": ["action", "sessionId"], "launchCliAuth": ["action", "provider"], "revealInFinder": ["action", "path"], "openWithPreview": ["action", "path"]
         ]
@@ -1011,16 +1014,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             statusItem.button?.toolTip = "Clef · 运行 \(runningCount) · 高风险待确认 \(waitingCount)"
             NSApp.dockTile.badgeLabel = waitingCount > 0 ? "!\(waitingCount)" : runningCount > 0 ? String(runningCount) : nil
             replyHandler(true, nil)
-        case "notify":
-            guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "无效的会话 ID"); return }
-            guard !(NSApp.isActive && window.isKeyWindow) else { replyHandler(false, nil); return }
-            let center = UNUserNotificationCenter.current()
-            let deliver = {
-                let content = UNMutableNotificationContent()
+        case "notify", "notifyPairing":
+            let content = UNMutableNotificationContent()
+            if action == "notifyPairing" {
+                guard let id = body["requestId"] as? String, let name = body["deviceName"] as? String else { replyHandler(nil, "无效的配对请求"); return }
+                content.title = "手机配对请求"
+                content.body = "\(name) 请求配对。点按查看核对数字。"
+                content.userInfo = ["requestId": id]
+            } else {
+                guard let id = body["sessionId"] as? String, matches(id, "^[0-9a-fA-F-]{8,64}$") else { replyHandler(nil, "无效的会话 ID"); return }
                 content.title = String((body["title"] as? String ?? "Clef").prefix(120))
                 content.body = String((body["body"] as? String ?? "").prefix(500))
-                content.sound = .default
                 content.userInfo = ["sessionId": id]
+            }
+            guard !(NSApp.isActive && window.isKeyWindow) else { replyHandler(false, nil); return }
+            content.sound = .default
+            let center = UNUserNotificationCenter.current()
+            let deliver = {
                 center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
                     DispatchQueue.main.async { replyHandler(error == nil, error?.localizedDescription) }
                 }
@@ -1142,8 +1152,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.evaluateJavaScript("window.__agentBridgeSelect?.(\(encoded))", completionHandler: nil)
     }
 
+    private func openPairing(_ id: String) {
+        guard window != nil else { pendingPairing = id; return }
+        showWindow()
+        guard pageReady else { pendingPairing = id; return }
+        webView.callAsyncJavaScript("window.__agentBridgePairing?.(requestId)", arguments: ["requestId": id], in: nil, in: .page, completionHandler: nil)
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) { completionHandler([.banner, .sound]) }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if let id = response.notification.request.content.userInfo["requestId"] as? String { DispatchQueue.main.async { self.openPairing(id) } }
         if let id = response.notification.request.content.userInfo["sessionId"] as? String { DispatchQueue.main.async { self.selectSession(id) } }
         completionHandler()
     }

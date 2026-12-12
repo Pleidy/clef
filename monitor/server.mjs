@@ -8,6 +8,7 @@ import { exportDirectory, revealExport } from "./export-files.mjs";
 import { exportDiagnostics } from "./diagnostics.mjs";
 import { exportSession } from "./session-export.mjs";
 import { createSessionSearch } from "./session-search.mjs";
+import { allowsPhoneCommand, createMobileServer } from "./mobile-server.mjs";
 import { attachmentImage, uploadAttachment } from "../core/attachments.mjs";
 import { closeSessionTerminals, connectTerminalPanel, terminalPanelCommand } from "../core/terminal-panel.mjs";
 import { turnGitCommand } from "../core/turn-git.mjs";
@@ -1319,10 +1320,10 @@ export const server = createServer(async (req, res) => {
       html.replace("</head>", `  <meta name="bridge-token" content="${BRIDGE_TOKEN}" />\n</head>`)
     );
   }
-  if (req.method === "GET" && ["/styles.css", "/composer-menus.css", "/turn-content.css", "/attachments.css", "/standalone.css", "/session-tools.css", "/vendor/xterm/xterm-6.0.0.css"].includes(p)) {
+  if (req.method === "GET" && ["/styles.css", "/phone-settings.css", "/composer-menus.css", "/turn-content.css", "/attachments.css", "/standalone.css", "/session-tools.css", "/vendor/xterm/xterm-6.0.0.css"].includes(p)) {
     return sendStatic(res, p.slice(1), "text/css; charset=utf-8");
   }
-  if (req.method === "GET" && ["/app.js", "/composer-menus.js", "/turn-content.js", "/vendor/prism.min.js", "/attachments.js", "/standalone-files.js", "/search-ui.js", "/turn-git.js", "/terminal-panel.js", "/vendor/xterm/xterm-6.0.0.js", "/vendor/xterm/addon-fit-0.11.0.js"].includes(p)) {
+  if (req.method === "GET" && ["/app.js", "/phone-settings.js", "/vendor/qrcode.js", "/composer-menus.js", "/turn-content.js", "/vendor/prism.min.js", "/attachments.js", "/standalone-files.js", "/search-ui.js", "/turn-git.js", "/terminal-panel.js", "/vendor/xterm/xterm-6.0.0.js", "/vendor/xterm/addon-fit-0.11.0.js"].includes(p)) {
     return sendStatic(res, p.slice(1), "application/javascript; charset=utf-8");
   }
   if (req.method === "GET" && (p === "/favicon.png" || p === "/favicon.ico")) {
@@ -1337,6 +1338,10 @@ export const server = createServer(async (req, res) => {
   }
   if (req.method === "GET" && p === "/api/health") {
     return sendJson(res, { ok: true, pid: process.pid, port: PORT, ...MONITOR_IDENTITY });
+  }
+  if (p === "/api/phone" && (req.method === "GET" || req.method === "POST")) {
+    if (!verifyMutationAuth(req, res, { requireJson: req.method === "POST" })) return;
+    return sendJson(res, req.method === "GET" ? mobile.snapshot() : await mobile.change(await readJsonBody(req, 4096)));
   }
   if (req.method === "POST" && p === "/api/turn-git") {
     if (!verifyMutationAuth(req, res, { requireJson: true })) return;
@@ -1450,6 +1455,7 @@ export const server = createServer(async (req, res) => {
       objectFields(body, ["delegation", "title", "value", "location", "name", "initGit", "inPlace", "attachments", "start", "sessionId", "id", "clientMessageId", "type", "prompt", "targetId", "targetTurnId", "confirmed", "resume", "immediate", "queue", "approvalId", "decision", "answers", "retryOf", "retryTurnId", "choice", "questionTurnId", "customProviderId", "modelTier", "modelProfile", "fast", "taskMode", "isolation", "conflictPolicy", "taskIntent", "label", "roleLabel", "runId", "runTitle", "workflowStage", "permissionMode", "model", "effort", "readOnly", "fork"], "会话命令");
       const sessionId = body.sessionId || (p === "/api/queue/remove" ? undefined : body.id) || url.searchParams.get("id");
       const type = p === "/api/interrupt" ? "stop" : p === "/api/queue/remove" ? "queue-remove" : body.type || (body.resume ? "resume" : "send");
+      if (!allowsPhoneCommand(req, type)) return sendJson(res, { ok: false, code: "forbidden_command" }, 403);
       if (body.start) {
         const start = validateStartRequest({ ...body.start, sessionId, clientMessageId: body.clientMessageId });
         if (body.delegation) start.delegation = body.delegation;
@@ -1728,6 +1734,7 @@ export const server = createServer(async (req, res) => {
         if (!result.ok) return sendJson(res, result, 409);
       }
       const settings = writeSettings(patch);
+      mobile.saveSettings(settings);
       for (const entry of Object.values(hosts())) {
         const custom = settings.customProviders.find((p) => p.id === getSessionMeta(entry.sessionId)?.customProviderId);
         if (!settings.residentSessions.enabled || custom?.residentSession === false) hostControl(entry.sessionId, { type: "shutdown" });
@@ -1852,6 +1859,7 @@ export const server = createServer(async (req, res) => {
   }
 });
 
+const mobile = createMobileServer({ server, host: `${HOST}:${PORT}`, bridgeToken: BRIDGE_TOKEN, readJsonBody, sendJson });
 server.on("close", () => { void sessionSearch.close(); });
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
