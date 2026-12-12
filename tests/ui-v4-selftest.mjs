@@ -40,6 +40,7 @@ assert(!board.includes("一键分屏") && !board.includes("查看 diff") && !boa
 workers.forEach((worker) => { Object.assign(worker, { status: 'completed', questionInfo: null }); Object.assign(worker.collaborationTurns[0], { status: 'completed', completedAtMs: now + 100 }); });
 master.status = 'completed'; master.collaborationTurns = [{ turnId: 'master-turn', runId: 'v4-round', status: 'completed', startedAtMs: now - 5000, completedAtMs: now + 200 }];
 workers[2].userDecision = { questionTurnId: 'old-question', choice: '其它', text: 'Use 36px', atMs: now };
+ui.state.snapshot.runs = [{ runId: 'v4-round', masterSessionId: master.sessionId, title: 'Current', status: 'done', completedAtMs: now + 200, completedBy: 'master', sessionIds: workers.map((worker) => worker.sessionId) }];
 ui.renderHubBoard(master); board = $("hub-board").innerHTML;
 assert(!board.includes("用户已选择，已告知主会话") && !board.includes("Use 36px"));
 assert(!$("hub-board").querySelector('.vr-workspace.has-question') && !$("hub-board").querySelector('.hub-attention'));

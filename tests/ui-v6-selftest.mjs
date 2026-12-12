@@ -133,7 +133,7 @@ assert(!board.querySelector('.hub-attention'));
 assert(!board.querySelector('.vr-workspace.has-question'));
 await ui.handleHubAction({ dataset: { hubAction: "current-run" } });
 assert.equal(board.querySelectorAll('.vr-node').length, 8);
-// The old round returns before checking completion evidence for the next one.
+// The old task returns before the server reports the next one complete.
 for (const actor of rows) {
   actor.status = "completed";
   for (const turn of actor.collaborationTurns || []) if (["running", "waiting_input"].includes(turn.status)) Object.assign(turn, { status: "completed", completedAtMs: start + 150000 });
@@ -141,15 +141,16 @@ for (const actor of rows) {
 reused.collaborationTurns.at(-1).workflowStage = "verify";
 master.provider = "codex"; master.status = "completed";
 master.collaborationTurns = [{ turnId: "master-end", runId: "demand-2", startedAtMs: start + 199000, completedAtMs: start + 202000, status: "completed" }];
+ui.state.snapshot.runs = [{ runId: "demand-2", masterSessionId: master.sessionId, title: "下一项需求", status: "done", completedAtMs: start + 202000, completedBy: "delivered", sessionIds: [reused.sessionId] }];
 ui.state.hubDetails = {}; ui.renderHubBoard(master);
 assert(board.querySelector('.vr-end.complete') && board.querySelector('.vr-node.done'));
-assert(board.innerHTML.includes("全部结果已回收") && board.innerHTML.includes("--vr-master:var(--provider-codex"));
+assert(board.innerHTML.includes("结果已送达主会话") && board.innerHTML.includes("--vr-master:var(--provider-codex"));
 const legacy = { ...reused, sessionId: "legacy", activeTurnId: null, runId: "legacy-run",
   turns: [{ turnId: "native-other", status: "completed", finalMessage: "其它原生会话记录", steps: [] }],
   collaborationTurns: [{ turnId: "old", status: "completed", startedAtMs: start - 5000, completedAtMs: start - 4000, finalMessage: "旧步骤真实结果", steps: [] }] };
-ui.state.snapshot.sessions = [master, legacy]; ui.state.hubDetails = {}; fixture.setRows([master, legacy]);
+ui.state.snapshot.sessions = [master, legacy]; ui.state.snapshot.runs = []; ui.state.hubDetails = {}; fixture.setRows([master, legacy]);
 ui.renderHubBoard(master);
-assert(board.innerHTML.includes("旧记录 · 轮次按历史推断") && board.innerHTML.includes("未记录"));
+assert(board.querySelector('.hub-history-choice').querySelector('[data-task-status="done"]') && board.innerHTML.includes("未记录"));
 await ui.handleHubAction({ dataset: { hubAction: "view-turn", id: legacy.sessionId, turnId: "old" } }); await settle();
 assert.equal(ui.state.detailTurnId, "old"); assert(requests.some(item => item.path.includes('turnId=old')));
 assert($("detail-stream").children.some(node => node.innerHTML.includes("所选步骤的完整记录")));

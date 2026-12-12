@@ -20,6 +20,7 @@ const before = requests.filter((r) => r.path === "/api/sessions/command" && JSON
 await $("composer-form").emit("submit"); await settle();
 assert.equal(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length, before + 1); assert(!$("btn-composer-send").classList.contains("confirming")); assert.equal($("btn-composer-send").title, "发送"); assert.equal($("composer-input").value, "");
 const worker = { ...master, sessionId: "v8-worker", masterSessionId: master.sessionId, sessionRole: "worker" }; choose(worker);
+assert($("detail-composer").classList.contains("hidden")); ui.state.childTakeovers.add(worker.sessionId); ui.renderDetailView(worker);
 assert($("detail-meta").innerHTML.includes("→")); assert($("composer-key-hint").textContent.includes("结果不会同步到主会话")); assert(!$("composer-input").placeholder.includes("二次确认")); assert.equal($("btn-composer-send").title, "发送");
 $("composer-input").value = "子会话续接"; const previous = requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length;
 await $("composer-form").emit("submit"); await settle(); assert.equal(requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length, previous + 1); assert(!$("btn-composer-send").classList.contains("confirming"));

@@ -30,6 +30,7 @@ let browser, childId;
 try {
   browser = await startTestChrome(); const { evaluate, cdp, waitFor, pause } = browser;
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+    localStorage.setItem("clef.childTakeovers", JSON.stringify([${JSON.stringify(id)}]));
     window.__commands=[]; window.__holdSend=false; window.__holdStop=false;
     const fetchOriginal=window.fetch.bind(window);
     window.fetch=async(path,options={})=>{

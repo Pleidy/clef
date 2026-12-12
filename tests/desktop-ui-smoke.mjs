@@ -127,9 +127,9 @@ try {
   await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
   await waitForHubDraw("!document.getElementById('hub-board').classList.contains('hidden') && document.querySelectorAll('.vr-node').length===6");
   await waitFor("document.querySelectorAll('.vr-node.running').length===2 && document.querySelectorAll('.vr-current-anchor').length===2");
-  assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 2);
+  assert.equal(await evaluate("document.querySelectorAll('.master-row').length"), 3);
   assert(await evaluate("document.querySelector('#provider-filters [data-provider=antigravity]').textContent==='Antigravity' && document.querySelector('#provider-filters [data-provider=antigravity]').title==='Antigravity'"));
-  assert(await evaluate("(() => {const heads=[...document.querySelectorAll('#list-items > .list-section-head')];return heads.length===2 && heads[0].textContent.includes('· 1') && heads[1].textContent.includes('· 2');})()"));
+  assert(await evaluate("(() => {const heads=[...document.querySelectorAll('#list-items > .list-section-head')];return heads.length===2 && heads[0].textContent.trim()==='进行中' && heads[1].textContent.trim().startsWith('今天');})()"));
   // The three-group popup preserves full provider names and fits the sidebar.
   await evaluate("document.getElementById('btn-sidebar-filters').click();window.__filterButtons=[...document.getElementById('provider-filters').children]");
   for (const count of [1, 7, 16, 32]) {
@@ -174,8 +174,8 @@ try {
   assert(await evaluate("[...document.querySelectorAll('.vr-node-top')].every(node=>node.scrollWidth<=node.clientWidth+1)"), "provider identity and state must fit inside every step");
   assert(await evaluate("document.querySelectorAll('.vr-round-heading [data-workspace-view]').length===3 && !document.querySelector('[data-hub-action=auto-split]')"));
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
-  await waitFor("document.querySelectorAll('.live-pane').length===5 && [...document.querySelectorAll('.live-pane-stream')].every(n=>n.textContent.trim())");
-  assert(await evaluate("Boolean(document.querySelector('.live-workspace-heading [data-workspace-view=live].active')) && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===3 && !document.querySelector('.live-pane[data-status=queued]')"));
+  await waitFor("document.querySelectorAll('.live-pane').length===3 && [...document.querySelectorAll('.live-pane-stream')].every(n=>n.textContent.trim())");
+  assert(await evaluate("Boolean(document.querySelector('.live-workspace-heading [data-workspace-view=live].active')) && document.querySelectorAll('.live-pane[data-status=waiting_input]').length===1 && !document.querySelector('.live-pane[data-status=queued]')"));
   assert(await evaluate("document.querySelector('.live-pane .question-panel .question-choices') && document.querySelector('.live-pane [data-hub-action=resolve-waiting]')"));
   assert(await evaluate("[...document.querySelectorAll('.live-pane')].every(p=>p.querySelector('[data-hub-action=view-session]')) && !document.querySelector('[data-hub-action=maximize]')"));
   for (const [scheme, split, pane, border, head, divider] of [
@@ -185,7 +185,7 @@ try {
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     await waitFor(`getComputedStyle(document.querySelector('.live-pane')).backgroundColor === '${pane}'`);
     assert.deepEqual(await evaluate(`(() => {
-      const pane=getComputedStyle(document.querySelector('.live-pane')), head=getComputedStyle(document.querySelector('.live-pane-head'));
+      const pane=getComputedStyle(document.querySelector('.live-pane[data-status=running]')), head=getComputedStyle(document.querySelector('.live-pane-head'));
       return [getComputedStyle(document.getElementById('live-workspace')).backgroundColor,pane.backgroundColor,pane.borderTopColor,pane.borderTopWidth,head.backgroundColor,head.borderBottomColor];
     })()`), [split, pane, border, "1px", head, divider], `${scheme}: live pane surfaces and borders`);
   }
@@ -308,7 +308,7 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('#live-grid .live-pane').length"), 0, "changing workspaces clears previous panes");
   await evaluate("document.querySelector('[data-workspace-view=live]').click()");
   await waitFor("!document.getElementById('live-empty').classList.contains('hidden')");
-  assert(await evaluate("document.querySelector('.live-view-label').textContent==='实时会话' && document.getElementById('live-empty').textContent.includes('当前没有进行中的会话')"));
+  assert(await evaluate("document.querySelector('.live-view-label').textContent==='实时会话' && document.getElementById('live-empty').textContent.includes('当前任务没有实时会话')"));
   await evaluate(`window.__agentBridgeSelect('${masterId}')`);
   await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
   await waitFor("Boolean(document.querySelector('.vr-main[data-hub-action=view-session]'))");
@@ -331,7 +331,7 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__nativeCalls=[]; window.webkit={messageHandlers:{agentBridge:{postMessage:async (body)=>{window.__nativeCalls.push(body); if(body.action==='pickDirectory') return '/private/tmp'; if(body.action==='getLaunchAtLogin')return {enabled:false};return true;}}}};` });
   await cdp("Page.reload");
   await waitFor("Boolean(document.querySelector('[data-source=all]')) && typeof window.__agentBridgeSelect === 'function'");
-  await waitFor("window.__nativeCalls?.some(c=>c.action==='updateBadge') && document.querySelectorAll('.master-row').length===2");
+  await waitFor("window.__nativeCalls?.some(c=>c.action==='updateBadge') && document.querySelectorAll('.master-row').length===3");
   await evaluate("document.querySelector('#detail-workspace-tabs [data-workspace-view=hub]').click()");
   await waitForHubDraw();
   await evaluate("document.querySelector('.vr-main[data-hub-action=view-session]').click()");
@@ -392,10 +392,11 @@ try {
   for (const seed of seeds.filter(item => item.masterSessionId !== secondMasterId && item.sessionId !== secondMasterId && item.sessionId !== 'v5-sidebar-row').sort((a, b) => Number(a.sessionId === masterId) - Number(b.sessionId === masterId))) {
     store.writeLiveState(seed.sessionId, { ...store.readLiveState(seed.sessionId), status: "completed", questionInfo: null, pid: null, completedAtMs: Date.now(), updatedAtMs: Date.now(), currentStep: { kind: "done", label: "已完成" } });
     store.appendEvent(seed.sessionId, { type: "turn_complete", turnId: "turn", status: "completed", durationMs: 1000, finalMessage: "本轮已完成", questionInfo: null });
+    if (seed.sessionId !== masterId) store.appendEvent(seed.sessionId, { type: "turn.result_delivered", turnId: "turn" });
   }
   await evaluate(`document.getElementById('btn-close-settings').click();window.__agentBridgeSelect('${masterId}');document.querySelector('[data-workspace-view=hub]').click()`);
   await waitForHubDraw("!document.querySelector('.hub-attention') && document.querySelector('.vr-end.complete')");
-  assert(await evaluate("!document.querySelector('.hub-global-stats,.hub-stage-progress,.hub-result-summary,#hub-board .question-decision-receipt') && getComputedStyle(document.querySelector('.vr-round-heading h2')).fontSize==='17px' && !document.querySelector('.vr-workspace.has-question') && Math.abs(document.querySelector('.vr-workspace').getBoundingClientRect().width-document.querySelector('.vr-canvas').getBoundingClientRect().width)<2 && Boolean(document.querySelector('.vr-boundary-path').getAttribute('d'))"));
+  assert(await evaluate("!document.querySelector('.hub-global-stats,.hub-stage-progress,.hub-result-summary,#hub-board .question-decision-receipt') && getComputedStyle(document.querySelector('.vr-round-heading h2')).fontSize==='17px' && !document.querySelector('.vr-workspace.has-question') && Math.abs(document.querySelector('.vr-canvas').parentElement.clientWidth-document.querySelector('.vr-canvas').getBoundingClientRect().width)<2 && Boolean(document.querySelector('.vr-boundary-path').getAttribute('d'))"));
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await waitForHubDraw();
   for (const scheme of ["light", "dark"]) {
@@ -411,6 +412,7 @@ try {
     store.appendEvent(id, { type: 'turn_start', turnId: 'single-turn', provider: 'codex', runId: 'single-v6', label: '核对完整验收结论', workflowStage: 'verify' });
     store.appendEvent(id, { type: 'turn_complete', turnId: 'single-turn', status: 'completed', finalMessage: '已确认全部结果' });
   }
+  store.appendEvent(singleTask, { type: "turn.result_delivered", turnId: "single-turn" });
   await evaluate(`window.__agentBridgeSelect('${secondMasterId}');document.querySelector('[data-workspace-view=hub]').click()`);
   await waitForHubDraw("document.querySelector('.vr-canvas .vr-end.complete') && document.querySelectorAll('.vr-canvas .vr-node').length===1");
   assert(await evaluate("document.querySelectorAll('.vr-canvas .vr-node').length===1 && document.querySelector('.vr-stage').getBoundingClientRect().height===255 && !document.querySelector('.hub-attention') && !document.querySelector('.hub-history')"));

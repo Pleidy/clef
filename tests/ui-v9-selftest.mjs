@@ -35,7 +35,7 @@ for (const mode of ["new", "resume", "fork"]) {
 const { server } = await import("../monitor/server.mjs");
 await new Promise((r) => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
-const out = fileURLToPath(new URL("../docs/design/ui-v9/implementation/", import.meta.url)); mkdirSync(out, { recursive: true });
+const out = process.env.CLEF_SMOKE_ISOLATED_HOME === "1" ? join(root, "screenshots") : fileURLToPath(new URL("../docs/design/ui-v9/implementation/", import.meta.url)); mkdirSync(out, { recursive: true });
 let browser;
 try {
   browser = await startTestChrome(); const { cdp, evaluate, waitFor, pause } = browser;
@@ -108,7 +108,7 @@ try {
   assert.equal(await evaluate("new URLSearchParams(location.search).get('review')"), "v9");
   await snapshot("01-master-chat");
   // A changed list signature must preserve the actual title node and selected text.
-  await evaluate(`(()=>{const title=document.querySelector('#list-items [data-master-id="${masterId}"] .row-title');window.__v9Title=title;const range=document.createRange();range.selectNodeContents(title);getSelection().removeAllRanges();getSelection().addRange(range);window.__v9Selection=getSelection().toString();})()`);
+  await evaluate(`(()=>{const title=document.querySelector('#list-items .session-row[data-id="${masterId}"] .row-title');window.__v9Title=title;const range=document.createRange();range.selectNodeContents(title);getSelection().removeAllRanges();getSelection().addRange(range);window.__v9Selection=getSelection().toString();})()`);
   store.upsertSessionMeta(masterId, { usage: { input: 20010, output: 4600, total: 24610, cacheRead: 16400 }, updatedAtMs: Date.now() });
   await click("#btn-list-refresh"); await pause(250);
   assert(await evaluate("window.__v9Title.isConnected && document.querySelector('#list-items .is-selected .row-title')===window.__v9Title && getSelection().toString()===window.__v9Selection"));
@@ -369,7 +369,7 @@ try {
   await snapshot("10-sidebar-history-light");
   await click('[data-action="toggle-history-view"]');
   assert(await evaluate("localStorage.getItem('clef.historyView')==='compact' && document.querySelectorAll('#list-items .history-compact-row').length===6"));
-  assert(await evaluate(`!document.querySelector(${JSON.stringify(historyRow)}).querySelector('.row-bottom,.status-dot,.row-state') && document.querySelector(${JSON.stringify(currentRow)}).querySelector('.row-bottom') && document.querySelector(${JSON.stringify(historyRow)}).getBoundingClientRect().height<document.querySelector(${JSON.stringify(currentRow)}).getBoundingClientRect().height`));
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(historyRow)}).querySelector('.row-bottom') && document.querySelector(${JSON.stringify(historyRow)}).querySelector('.task-status[aria-label="已完成"]') && document.querySelector(${JSON.stringify(currentRow)}).querySelector('.row-bottom') && document.querySelector(${JSON.stringify(historyRow)}).getBoundingClientRect().height<document.querySelector(${JSON.stringify(currentRow)}).getBoundingClientRect().height`));
   await hover(historyRow);
   assert(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(deleteButton)}).closest('.row-hover-actions')).display!=='none'`));
   await click(`${historyRow} .row-title`);

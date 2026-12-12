@@ -22,7 +22,7 @@ const until = async (fn, label) => { const end = Date.now() + 30000; while (Date
 const start = (provider, prompt, extra = {}) => runner.startWorkerSession({ provider, prompt, cwd: work, role: "master", taskIntent: "analysis", ...extra });
 const initial = await start("pi", "WRITE files"); assert(initial.ok, initial.error);
 await until(() => store.readLiveState(initial.sessionId)?.status === "completed", "first files");
-const id = initial.sessionId, out = join(store.APP_ROOT, "docs/design/chat-coverage"); mkdirSync(out, { recursive: true });
+const id = initial.sessionId, out = process.env.CLEF_SMOKE_ISOLATED_HOME === "1" ? root : join(store.APP_ROOT, "docs/design/chat-coverage"); mkdirSync(out, { recursive: true });
 let browser;
 try {
   browser = await startTestChrome(); const { cdp, evaluate, waitFor, pause } = browser;
@@ -67,11 +67,13 @@ try {
   await waitFor("document.querySelectorAll('#detail-stream .turn-group').length===2");
   await waitFor("document.querySelector('.turn-group:last-child .turn-diff > summary')");
   await click('.turn-group:last-child .turn-diff > summary');
-  await waitFor("document.querySelector('.turn-group:last-child .file-diff .diff-show-all')");
-  await click('.turn-group:last-child .file-diff > summary');
-  assert.equal(await evaluate("document.querySelectorAll('.turn-group:last-child .file-diff:first-child .diff-line').length"), 80);
-  await click('.turn-group:last-child .diff-show-all');
-  await waitFor("document.querySelectorAll('.turn-group:last-child .file-diff:first-child .diff-line').length>80");
+  const longDiff = '.turn-group:last-child .file-diff:has(.diff-show-all)';
+  await waitFor(`document.querySelector('${longDiff}')`);
+  await click(`${longDiff} > summary`);
+  const diffLines = `document.querySelectorAll('${longDiff} .diff-line').length`;
+  assert.equal(await evaluate(diffLines), 80);
+  await click(`${longDiff} .diff-show-all`);
+  await waitFor(`${diffLines}>80`);
   assert(await evaluate("document.querySelector('.turn-group:last-child .turn-diff').open&&document.querySelector('.turn-group:last-child .file-diff').open"));
   await click('.turn-group:last-child .turn-diff > summary');
   await click('.turn-actions [data-feature=fork]');
@@ -82,8 +84,7 @@ try {
   await open(id);
   await input('/co'); await waitFor("document.querySelector('#composer-commands [data-command-completion=compact]')");
   await evaluate("document.getElementById('composer-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
-  assert.equal(await evaluate("document.getElementById('composer-input').value"), '/compact');
-  await evaluate("document.getElementById('composer-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+  assert.equal(await evaluate("document.getElementById('composer-input').value"), "");
   await until(() => store.readSessionCommands(id).compactions?.length === 1, "UI compact done");
   await waitFor("document.querySelectorAll('#detail-stream .context-boundary').length===1");
   assert(!await evaluate("[...document.querySelectorAll('#detail-stream .msg-user')].some(n=>n.textContent.trim()==='/compact')"));
@@ -98,7 +99,7 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('#detail-stream [data-feature=fork]').length"), 0);
   await click('[data-action="toggle-meta-more"]');
   assert.equal(await evaluate("document.querySelectorAll('.meta-more-menu [data-feature=compact]').length"), 0);
-  await input('/'); assert(await evaluate("document.getElementById('composer-commands').classList.contains('hidden')"));
+  await input('/'); assert(await evaluate("document.querySelector('#composer-commands [data-command-completion=model]')&&!document.querySelector('#composer-commands [data-command-completion=compact]')&&!document.querySelector('#composer-commands [data-command-completion=fork]')"));
   await input('APPROVE git init'); await click('#btn-composer-send');
   await waitFor("document.querySelectorAll('#composer-approvals [data-action=resolve-approval]').length===4");
   await click('#composer-approvals [data-decision=deny]');

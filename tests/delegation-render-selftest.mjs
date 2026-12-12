@@ -47,7 +47,9 @@ const elevation = (await buildSingleDetail(parentId)).session;
 const responses = Object.fromEntries(await Promise.all(["/api/providers", "/api/settings", "/api/models", "/api/bridge-info", "/api/integrations", "/api/health"].map(async p => [p, await get(p)])));
 responses["/api/sessions"] = buildSessionsList({ source: "bridge" });
 responses["/api/project-info"] = { name: "原创项目", cwd: root, root };
-const out = join(store.APP_ROOT, "docs/design/delegation-p2"), src = join(out, "src");
+responses["/api/project-files"] = { files: [] };
+const design = process.env.CLEF_SMOKE_ISOLATED_HOME === "1" ? root : join(store.APP_ROOT, "docs/design");
+const out = join(design, "delegation-p2"), src = join(out, "src");
 mkdirSync(src, { recursive: true });
 const bootstrap = `
   window.__replay={responses:${JSON.stringify(responses)},empty:${JSON.stringify(empty)},result:${JSON.stringify(result)},elevation:${JSON.stringify(elevation)},commands:[]};
@@ -72,6 +74,12 @@ const script = text => `<script>${text.replaceAll("</script", "<\\/script")}</sc
 const logo = `data:image/png;base64,${readFileSync(join(store.APP_ROOT, "monitor/favicon.png")).toString("base64")}`;
 const html = readFileSync(join(store.APP_ROOT, "monitor/index.html"), "utf8")
   .replace('<link rel="stylesheet" href="/styles.css" />', `<style>${readFileSync(join(store.APP_ROOT, "monitor/styles.css"), "utf8")}</style>`)
+  .replace('<link rel="stylesheet" href="/composer-menus.css" />', `<style>${readFileSync(join(store.APP_ROOT, "monitor/composer-menus.css"), "utf8")}</style>`)
+  .replace('<link rel="stylesheet" href="/turn-content.css" />', `<style>${readFileSync(join(store.APP_ROOT, "monitor/turn-content.css"), "utf8")}</style>`)
+  .replace('<script src="/vendor/prism.min.js" data-manual></script>', () => script(readFileSync(join(store.APP_ROOT, "monitor/vendor/prism.min.js"), "utf8")).replace("<script>", "<script data-manual>"))
+  .replace('<script src="/turn-content.js"></script>', () => script(readFileSync(join(store.APP_ROOT, "monitor/turn-content.js"), "utf8")))
+  .replace('<script src="/composer-menus.js"></script>', () => script(readFileSync(join(store.APP_ROOT, "monitor/composer-menus.js"), "utf8")))
+  .replace('<script src="/attachments.js"></script>', () => script(readFileSync(join(store.APP_ROOT, "monitor/attachments.js"), "utf8")))
   .replaceAll('"/favicon.png"', JSON.stringify(logo))
   .replace('<script src="/app.js"></script>', script(bootstrap) + script(readFileSync(join(store.APP_ROOT, "monitor/app.js"), "utf8")));
 const page = join(src, "render-replay.html");
@@ -99,7 +107,7 @@ try {
       const file = `${name}-${width === 390 ? "narrow" : theme}.png`;
       writeFileSync(join(out, file), Buffer.from(png.data, "base64")); screenshots.push(file);
       if (name === "delegation-elevation") {
-        const previous = join(store.APP_ROOT, "docs/design/delegation-p3");
+        const previous = join(design, "delegation-p3");
         mkdirSync(previous, { recursive: true });
         writeFileSync(join(previous, file), Buffer.from(png.data, "base64"));
       }
@@ -109,7 +117,8 @@ try {
   await waitFor("document.querySelectorAll('#delegation-mention-menu [role=option]').length===7");
   await capture("composer-mention");
   await key("composer-input", "ArrowDown"); await key("composer-input", "Tab");
-  assert.equal(await evaluate("document.getElementById('composer-input').value"), "@claude ");
+  assert.equal(await evaluate("document.querySelector('#composer-references .is-route .composer-reference-label').textContent"), "@Claude Code");
+  await evaluate("document.querySelector('#composer-references [data-remove-reference]').click()");
   await input("composer-input", "@opencode 写一个 hello2.txt");
   assert.equal(await evaluate("document.getElementById('btn-composer-send').dataset.command"), "delegate");
   await evaluate("document.getElementById('composer-form').requestSubmit()");
@@ -122,11 +131,12 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
   await evaluate("document.getElementById('btn-new-session').click()");
   await waitFor("!document.getElementById('detail-new-chat').classList.contains('hidden')");
-  await input("new-prompt", "@oc");
+  await input("new-prompt", "@ocg");
   await waitFor("document.querySelectorAll('#delegation-mention-menu [role=option]').length===1");
   await capture("new-chat-mention");
   await key("new-prompt", "Enter");
-  assert.equal(await evaluate("document.getElementById('new-prompt').value"), "@ocgo ");
+  assert.equal(await evaluate("document.querySelector('#new-references .is-route .composer-reference-label').textContent"), "@ocgo");
+  assert.equal(await evaluate("document.getElementById('new-prompt').value"), "");
   console.log("PASS P2 local-page new-chat picker: enabled proxy, Enter selects instead of submitting, light/dark/narrow screenshots");
   await evaluate("document.getElementById('btn-close-new-session').click();window.__publish(window.__replay.elevation)");
   await waitFor("document.querySelector('#composer-approvals .approval-card')");

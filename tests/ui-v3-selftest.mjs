@@ -76,9 +76,9 @@ await listeners.keydown({ key: "Escape", target: new Element() });
 assert($("sidebar-filter-menu").classList.contains("hidden"));
 storage.set("clef.sidebarFilters", JSON.stringify({ source: "native", provider: "claude", status: "history", search: "never restore" }));
 boot("", 1300, { persist: true }); await settle(); ui = fixture.ui;
-assert.equal(ui.state.source, "native"); assert.equal(ui.state.provider, "claude"); assert.equal(ui.state.statusFilter, "history"); assert.equal(ui.state.search, "");
+assert.equal(ui.state.source, "native"); assert.equal(ui.state.provider, "claude"); assert.equal(ui.state.statusFilter, "done"); assert.equal(ui.state.search, "");
 boot("?source=bridge&provider=pi&status=active&masterSessionId=scope-fixture", 1300, { persist: true }); await settle(); ui = fixture.ui;
-assert.equal(ui.state.source, "bridge"); assert.equal(ui.state.provider, "pi"); assert.equal(ui.state.statusFilter, "active");
+assert.equal(ui.state.source, "bridge"); assert.equal(ui.state.provider, "pi"); assert.equal(ui.state.statusFilter, "running");
 assert.equal(ui.state.masterSessionId, "scope-fixture");
 assert(groups.provider.some((button) => button.dataset.provider === "pi"), "disabled historical drivers remain filterable");
 console.log("PASS UI v3 sidebar filters: defaults, URL priority including disabled historical drivers, local persistence without search, reset and Escape; master scope remains independent");
@@ -157,18 +157,23 @@ const hubMaster = { ...row, sessionId: 'stages-master', masterSessionId: 'stages
 const executed = { ...row, sessionId: 'stage-task', masterSessionId: hubMaster.sessionId, rootSessionId: 'stage-task', depth: 1, runId: 'round-1', workflowStage: 'execute', createdAtMs: completedAtMs - 1000, completedAtMs, updatedAtMs: completedAtMs,
   activeTurnId: 'child-1', collaborationTurns: [{ turnId: 'child-1', provider: 'codex', runId: 'round-1', workflowStage: 'execute', status: 'completed', startedAtMs: completedAtMs - 1000, completedAtMs }] };
 const roundFor = (master, child) => ui.collaborationRuns([master, child])[0];
+const record = { runId: executed.runId, masterSessionId: hubMaster.sessionId, title: '构建任务', sessionIds: [executed.sessionId], status: 'done', completedAtMs, completedBy: 'delivered' };
+ui.state.snapshot.runs = [record];
 const completed = ui.renderHubRun(roundFor(hubMaster, executed), [hubMaster, executed], hubMaster);
-assert(completed.includes('vr-end complete') && completed.includes('全部结果已回收'));
+assert(completed.includes('vr-end complete') && completed.includes('结果已送达主会话'));
 assert.equal((completed.match(/data-flow-session=/g) || []).length, 1, 'no fabricated design/review child steps');
+ui.state.snapshot.runs = [{ ...record, status: 'running', completedAtMs: null, completedBy: null }];
 for (const status of ['running', 'queued', 'waiting_input']) {
   const active = { ...executed, status, collaborationTurns: [{ ...executed.collaborationTurns[0], status, completedAtMs: 0 }] };
   const markup = ui.renderHubRun(roundFor(hubMaster, active), [hubMaster, active], hubMaster);
-  assert(markup.includes('vr-end future') && !markup.includes('全部结果已回收'));
+  assert(markup.includes('vr-end future') && !markup.includes('任务收尾'));
 }
 const busyMaster = { ...hubMaster, status: 'running', collaborationTurns: [{ ...hubMaster.collaborationTurns[0], status: 'running', completedAtMs: 0 }] };
-assert(!ui.renderHubRun(roundFor(busyMaster, executed), [busyMaster, executed], busyMaster).includes('vr-end complete'));
-assert(!ui.renderHubRun(ui.collaborationRuns([executed])[0], [executed]).includes('vr-end complete'), 'external master completion cannot be invented');
-console.log('PASS question stages: actual master completion evidence; active child/master and external master remain pending; no fabricated design/review steps');
+assert(!ui.renderHubRun(roundFor(hubMaster, executed), [hubMaster, executed], hubMaster).includes('vr-end complete'));
+ui.state.snapshot.runs = [record];
+assert(ui.renderHubRun(roundFor(busyMaster, executed), [busyMaster, executed], busyMaster).includes('vr-end complete'));
+assert(ui.renderHubRun(ui.collaborationRuns([executed])[0], [executed]).includes('vr-end complete'));
+console.log('PASS task stages: completion comes from the server even when the master is busy or external; no fabricated design/review steps');
 
 const waitingQuestion = { ...executed, status: "waiting_input", activeTurnId: "question-ui-turn", questionInfo: { riskLevel: "normal", question: "如何继续？", options: ["保留布局", "重新设计"] },
   collaborationTurns: [{ ...executed.collaborationTurns[0], turnId: "question-ui-turn", status: "waiting_input", completedAtMs: 0 }] };

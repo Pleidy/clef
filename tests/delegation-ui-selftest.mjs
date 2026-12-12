@@ -41,7 +41,7 @@ const parentId = "p2-ui-parent";
 store.upsertSessionMeta(parentId, { provider: "codex", cwd: work, title: "原创委派主会话", sessionRole: "master", masterSessionId: parentId, rootSessionId: parentId, masterCaller: "desktop", status: "completed", permissionMode: "ask" });
 const { server } = await import("../monitor/server.mjs");
 await new Promise(resolve => server.listen(Number(process.env.AGENT_BRIDGE_PORT), "127.0.0.1", resolve));
-const out = join(store.APP_ROOT, "docs/design/delegation-p2");
+const out = process.env.CLEF_SMOKE_ISOLATED_HOME === "1" ? root : join(store.APP_ROOT, "docs/design/delegation-p2");
 mkdirSync(out, { recursive: true });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (fn, label) => {
@@ -105,7 +105,8 @@ try {
   await key("composer-input", "ArrowDown");
   assert.equal(await evaluate("document.querySelector('#delegation-mention-menu [aria-selected=true]').id"), "mention-option-1");
   await key("composer-input", "Tab");
-  assert.equal(await evaluate("document.getElementById('composer-input').value"), "@claude ");
+  assert.equal(await evaluate("document.querySelector('#composer-references .is-route .composer-reference-label').textContent"), "@Claude Code");
+  assert.equal(await evaluate("document.getElementById('composer-input').value"), "");
   assert(await evaluate("document.getElementById('delegation-mention-menu').classList.contains('hidden')"));
   await input("composer-input", "@");
   await shots("composer-mention");
@@ -113,6 +114,7 @@ try {
   assert(await evaluate("document.getElementById('delegation-mention-menu').classList.contains('hidden')&&window.__p2Commands.every(c=>c.type!=='stop')"));
   console.log("PASS P2 composer picker: enabled targets/proxy once, disabled/direct excluded, arrows/Tab/Esc and themed narrow viewport");
 
+  await click("#composer-references [data-remove-reference]");
   await input("composer-input", "@opencode 写一个 hello2.txt");
   assert.equal(await evaluate("document.getElementById('btn-composer-send').dataset.command"), "delegate");
   const optimistic = await evaluate("(()=>{document.getElementById('composer-form').requestSubmit();return Boolean(document.querySelector('#detail-stream .delegation-card'))&&!document.querySelector('#detail-stream .turn-active')})()");
@@ -143,12 +145,13 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
   await click("#btn-new-session");
   await waitFor("!document.getElementById('detail-new-chat').classList.contains('hidden')");
-  await input("new-prompt", "@oc");
+  await input("new-prompt", "@ocg");
   await waitFor("document.querySelectorAll('#delegation-mention-menu [role=option]').length===1");
   await shots("new-chat-mention");
   await key("new-prompt", "Enter");
-  assert.equal(await evaluate("document.getElementById('new-prompt').value"), "@ocgo ");
-  await input("new-prompt", "@ocgo 写一条原创便签");
+  assert.equal(await evaluate("document.querySelector('#new-references .is-route .composer-reference-label').textContent"), "@ocgo");
+  assert.equal(await evaluate("document.getElementById('new-prompt').value"), "");
+  await input("new-prompt", "写一条原创便签");
   await click("#btn-start-session");
   await waitFor("document.querySelector('#detail-stream .delegation-summary')");
   const newId = await evaluate("new URL(location.href).searchParams.get('sessionId')");

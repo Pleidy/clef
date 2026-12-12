@@ -205,7 +205,7 @@ console.log("PASS v7 resize: stable scrollbar gutter, board/current-viewport obs
 boot("", 1300, { resizeObserver: Observer }); await settle(); ui = fixture.ui;
 const liveRows = [master, child("wait-old", "waiting_input", now - 6000), child("run-2", "running", now - 2000), child("run-1", "running", now - 3000),
   child("start", "starting", now - 1000), child("stop", "interrupting", now), child("queue", "queued"), child("done", "completed")];
-liveRows[1].runId = "old-round"; liveRows[1].questionInfo = { riskLevel: "normal", question: "如何继续？", options: ["继续", "调整"] };
+liveRows[1].questionInfo = { riskLevel: "normal", question: "如何继续？", options: ["继续", "调整"] };
 fixture.setRows(liveRows); Object.assign(ui.state, { snapshot: { sessions: liveRows }, selectedId: master.sessionId, viewMode: "hub", canvas: "detail" });
 assert.deepEqual(Array.from(ui.liveSessions(), row => row.sessionId), ["wait-old", "run-1", "run-2", "start", "stop"]);
 await ui.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
@@ -231,31 +231,42 @@ fixture.setPaneUnchanged(waitingPane.sessionId,false); answer.blur();
 const firstActor=waitingPane.element.querySelector(".pane-tag").textContent;
 master.sessionRole="worker"; ui.renderLiveWorkspace();
 assert.equal(waitingPane.element.querySelector(".pane-tag").textContent,firstActor); assert.equal(firstActor,"A·T1"); master.sessionRole="master";
-for (const count of [1, 2, 3, 4, 5, 8]) for (const width of [540, 700, 1000, 1600]) assert.equal(ui.liveColumnCount(count, width), Math.min(count === 1 ? 1 : count <= 4 ? 2 : 3, Math.floor(width / 320)));
-// Exercise the renderer, not just the column-count helper, at each width boundary.
-const liveGrid = $("live-grid"), liveWorkspace = $("live-workspace"), liveObserver = observers.at(-1);
-for (const [width, columns] of [[300, 1], [540, 1], [639, 1], [640, 2], [700, 2], [959, 2], [960, 3], [1058, 3]]) {
-  liveGrid.clientWidth = width; liveWorkspace.clientWidth = 1600;
-  ui.renderLiveWorkspace(); assert.equal(liveGrid.style["--live-columns"], String(columns));
+const liveGrid = $("live-grid"), liveRegion = $("live-region"), liveWorkspace = $("live-workspace"), liveObserver = observers.at(-1);
+for (const [width, columns] of [[300, 1], [540, 1], [832, 2], [1132, 2], [1350, 3], [1800, 4]]) {
+  liveRegion.clientWidth = width;
+  liveObserver.callback([{ target: liveWorkspace, contentRect: { width: width + 28, height: 500 } }]);
+  assert.equal(liveRegion.style["--live-columns"], String(columns));
 }
-liveGrid.clientWidth = 0; liveWorkspace.clientWidth = 700;
-ui.renderLiveWorkspace(); assert.equal(liveGrid.style["--live-columns"], "2", "initial hidden grid uses workspace width");
-for (const [width, columns] of [[620, 1], [800, 2], [1100, 3]]) {
-  liveGrid.clientWidth = liveWorkspace.clientWidth = width;
-  liveObserver.callback([{ target: liveWorkspace, contentRect: { width, height: 500 } }]);
-  assert.equal(liveGrid.style["--live-columns"], String(columns), "workspace width changes update columns");
-}
-liveGrid.style.setProperty("--live-columns", "2");
-liveObserver.callback([{ target: liveWorkspace, contentRect: { width: 1100, height: 600 } }]);
-assert.equal(liveGrid.style["--live-columns"], "2", "height-only observer events do not update columns");
-liveGrid.clientWidth = 550; windowListeners.resize(); assert.equal(liveGrid.style["--live-columns"], "1");
-ui.state.viewMode = "hub"; liveGrid.clientWidth = 1100; windowListeners.resize(); assert.equal(liveGrid.style["--live-columns"], "1");
-liveObserver.callback([{ target: liveWorkspace, contentRect: { width: 1200, height: 600 } }]);
-assert.equal(liveGrid.style["--live-columns"], "1", "hidden live view does not relayout");
-ui.state.viewMode = "live"; windowListeners.resize(); assert.equal(liveGrid.style["--live-columns"], "3");
-assert.match(css, /grid-template-columns:repeat\(var\(--live-columns\),minmax\(0,1fr\)\)/, "narrow columns shrink within the grid instead of forcing horizontal scroll");
-assert(!css.includes("repeat(min(2,var(--live-columns))"));
-assert.match(css, /grid-auto-rows:minmax\(320px,46vh\)/);
+assert.equal(ui.liveColumnCount(1, 1600), 1);
+ui.state.viewMode = "hub"; liveRegion.clientWidth = 420; windowListeners.resize();
+assert.equal(liveRegion.style["--live-columns"], "4", "hidden live view does not relayout");
+ui.state.viewMode = "live"; windowListeners.resize(); assert.equal(liveRegion.style["--live-columns"], "1");
+assert.match(css, /\.live-region\s*\{[^}]*overflow-x:auto;[^}]*scroll-snap-type:x mandatory/);
+assert.match(css, /\.live-pane\s*\{[^}]*clamp\(420px,[^}]*480px[^}]*scroll-snap-align:center/);
+assert.match(css, /\.live-pane-scroll\s*\{[^}]*overflow-y:auto;[^}]*overscroll-behavior-y:contain/);
+assert(ui.state.livePanes.every(p => p.element.querySelector(".live-group-heading").querySelector("h3").textContent));
+ui.state.livePanes.forEach(({element}, i) => { element.clientWidth = 420; element.offsetLeft = i * 432; });
+liveRegion.scrollWidth = 5 * 432 - 12; liveRegion.scrollLeft = 0; liveRegion.listeners.scroll();
+assert.equal($("live-position").textContent, "1 / 5"); assert($("live-prev").disabled);
+liveRegion.listeners.wheel({ deltaY: 90, deltaX: 0, preventDefault() { assert.fail("vertical wheel must reach the output"); } });
+liveRegion.listeners.wheel({ deltaY: 0, deltaX: 100, preventDefault() { assert.fail("native trackpad scrolling must remain enabled"); } });
+let shifted = false;
+liveRegion.listeners.wheel({ shiftKey: true, deltaY: 90, deltaX: 0, preventDefault() { shifted = true; } });
+assert(shifted && runningPane.element.scrolled);
+liveRegion.scrollLeft = 4 * 432; liveRegion.listeners.scroll();
+assert.equal($("live-position").textContent, "5 / 5"); assert($("live-next").disabled);
+await $("live-prev").emit("click"); assert(ui.state.livePanes[3].element.scrolled);
+liveRegion.scrollLeft = 0; liveRegion.scrollWidth = 420; liveRegion.listeners.scroll();
+assert($("live-nav").classList.contains("hidden"));
+const loading = ui.makePane("run-1");
+loading.element = runningPane.element;
+const summaryRow = liveRows.find(row => row.sessionId === loading.sessionId), originalTurns = summaryRow.turns;
+delete summaryRow.turns; summaryRow.lastPreview = "最新进度";
+ui.renderPane(loading);
+assert(loading.element.querySelector(".live-pane-stream").children[0].innerHTML.includes("最新进度<small>正在加载会话详情…"));
+summaryRow.turns = originalTurns; loading.session = summaryRow;
+ui.renderPane(loading);
+assert(!loading.element.querySelector(".live-pane-stream").children.some(node => node.dataset.blockKey === "loading"));
 const nativeInsert=liveGrid.insertBefore.bind(liveGrid);
 liveGrid.insertBefore=(element,before)=>{nativeInsert(element,before);element.querySelector(".live-pane-scroll").scrollTop=0;};
 for(const follow of [false,true]) {
@@ -275,13 +286,47 @@ liveRows.find(row => row.sessionId === "run-2").status = "completed"; await ui.p
 assert(!ui.state.livePanes.some(p => p.sessionId === "run-2"), "detail status removes the pane immediately");
 assert(requests.filter(r => r.path.startsWith("/api/sessions?")).at(-1).path.includes("etag="));
 for (const row of liveRows) if (row !== master && row.status !== "queued") row.status = "completed";
-await ui.poll(); assert.equal(ui.state.livePanes.length, 0); assert(!$("live-empty").classList.contains("hidden")); assert($("live-queue-note").textContent.includes("另有 1 个任务排队中"));
+await ui.poll(); assert.equal(ui.state.livePanes.length, 0); assert(!$("live-empty").classList.contains("hidden")); assert.equal($("live-empty-title").textContent, "当前任务没有实时会话");
 const other = { ...master, sessionId: "other-master", masterSessionId: "other-master" }; liveRows.push(other, { ...child("other-live", "running"), masterSessionId: other.sessionId });
+liveRows.push(
+  { ...master, sessionId: "external-master", masterSessionId: "external-master", external: true },
+  { ...master, sessionId: "native-live", masterSessionId: "", source: "native", readonlyNative: true },
+);
 await ui.pollList(true); ui.selectSessionGroup(other.sessionId); assert.equal(ui.state.livePanes.length, 0); assert.equal($("live-grid").children.length, 0);
+assert.equal($("global-live-label").textContent, "实时 · 3", "global live counts both running platform masters and the child, excluding running external and native records");
 await ui.handleHubAction({ dataset: { workspaceView: "live" } }); assert.deepEqual(Array.from(ui.state.livePanes, p => p.sessionId), ["other-live"]);
 ui.selectSession("other-live"); await settle(); assert(!html.includes('id="workspace-toolbar"') && $("detail-workspace-tabs").querySelector('[data-workspace-view="hub"]'));
 assert(!html.includes('data-workspace-view="single"') && !html.includes('data-workspace-view="split"'));
-console.log("PASS v7 live: automatic list polling/add/remove, waiting-first ordering across rounds, master/queue exclusions, responsive columns, question actions, unchanged-etag folds and workspace cleanup");
+console.log("PASS v7 live: automatic list polling/add/remove, waiting-first ordering within the task, master/queue exclusions, horizontal pane navigation, loading and question actions, unchanged-etag folds and workspace cleanup");
+
+const cacheRows = ["stream", "hub", "detail", "cold"].map((id, index) => ({
+  ...child(id, "running", now + index), masterSessionId: "", title: id,
+}));
+const [streamed, hubCached, selected, cold] = cacheRows;
+fixture.setRows(cacheRows); ui.setPanes([]);
+Object.assign(ui.state, {
+  snapshot: { sessions: cacheRows.map(({ turns, ...summary }) => summary) },
+  selectedId: selected.sessionId, detailSession: selected, detailEtag: "detail-tag",
+  streamSessions: { stream: streamed },
+  hubDetails: { stream: { session: streamed, etag: "stream-tag" }, hub: { session: hubCached, etag: "hub-tag" } },
+});
+const beforeEnter = requests.length;
+const entering = ui.handleHubAction({ dataset: { workspaceView: "global-live" } });
+for (const record of [streamed, hubCached, selected]) {
+  const restored = ui.state.livePanes.find(p => p.sessionId === record.sessionId);
+  assert.equal(restored.session, record, "reuse the original full session object");
+  assert.equal(restored.etag, record.sessionId + "-tag");
+}
+await entering;
+assert.deepEqual(requests.slice(beforeEnter).filter(r => r.path.startsWith("/api/session?")).map(r => r.path), ["/api/session?id=cold&etag="]);
+const coldPane = ui.state.livePanes.find(p => p.sessionId === cold.sessionId);
+ui.state.canvas = "new"; ui.setPanes([coldPane]);
+Object.assign(ui.state.streamSessions, { detail: selected, cold, expired: { sessionId: "expired" } });
+ui.state.hubDetails.expired = { session: ui.state.streamSessions.expired };
+fixture.setRows([streamed]); await ui.pollList(true);
+assert.deepEqual(Object.keys(ui.state.streamSessions).sort(), ["cold", "detail", "stream"]);
+assert(!ui.state.hubDetails.expired, "the shared hub reference must not retain the expired projection");
+console.log("PASS v7 live: 3 cached sessions retain identity and ETags, only 1 cold request, snapshot prunes expired cache entries");
 
 const lifecycleRows = [master, child("cleanup-run", "running"), child("cleanup-done", "completed"),
   { ...child("cleanup-wait", "waiting_input"), questionInfo: { question: "选择后继续？", options: ["继续", "调整"] } }];

@@ -12,6 +12,9 @@ const productVersion = JSON.parse(readFileSync(new URL("../package.json", import
 assert.equal(html.match(/id="sidebar-version-label">([^<]+)<\/span>/)[1], `Clef v${productVersion}`);
 assert.equal(html.match(/id="snav-update-badge">([^<]+)<\/span>/)[1], `v${productVersion}`);
 const source = readFileSync(new URL("../monitor/app.js", import.meta.url), "utf8");
+const composerMenus = readFileSync(new URL("../monitor/composer-menus.js", import.meta.url), "utf8");
+const attachments = readFileSync(new URL("../monitor/attachments.js", import.meta.url), "utf8");
+const turnContent = readFileSync(new URL("../monitor/turn-content.js", import.meta.url), "utf8");
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 for (const match of source.matchAll(/\$\("([^"]+)"\)/g)) assert(ids.has(match[1]) || match[1] === "integration-feedback", `Missing HTML element: ${match[1]}`);
 class Classes {
@@ -298,7 +301,14 @@ const fetch = async (path, options = {}) => {
 let registryFailure = false;
 const unsupportedBridgeActions = new Set();
 const windowListeners = {};
-const window = { innerWidth: 1300, addEventListener(type, handler) { windowListeners[type] = handler; }, webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); if (unsupportedBridgeActions.has(body.action)) throw Error("未知操作或包含不允许的字段"); return body.action === "getWindowState" ? { foreground: foregroundWindow } : body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } } };
+const window = {
+  innerWidth: 1300,
+  addEventListener(type, handler) {
+    const previous = windowListeners[type];
+    windowListeners[type] = previous ? (event) => { previous(event); handler(event); } : handler;
+  },
+  webkit: { messageHandlers: { agentBridge: { postMessage: async (body) => { calls.push(body); if (unsupportedBridgeActions.has(body.action)) throw Error("未知操作或包含不允许的字段"); return body.action === "getWindowState" ? { foreground: foregroundWindow } : body.action === "pickDirectory" ? "/private/tmp" : body.action === "getLaunchAtLogin" ? { enabled: false } : true; } } } },
+};
 let timer = 0;
 const storage = new Map();
 function boot(search = "", width = 1300, { persist = false, resizeObserver = null, raf = null } = {}) {
@@ -320,6 +330,10 @@ function boot(search = "", width = 1300, { persist = false, resizeObserver = nul
   // Native child/text-node reconciliation is exercised by ui-v9-selftest in Chrome.
   // This small DOM keeps its original HTML parsing boundary for legacy behavior tests.
   const instrumented = source.replace(/\}\)\(\);\s*$/, "syncMarkup = (container, html) => { container.innerHTML = html; }; window.__testUi = { desktopCall, notifyAttention, runStatusLabel, renderFlowItem, modelProfiles, state, sessionRouteLabel, renderLiveStatusRow, buildCompletedTurnDescriptor, buildActiveTurnDescriptor, renderDetailView, updateNewDirectory, renderRecentCwds, readNewProject, updateSilenceBadge, sessionSearch, runSessionSearch, highlightSessionSearch, moveSessionSearch, renderQuotaPanelHtml, selectSession, selectSessionGroup, liveSessions, syncLivePanes, makePane, setPanes, renderPane, poll, invalidatePanes, hubZoom, setHubZoom, hubLogicalWidth, fitHubZoom, scheduleHubDraw, liveColumnCount, pollDetail, executeClearHistory, pollList, pollPanes, handleHubAction, render, renderLiveWorkspace, renderHubBoard, renderHubRun, collaborationRuns, hubFlowLayout, drawHubFlows, hubStepTitle, hubStepDuration, pollHubDetails, compactSessionRow, renderSessionRow, renderSessionGroup, loadSidebarFilters, resetSidebarFilters, saveSidebarFilters, toggleSidebarFilters, updateFilterUI, setNewMenu, newProviderChoices, providerChoice, saveNewSessionLastUsed, applySettingsTab, collectCustomProvider, renderCustomProvider, renderQuestionChoices, sendQuestionChoice, questionDetails, loadSettingsData, loadProviderRegistry, renderSettingsProviders, populateProviderChoices, populateNewChatControlsForProvider, syncNewSessionAvailability, renderInstallGuideHtml, loadCliAuth, renderCliOverview, renderCliDialog, prepareCliMethods, loadProviderTasks };})();");
+  context.NodeFilter = { SHOW_TEXT: 4 };
+  vm.runInContext(turnContent, context, { filename: "monitor/turn-content.js" });
+  vm.runInContext(composerMenus, context, { filename: "monitor/composer-menus.js" });
+  vm.runInContext(attachments, context, { filename: "monitor/attachments.js" });
   vm.runInContext(instrumented, context, { filename: "monitor/app.js" });
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -424,10 +438,11 @@ fixtureRows = [
 boot("?source=all");
 await settle();
 let listHTML = $("list-items").innerHTML;
-assert.equal((listHTML.match(/class="session-row compact-session-row chain-card/g) || []).length, 2);
+assert.equal((listHTML.match(/class="session-row compact-session-row chain-card/g) || []).length, 3, "a linked singleton is also represented by a chain row");
 assert(listHTML.includes("Latest &lt;master&gt; title"));
 assert(listHTML.includes("3 步"));
-assert(listHTML.includes("当前 · 2") && listHTML.includes("历史会话 · 7"), "section counts describe visible cards, including mixed standalone/native rows");
+assert(listHTML.includes("<span>进行中</span>") && listHTML.includes('<span class="history-time-head">今天</span>'));
+assert(!listHTML.includes("历史会话 ·") && !listHTML.includes('data-action="select" data-id="one-master"'));
 assert.equal(window.__testUi.state.viewMode, "hub");
 assert(!$("hub-board").classList.contains("hidden"));
 assert($("hub-board").innerHTML.includes("vr-end") && !$("hub-board").innerHTML.includes("hub-stage-progress"));
@@ -497,7 +512,7 @@ for (const id of [nativeID, "estimated", "chain-3", "one-master", "zero"]) {
     assert(!textOnly(usageBar.innerHTML).includes("缓存写") && !textOnly(usageBar.innerHTML).includes("思考"));
   }
 }
-console.log("PASS chain/usage UI: bridge/legacy grouping and native/singleton exclusion; chain ordering/search/active partitions/selection; running delete hidden; sibling navigation; merged token summaries; exact ratios/tooltips; estimated/raw-only/zero/main-thread modes");
+console.log("PASS chain/usage UI: linked singleton grouping, native exclusion, chain ordering/search/time partitions, sibling navigation, merged token summaries and usage modes");
 
 const allFixtureRows = fixtureRows;
 fixtureRows = [step(1), step(3)];
@@ -697,7 +712,9 @@ await settle();
 assert.equal(requests.filter((r) => r.path.startsWith("/api/session?")).at(-1).path.includes("id=follow-1"), true);
 // Permission badges: read-only (zero raw 'plan'), turbo (zero raw 'bypassPermissions'), agy auto -> 允许编辑
 assert($("detail-meta").innerHTML.includes("请求批准") && !$("detail-meta").innerHTML.includes(">plan<"));
+await $("btn-child-takeover").emit("click");
 assert($("composer-hint").innerHTML.includes("请求批准") && !$("composer-hint").innerHTML.includes("plan"));
+$("composer-input").blur();
 // Spawn newer active session in same chain -> auto-follows from completed follow-1 to follow-2
 fixtureRows.push(session("follow-2", {
   masterSessionId: "master-follow",
@@ -844,6 +861,8 @@ await listeners.click({ target: remove }); await settle();
 assert(requests.some((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "queue-remove" && JSON.parse(r.body).targetId === "queued-one"));
 fixtureRows = [{ ...bridge(), sessionId: "external-ui", status: "running", masterSessionId: "external-master", sessionRole: "worker" }];
 boot("?sessionId=external-ui"); await settle();
+assert($("detail-composer").classList.contains("hidden"));
+await $("btn-child-takeover").emit("click");
 assert(!$("composer-input").disabled && !$("btn-composer-send").disabled); assert($("composer-key-hint").textContent.includes("结果不会同步到主会话"));
 const sentCount = requests.filter((r) => r.path === "/api/sessions/command" && JSON.parse(r.body).type === "send").length;
 $("composer-input").value = "external child can queue";
@@ -877,7 +896,7 @@ fixtureRows = [{ ...bridge(), sessionId: "search-ui", status: "completed", turns
 ] }] }];
 boot("?sessionId=search-ui"); await settle();
 let prevented = false;
-listeners.keydown({ key: "f", metaKey: true, preventDefault() { prevented = true; }, target: new Element() });
+listeners.keydown({ key: "f", metaKey: true, preventDefault() { prevented = true; }, stopImmediatePropagation() {}, target: new Element() });
 assert(prevented && !$("session-search-bar").classList.contains("hidden"));
 const stream = $("detail-stream"), queryAll = stream.querySelectorAll.bind(stream);
 stream.querySelectorAll = (selector) => selector === "[data-group-key]"
@@ -907,7 +926,7 @@ window.__testUi.highlightSessionSearch();
 assert.equal($("session-search-count").textContent, "1/2"); assert.equal(window.__testUi.sessionSearch.hits.length, 2);
 $("session-search-input").listeners.keydown({ key: "Enter", preventDefault() {} }); assert.equal($("session-search-count").textContent, "2/2");
 $("session-search-input").listeners.keydown({ key: "Enter", shiftKey: true, preventDefault() {} }); assert.equal($("session-search-count").textContent, "1/2");
-assert(window.__testUi.sessionSearch.hits[0].scrolled); assert.equal(window.__testUi.state.autoFollow, false);
+assert(window.__testUi.sessionSearch.hits[0][0].scrolled); assert.equal(window.__testUi.state.autoFollow, false);
 listeners.keydown({ key: "Escape", preventDefault() {}, target: new Element() });
 assert($("session-search-bar").classList.contains("hidden")); assert.equal(stream.querySelectorAll("mark.session-search-hit").length, 0);
 console.log("PASS optimization UI search: Cmd-F; folded turn/group/command output expands; case-insensitive highlights; Enter/Shift-Enter navigation; scroll and Esc cleanup");
@@ -924,7 +943,7 @@ boot("?sessionId=hub-master"); await settle();
 window.__testUi.selectSessionGroup("hub-master"); await settle();
 assert.equal(window.__testUi.state.viewMode, "single");
 await window.__testUi.handleHubAction({ dataset: { workspaceView: "hub" } }); await settle();
-assert($("list-items").innerHTML.includes("waiting_high"));
+assert($("list-items").innerHTML.includes('data-task-status="attention"') && $("list-items").innerHTML.includes("需要你处理"));
 assert.equal(($("list-items").innerHTML.match(/class="session-row compact-session-row chain-card/g) || []).length, 1);
 assert($("hub-board").innerHTML.includes("当前构建") && $("hub-board").innerHTML.includes("Claude Code"));
 await window.__testUi.handleHubAction({ dataset: { hubAction: "step", stepKey: "pane-4:turn-4" } });
@@ -984,7 +1003,7 @@ delete subtreeRoot.dispatchBudget; delete peerRoot.dispatchBudget;
 ui.applySettingsTab("general");
 assert.equal(ui.state.settingsTab, "general");
 assert(!$("settings-pane-general").classList.contains("hidden") && $("settings-pane-providers").classList.contains("hidden") && !$("btn-save-general").classList.contains("hidden"));
-const general = html.match(/<section id="settings-pane-general"[\s\S]*?<\/section>/)[0];
+const general = html.match(/<section id="settings-pane-general"[\s\S]*?(?=<section id="settings-pane-providers")/)[0];
 assert(general.includes('id="settings-conflict-policy"') && !general.includes('id="settings-default-provider"'));
 for (const id of ["settings-dispatch-allow", "settings-dispatch-budget", "settings-dispatch-depth"]) assert(general.includes(`id="${id}"`));
 assert.equal($("settings-dispatch-allow").checked, true);
@@ -1027,14 +1046,15 @@ assert($("detail-alert").classList.contains("hidden"));
 for (const count of [2, 3]) {
   const masterSessionId = `group-${count}`;
   fixtureRows.push(session(masterSessionId, { sessionRole: "master", masterSessionId }),
-    session(`${masterSessionId}-old`, { masterSessionId, runId: "old", status: "waiting_input", createdAtMs: 1 }),
+    session(`${masterSessionId}-wait`, { masterSessionId, runId: "new", status: "waiting_input", createdAtMs: 1 }),
+    session(`${masterSessionId}-old`, { masterSessionId, runId: "old", status: "waiting_input", createdAtMs: 0 }),
     ...Array.from({ length: count - 1 }, (_, n) => session(`${masterSessionId}-${n}`, { masterSessionId, runId: "new", status: "running", createdAtMs: 2 + n })));
   await ui.pollList(true); ui.selectSessionGroup(masterSessionId); await settle();
   assert.equal(ui.state.livePanes.length, 0); assert.equal($("live-grid").querySelectorAll(".live-pane").length, 0);
   assert.equal(ui.liveSessions().length, count);
   await ui.handleHubAction({ dataset: { workspaceView: "live" } }); await settle();
   assert.equal(ui.state.livePanes.length, count); assert.equal($("live-grid").children.length, count);
-  assert.equal(ui.state.livePanes[0].sessionId, `${masterSessionId}-old`);
+  assert.equal(ui.state.livePanes[0].sessionId, `${masterSessionId}-wait`);
   const preserved = [...ui.state.livePanes]; ui.selectSession(`${masterSessionId}-0`); await settle();
   assert(preserved.every((pane) => ui.state.livePanes.includes(pane)));
 }
@@ -1048,7 +1068,7 @@ fixtureRows = [session("standalone-worker", { rootSessionId: "standalone-worker"
 boot("?sessionId=standalone-worker"); await settle(); window.__testUi.selectSessionGroup("standalone-worker");
 assert($("hub-board").querySelector('[data-master-id="standalone-worker"]'));
 assert($("hub-board").innerHTML.includes("standalone-descendant"));
-console.log("PASS live UI: automatic 2/3/4 panes, waiting-first across rounds, queue/master exclusions, incremental DOM/scroll, concurrent GETs, removed-response guards and cross-workspace cleanup");
+console.log("PASS live UI: automatic panes for the selected task, waiting-first ordering, queue/master exclusions, incremental DOM/scroll, concurrent GETs, removed-response guards and cross-workspace cleanup");
 
 // Stage 4: experimental provider controls and permission upgrade are registry driven.
 fixtureRows = [session("denied-generic", { provider: "opencode", status: "completed", activeTurnId: "denied-turn", turns: [{ turnId: "denied-turn", status: "completed", userMessage: "original network check", permissionMode: "ask", finalMessage: "permission denied" }], deniedActions: [{ tool_name: "bash", tool_input: { command: "curl https://fixture.invalid" }, reason: "permission denied" }] })];
