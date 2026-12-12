@@ -23,7 +23,8 @@ const manage = async (type, extra = {}) => { const r = await commands.submitSess
 try {
   const { AcpTransport } = await import("../core/session-protocols-extra.mjs"), { promptWithAttachments } = await import("../core/text-attachments.mjs");
   for (const embeddedContext of [true, false]) {
-    let frame; const context = { embeddedContext, sequence: 0, pending: new Map(), threadId: "test-thread", write: async (value) => { frame = value; } };
+    let frame;
+    const context = Object.assign(Object.create(AcpTransport.prototype), { capabilities: { imagePrompts: false }, embeddedContext, sequence: 0, pending: new Map(), threadId: "test-thread", write: async (value) => { frame = value; } });
     const attachments = [{ id: "paste", name: "notes.txt", text: "native attachment" }];
     await AcpTransport.prototype.send.call(context, { sessionId: "fixture", prompt: "read", attachmentPrompt: "read", effectivePrompt: promptWithAttachments("read", attachments), attachments });
     assert.equal(frame.params.prompt.some((p) => p.type === "resource"), embeddedContext);

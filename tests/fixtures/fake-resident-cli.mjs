@@ -56,6 +56,19 @@ if (native && !["codex", "claude"].includes(provider)) {
     if (provider === "codex") emit({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
     else emit({ type: "system", subtype: "init", session_id: threadId, model: "fixture-model" });
     if (interactions) { interactions.start(); return; }
+    if (provider === "codex" && prompt.includes("LIVE_UPDATES")) {
+      // Let the test inspect a running step before releasing the next batch.
+      let batch = 0;
+      timer = setInterval(() => {
+        const path = join(root, `${sessionId}.updates-${batch}.json`);
+        if (!existsSync(path)) return;
+        batch++;
+        const frames = JSON.parse(readFileSync(path, "utf8"));
+        if (!frames.length) return complete();
+        for (const { method, params } of frames) emit({ method, params: { threadId, turnId, ...params } });
+      }, 20);
+      return;
+    }
     if (/CRASH/.test(prompt) && !existsSync(stateFile + ".crashed")) {
       writeFileSync(stateFile + ".crashed", "1"); timer = setTimeout(() => process.exit(9), 140); return;
     }
@@ -98,7 +111,7 @@ if (native && !["codex", "claude"].includes(provider)) {
         const request = frame.request || {}, subtype = request.subtype;
         if (process.env.CLEF_C_OPTIONAL_REJECT && subtype === "apply_flag_settings") { emit({ type: "control_response", response: { subtype: "error", request_id: frame.request_id, error: "unsupported optional setting" } }); return; }
         let response = {};
-        if (subtype === "initialize") { response = { commands: [], models: [], session_state: "idle" }; }
+        if (subtype === "initialize") { response = { commands: JSON.parse(process.env.CLEF_NATIVE_FIXTURE_COMMANDS || "[]"), models: [], session_state: "idle" }; }
         emit({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } });
         if (subtype === "interrupt") complete("interrupted");
       } else if (frame.type === "user") {

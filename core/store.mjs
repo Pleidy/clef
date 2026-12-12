@@ -741,6 +741,7 @@ const READ_CHUNK = 256 * 1024;
 function applyBridgeEvent(entry, ev) {
   const ts = typeof ev.ts === "number" ? ev.ts : Date.now();
   const turnId = ev.turnId || `turn-${entry.totalTurns || 1}`;
+  const content = (value, limit) => entry.fullContent ? String(value || "") : truncateText(value || "", limit);
 
   const ensureTurn = (id) => {
     let t = entry.turnById.get(id);
@@ -855,7 +856,7 @@ function applyBridgeEvent(entry, ev) {
     for (const key of ["attachments", "provider", "runId", "runTitle", "workflowStage", "label", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId", "modelProfileId", "modelProfileAlias", "modelTier", "model", "effort", "requestedModel", "requestedEffort", "permissionMode", "permissionOverrideOnce", "fast"]) {
       if (Object.hasOwn(ev, key)) t[key] = ev[key];
     }
-    if (ev.prompt) { t.userMessage = truncateText(ev.prompt, 6000); t.originalPrompt = ev.prompt; }
+    if (ev.prompt) { t.userMessage = content(ev.prompt, 6000); t.originalPrompt = ev.prompt; }
     return;
   }
 
@@ -864,6 +865,14 @@ function applyBridgeEvent(entry, ev) {
 
   if (ev.type === "turn.first_output") { t.firstOutputMs = ev.durationMs; return; }
   if (ev.type === "turn.reconnecting") { t.reconnecting = ev.attempt == null ? null : { attempt: ev.attempt, total: ev.total }; return; }
+  if (ev.type === "turn.notice") {
+    const { kind, message, fromModel, toModel } = ev;
+    const notices = t.notices ||= [], last = notices.at(-1);
+    if (!last || last.kind !== kind || last.message !== message || last.fromModel !== fromModel || last.toModel !== toModel) {
+      notices.push({ kind, message, ...(fromModel && { fromModel }), ...(toModel && { toModel }) });
+    }
+    return;
+  }
 
   if (ev.type === "turn.permission") { t.permissionEscalated = ev.permissionEscalated; return; }
   if (ev.type === "turn.native") {
@@ -897,13 +906,23 @@ function applyBridgeEvent(entry, ev) {
 
   if (ev.type === "thinking.end") { finishThinking(t, ts); return; }
   if (ev.type === "thinking") { projectThinking(t, ev, ts); return; }
-  if (["action", "action.updated", "message", "error", "turn_complete"].includes(ev.type)) finishThinking(t, ts, ev.type === "turn_complete");
+  if (ev.type === "action.output" || ev.type === "action.progress") {
+    const step = t.steps.find((item) => item.id === ev.id);
+    if (!step) return;
+    if (ev.type === "action.output") step.liveOutput = ((step.liveOutput || "") + ev.delta).slice(-4000);
+    else step.progressMessage = ev.message;
+    return;
+  }
+  if (["action", "action.updated", "message", "plan", "error", "turn_complete"].includes(ev.type)) finishThinking(t, ts, ev.type === "turn_complete");
+
+  if (ev.type === "plan") { t.plan = ev.items; return; }
 
   if (ev.type === "action" || ev.type === "action.updated") {
     const id = ev.id || `a-${t.steps.length}`;
     const existing = t.steps.find((s) => s.id === id);
     let toolInput = existing?.toolInput;
     try { const parsed = JSON.parse(ev.detail); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) toolInput = parsed; } catch {}
+    const output = ev.output || (entry.fullContent && toolInput?.output) || existing?.outputPreview;
     const stepData = {
       toolInput,
       imagePath: ev.imagePath || existing?.imagePath,
@@ -911,16 +930,17 @@ function applyBridgeEvent(entry, ev) {
       images: ev.images || existing?.images,
       revisedPrompt: ev.revisedPrompt || existing?.revisedPrompt,
       id,
-      kind: ev.kind || "toolCall",
-      label: ev.label || ev.kind || "执行动作",
-      detail: truncateText(ev.detail || "", 6000),
-      outputPreview: truncateText(ev.output || "", 1500),
+      kind: ev.kind || existing?.kind || "toolCall",
+      label: ev.label || existing?.label || ev.kind || "执行动作",
+      detail: content(ev.detail ?? existing?.detail, 6000),
+      ...(ev.changes && { changes: ev.changes }),
+      outputPreview: content(entry.fullContent && output && typeof output !== "string" ? JSON.stringify(output) : output, 1500),
       exitCode: ev.exitCode ?? null,
       denied: Boolean(ev.denied),
       durationMs: ev.durationMs ?? null,
-      startedAtMs: ev.startedAtMs || existing?.startedAtMs || ts,
+      startedAtMs: existing?.startedAtMs ?? ev.startedAtMs ?? ts,
       completedAtMs: ev.status === "completed" || ev.status === "error" || ev.denied ? ts : existing?.completedAtMs || null,
-      status: ev.status || "completed",
+      status: ev.status || existing?.status || "completed",
     };
     if (existing) {
       Object.assign(existing, stepData);
@@ -936,7 +956,7 @@ function applyBridgeEvent(entry, ev) {
   }
 
   if (ev.type === "message") {
-    const txt = truncateText(ev.text || "", 20000);
+    const txt = content(ev.text, 20000);
     if (!txt) return;
     t.latestMessage = txt;
     if (ev.phase === "final") t.finalMessage = txt;
@@ -976,7 +996,7 @@ function applyBridgeEvent(entry, ev) {
     t.completedAtMs = ts;
     t.durationMs = ev.durationMs ?? (t.startedAtMs ? Math.max(0, ts - t.startedAtMs) : null);
     if (ev.finalMessage) {
-      t.finalMessage = truncateText(ev.finalMessage, 20000);
+      t.finalMessage = content(ev.finalMessage, 20000);
       t.latestMessage = t.finalMessage;
     } else if (!t.finalMessage && t.latestMessage) {
       t.finalMessage = t.latestMessage;
@@ -1014,41 +1034,54 @@ function applyBridgeEvent(entry, ev) {
   }
 }
 
-export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns = false } = {}) {
-  const empty = { commands: [], queuePaused: false, turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
-  if (!filePath || !existsSync(filePath)) return empty;
-
-  let st;
+function readBridgeEvents(entry, filePath, size, offset) {
+  let fd;
   try {
-    st = statSync(filePath);
+    fd = openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK, size - offset));
+    while (offset < size) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+      if (!n) break;
+      offset += n;
+      const lines = (entry.remainder + entry.decoder.write(buf.subarray(0, n))).split("\n");
+      entry.remainder = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try { applyBridgeEvent(entry, JSON.parse(line)); } catch {}
+      }
+    }
+    if (entry.remainder.trim().endsWith("}")) {
+      try { applyBridgeEvent(entry, JSON.parse(entry.remainder)); entry.remainder = ""; } catch {}
+    }
+  } catch {
+    // A rotation can replace the file between stat and open.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return offset;
+}
+
+export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns = false, fullContent = false } = {}) {
+  const empty = { commands: [], queuePaused: false, turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, usage: null };
+  if (!filePath) return empty;
+
+  let st, archive;
+  try {
+    st = statSync(filePath, { throwIfNoEntry: false });
+    if (fullContent) archive = statSync(`${filePath}.old`, { throwIfNoEntry: false });
   } catch {
     return empty;
   }
+  if (!st && !archive) return empty;
+  const ino = st?.ino, size = st?.size || 0, mtimeMs = st?.mtimeMs || 0;
+  const archived = archive ? `${archive.ino}:${archive.size}:${archive.mtimeMs}` : "";
+  const cacheKey = fullContent ? `${filePath}\0full` : filePath;
 
-  let entry = eventsCache.get(filePath);
-  // Queue intents must not evict the active turn from the recent-history window.
-  const projectedTurns = () => {
-    const turns = allTurns ? entry.turns : [...entry.turns.filter(t => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter(t => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
-    for (const turn of turns) turn.images = collectTurnImages(turn);
-    return turns;
-  };
-  if (entry && entry.ino === st.ino && entry.offset === st.size && entry.mtimeMs === st.mtimeMs && (!provider || entry.provider === provider)) {
-    return {
-      commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
-      turns: projectedTurns(),
-      totalTurns: entry.totalTurns,
-      totalCommands: entry.totalCommands,
-      totalFilesChanged: entry.totalFilesChanged,
-      fileSize: entry.offset,
-      usage: entry.usage || null,
-    };
-  }
-
-  if (!entry || entry.ino !== st.ino || st.size < entry.offset || (provider && entry.provider !== provider)) {
+  let entry = eventsCache.get(cacheKey);
+  if (!entry || entry.ino !== ino || size < entry.offset || (size === entry.offset && mtimeMs !== entry.mtimeMs) || entry.archived !== archived || (provider && entry.provider !== provider)) {
     entry = {
-      ino: st.ino,
+      ino, archived, fullContent,
       offset: 0,
-      mtimeMs: 0,
       provider: provider || "",
       remainder: "",
       decoder: new StringDecoder("utf8"),
@@ -1059,66 +1092,32 @@ export function parseBridgeEventsIncremental(filePath, provider = "", { allTurns
       totalFilesChanged: 0,
       usage: null,
     };
-  }
-
-  if (st.size > entry.offset) {
-    let fd = null;
-    try {
-      fd = openSync(filePath, "r");
-      const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK, st.size - entry.offset));
-      let pos = entry.offset;
-      while (pos < st.size) {
-        const n = readSync(fd, buf, 0, Math.min(buf.length, st.size - pos), pos);
-        if (n <= 0) break;
-        pos += n;
-        const text = entry.remainder + entry.decoder.write(buf.subarray(0, n));
-        const lastNl = text.lastIndexOf("\n");
-        if (lastNl === -1) {
-          entry.remainder = text;
-          continue;
-        }
-        const block = text.slice(0, lastNl);
-        entry.remainder = text.slice(lastNl + 1);
-        for (const line of block.split("\n")) {
-          if (!line.trim()) continue;
-          try {
-            applyBridgeEvent(entry, JSON.parse(line));
-          } catch {}
-        }
-      }
-      if (entry.remainder && entry.remainder.trim().endsWith("}")) {
-        try {
-          applyBridgeEvent(entry, JSON.parse(entry.remainder));
-          entry.remainder = "";
-        } catch {}
-      }
-      entry.offset = pos;
-      entry.mtimeMs = st.mtimeMs;
-    } catch {
-      // ignore transient partial reads
-    } finally {
-      if (fd !== null) {
-        try { closeSync(fd); } catch {}
-      }
+    if (archive?.size) {
+      readBridgeEvents(entry, `${filePath}.old`, archive.size, 0);
+      entry.remainder = "";
+      entry.decoder = new StringDecoder("utf8");
     }
-  } else {
-    entry.mtimeMs = st.mtimeMs;
   }
+  if (size > entry.offset) entry.offset = readBridgeEvents(entry, filePath, size, entry.offset);
+  entry.mtimeMs = mtimeMs;
 
-  if (eventsCache.has(filePath)) eventsCache.delete(filePath);
-  eventsCache.set(filePath, entry);
+  eventsCache.delete(cacheKey);
+  eventsCache.set(cacheKey, entry);
   if (eventsCache.size > EVENTS_CACHE_MAX) {
     const oldest = eventsCache.keys().next().value;
     if (oldest !== undefined) eventsCache.delete(oldest);
   }
 
+  // Queue intents must not evict the active turn from the recent-history window.
+  const turns = allTurns ? entry.turns : [...entry.turns.filter(t => !t.hidden && !t.queued).slice(-20), ...entry.turns.filter(t => !t.hidden && t.queued)].sort((a, b) => a.index - b.index);
+  for (const turn of turns) turn.images = collectTurnImages(turn);
   return {
-    commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null,
-    turns: projectedTurns(),
+    commands: [...entry.commands.values()], queuePaused: entry.queuePaused, compactions: entry.compactions || [], attention: entry.attention || null, resultDeliveries: entry.resultDeliveries,
+    turns,
     totalTurns: entry.totalTurns,
     totalCommands: entry.totalCommands,
     totalFilesChanged: entry.totalFilesChanged,
-    fileSize: entry.offset,
+    fileSize: entry.offset + (archive?.size || 0),
     usage: entry.usage || null,
   };
 }

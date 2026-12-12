@@ -72,7 +72,8 @@ export function parseStreamLine(raw, ctx) {
     const detail = JSON.stringify({ input: part.state?.input, output: part.state?.output, error });
     if (denied) (ctx.deniedActions ||= []).push({ tool_name: part.tool, tool_input: part.state?.input, reason: error });
     out.push({ type: "action", id: part.callID || part.id, kind: denied ? "deniedAction" : part.tool === "bash" ? "commandExecution" : ["edit", "write", "patch"].includes(part.tool) ? "fileChange" : "toolCall",
-      label: part.state?.title || part.tool || "工具调用", detail, denied: Boolean(denied), status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
+      label: part.state?.title || part.tool || "工具调用", detail, output: typeof part.state?.output === "string" ? part.state.output : JSON.stringify(part.state?.output) || error,
+      denied: Boolean(denied), status: denied ? "denied" : part.state?.status === "error" ? "error" : "completed" });
   }
   if (raw.type === "step_finish") {
     ctx.usage = ctx.usage ? { ...ctx.usage, ...Object.fromEntries(["input", "output", "reasoning", "total"].map((key) => [key, (ctx.usage[key] || 0) + (part.tokens?.[key] || 0)])), cache: { read: (ctx.usage.cache?.read || 0) + (part.tokens?.cache?.read || 0), write: (ctx.usage.cache?.write || 0) + (part.tokens?.cache?.write || 0) } } : part.tokens;

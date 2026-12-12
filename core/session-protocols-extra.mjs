@@ -5,6 +5,7 @@ import { APP_ROOT, clefMcpEnv } from "./store-base.mjs";
 import { join } from "node:path";
 import { CONTINUE_PROMPT } from "./session-runtime.mjs";
 import { mcpToolName } from "./session-interactions.mjs";
+import { base64ImageBlocks, nativeAttachmentPrompt } from "./text-attachments.mjs";
 
 const configChoices = (options = []) => options.flatMap((o) => o.options ? configChoices(o.options) : [o]);
 const effortAliases = { low: ["low", "低"], medium: ["medium", "normal", "中"], high: ["high", "高"], xhigh: ["xhigh", "extrahigh", "超高"], max: ["max", "最大"], minimal: ["minimal", "最低"], none: ["none", "off", "disabled", "关闭"] };
@@ -31,7 +32,7 @@ export class AcpTransport extends NativeTransport {
     this.agentCapabilities = init.agentCapabilities;
     const sessionCaps = init.agentCapabilities.sessionCapabilities || init.agentCapabilities.session_capabilities || {};
     this.capabilities = { transport: "acp", steering: "queue", interrupt: "native", resume: "replay", approvals: "interactive", fork: Boolean(sessionCaps.fork), rewind: false,
-      compact: this.provider === "opencode" && /^1\.19\./.test(init.agentInfo.version || ""), contextUsage: false, imagePrompts: init.agentCapabilities.promptCapabilities?.image === true };
+      compact: this.provider === "opencode" && /^1\.19\./.test(init.agentInfo.version || ""), contextUsage: false, imagePrompts: this.provider === "opencode" && init.agentCapabilities.promptCapabilities?.image === true };
     this.embeddedContext = init.agentCapabilities.promptCapabilities?.embeddedContext === true;
     const mcpServers = job.allowMasterOrchestration === false ? [] : [{ name: "clef", command: process.execPath, args: [join(APP_ROOT, "mcp/server.mjs")], env: Object.entries(clefMcpEnv({ ...process.env,
       CLEF_SESSION_ID: job.sessionId, CLEF_ROOT_ID: job.rootSessionId || job.sessionId, CLEF_TURN_ID: job.turnId, CLEF_SESSION_HOST: "1", AGENT_BRIDGE_ROLE: job.role, AGENT_BRIDGE_CALLER: job.provider,
@@ -66,7 +67,9 @@ export class AcpTransport extends NativeTransport {
     const update = frame.params?.update || {};
     if (update.sessionUpdate === "config_option_update") this.configOptions = update.configOptions || [];
     if (update.sessionUpdate === "available_commands_update") {
-      if (update.availableCommands?.some((c) => c.name === "compact")) this.capabilities = { ...this.capabilities, compact: true };
+      const nativeCommands = update.availableCommands || [];
+      this.capabilities = { ...this.capabilities, nativeCommands, compact: this.capabilities.compact || nativeCommands.some(command => command.name === "compact") };
+      this.emit("commands");
     }
     if (update.sessionUpdate === "usage_update" && Number.isFinite(update.used) && update.size > 0) {
       this.capabilities = { ...this.capabilities, contextUsage: true }; this.emit("context", { used: update.used, limit: update.size });
@@ -105,6 +108,13 @@ export class AcpTransport extends NativeTransport {
     }
   }
   async send(job, { nativeResume = false } = {}) {
+    const imagePrompts = this.capabilities.imagePrompts, embeddedContext = this.embeddedContext;
+    const text = nativeResume ? CONTINUE_PROMPT : nativeAttachmentPrompt(job, { imagePrompts, embeddedContext }, this.nativeCommandPrompt(job));
+    const images = !nativeResume && imagePrompts ? await base64ImageBlocks(job.attachments) : [];
+    const resources = !nativeResume && embeddedContext ? (job.attachments || []).filter((item) => typeof item.text === "string").map((item) => ({
+      type: "resource", resource: { uri: `clef-attachment://${job.sessionId}/${encodeURIComponent(item.id || item.name)}/${encodeURIComponent(item.name)}`, mimeType: "text/plain", text: item.text },
+    })) : [];
+    const prompt = [...(text ? [{ type: "text", text }] : []), ...images, ...resources];
     this.state = "running"; this.promptActive = true; this.answer = ""; this.tools = new Map();
     const id = `clef-prompt-${++this.sequence}`;
     const completion = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
@@ -114,8 +124,6 @@ export class AcpTransport extends NativeTransport {
       if (this.answer) this.emit("event", { type: "message", text: this.answer, phase: "final" });
       this.emit("complete", { status: result.stopReason === "cancelled" ? "interrupted" : "completed" });
     }, (error) => { if (!this.closed) { this.state = "idle"; this.emit("event", { type: "error", message: error.message }); this.emit("complete", { status: "failed" }); } });
-    const prompt = [{ type: "text", text: nativeResume ? CONTINUE_PROMPT : this.embeddedContext && job.attachmentPrompt !== undefined ? job.attachmentPrompt : job.effectivePrompt || job.prompt }];
-    if (this.embeddedContext && !nativeResume) for (const item of job.attachments || []) prompt.push({ type: "resource", resource: { uri: `clef-attachment://${job.sessionId}/${encodeURIComponent(item.id || item.name)}/${encodeURIComponent(item.name)}`, mimeType: "text/plain", text: item.text } });
     try { await this.write({ jsonrpc: "2.0", id, method: "session/prompt", params: { sessionId: this.threadId, prompt } }); }
     catch (error) { this.pending.delete(id); error.deliveryUnknown = true; throw error; }
   }
@@ -163,10 +171,16 @@ export class RpcTransport extends NativeTransport {
       if (model?.id) this.model = model;
       else this.capabilities = { ...this.capabilities, model: false };
     }
+    this.capabilities = { ...this.capabilities, imagePrompts: this.model?.input?.includes("image") === true };
     if (this.model?.reasoning === false) this.capabilities = { ...this.capabilities, effort: false };
     else if (job.effort) await this.optionalRequest("set_thinking_level", { level: job.effort }, "effort");
   }
-  async send(job, { inject = false, nativeResume = false } = {}) { this.interrupted = false; await this.request(inject ? "steer" : "prompt", { message: nativeResume ? CONTINUE_PROMPT : job.effectivePrompt || job.prompt }); }
+  async send(job, { inject = false, nativeResume = false } = {}) {
+    this.interrupted = false;
+    const message = nativeResume ? CONTINUE_PROMPT : nativeAttachmentPrompt(job, this.capabilities);
+    const images = !nativeResume && this.capabilities.imagePrompts ? await base64ImageBlocks(job.attachments) : [];
+    await this.request(inject ? "steer" : "prompt", { message, ...(images.length ? { images } : {}) });
+  }
   async interrupt() { this.interrupted = true; await this.request("abort"); await this.request("clear_queue"); }
   async idle() { const s = await this.request("get_state"); return s.isStreaming || s.isCompacting ? "busy" : "idle"; }
   async approve(request, decision) { await this.write({ type: "extension_ui_response", id: request.id, value: ({ once: "允许一次", session: "本会话允许", deny: "拒绝", turbo: "以完全访问运行" })[decision] }); }

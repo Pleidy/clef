@@ -198,7 +198,9 @@ export function parseStreamLine(raw, ctx) {
     if (ev.type === "content_block_start" && ev.content_block) {
       if (ev.content_block.type === "thinking") ctx.thinkingBlockId = `${ctx.thinkingMessageId}:${ev.index}`;
       const cb = ev.content_block;
-      if (cb.type === "tool_use") {
+      if (cb.type === "tool_use" && cb.name === "TodoWrite") {
+        out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens", "activeTool"] });
+      } else if (cb.type === "tool_use") {
         out.push({ type: "stream_delta", activeTool: String(cb.name || "tool"), reset: ["thinking", "thinkingTokens"] });
       } else if (cb.type === "text") {
         out.push({ type: "stream_delta", reset: ["thinking", "thinkingTokens", "activeTool"] });
@@ -241,6 +243,14 @@ export function parseStreamLine(raw, ctx) {
         out.push({ type: "stream_delta", reset: ["activeTool"] });
         const name = block.name || "tool";
         const input = block.input || {};
+        ctx.toolMap ||= new Map();
+        if (name === "TodoWrite") {
+          ctx.toolMap.set(block.id, { kind: "plan" });
+          if (raw.parent_tool_use_id == null && Array.isArray(input.todos)) {
+            out.push({ type: "plan", items: input.todos.map(({ content, status }) => ({ text: content, status })) });
+          }
+          continue;
+        }
         let kind = "toolCall";
         let label = `调用工具: ${name}`;
         let detail = "";
@@ -273,7 +283,6 @@ export function parseStreamLine(raw, ctx) {
         } else {
           detail = truncateText(JSON.stringify(input), 500);
         }
-        ctx.toolMap = ctx.toolMap || new Map();
         ctx.toolMap.set(block.id, { kind, label, detail });
         out.push({ type: "action", id: block.id, kind, label, detail, status: "running" });
       }
@@ -285,6 +294,7 @@ export function parseStreamLine(raw, ctx) {
     for (const block of raw.message.content) {
       if (block.type === "tool_result" && block.tool_use_id) {
         const prev = ctx.toolMap?.get(block.tool_use_id);
+        if (prev?.kind === "plan") continue;
         const content =
           typeof block.content === "string"
             ? block.content
@@ -299,7 +309,7 @@ export function parseStreamLine(raw, ctx) {
           label: isDenied ? `被拒绝的操作: ${prev?.detail || prev?.label || "tool"}` : prev?.label || "工具完成",
           detail: prev?.detail || "",
           images: contentImages(Array.isArray(block.content) ? block.content : []),
-          output: truncateText(content, 1500),
+          output: content,
           denied: isDenied,
           status: isDenied ? "denied" : block.is_error ? "error" : "completed",
         });

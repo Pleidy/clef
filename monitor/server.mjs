@@ -235,7 +235,7 @@ function computeSmartRunningStep(live, turns, now) {
         lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
       };
     }
-    if (st.text) {
+    if (st.text || cs?.kind === "agentMessage") {
       return {
         kind: "agentMessage",
         label: "正在生成回复…",
@@ -247,7 +247,7 @@ function computeSmartRunningStep(live, turns, now) {
   return {
     kind: "running",
     label: "进行中",
-    startedAtMs: lastTurn?.processStartedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now,
+    startedAtMs: steps.at(-1)?.completedAtMs || lastTurn?.processStartedAtMs || lastTurn?.startedAtMs || live?.turnStartedAtMs || now,
     lastActionLabel: latestTool?.label || cs?.lastActionLabel || "",
   };
 }
@@ -741,9 +741,10 @@ export async function buildSingleDetail(inputId, { turnId = "" } = {}) {
     JSON.stringify(session.queuedMessages),
     JSON.stringify(session.delegations),
     JSON.stringify(session.childResults),
-    JSON.stringify(session.turns.map(turn => [turn.images, turn.steps.filter(step => step.kind === "reasoning")])),
+    JSON.stringify(session.turns.map(turn => [turn.images, turn.plan, turn.steps.filter(step => step.kind === "reasoning")])),
     JSON.stringify(session.isolation),
     JSON.stringify(session.queueInfo),
+    JSON.stringify(session.capabilities),
     JSON.stringify(session.batchInfo?.tasks?.map((t) => t.cleanedAtMs) || []),
     session.title,
     session.status,

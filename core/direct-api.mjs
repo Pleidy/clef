@@ -1,9 +1,9 @@
-import { promptWithAttachments } from "./text-attachments.mjs";
+import { base64ImageBlocks, imageAttachments, promptWithAttachments } from "./text-attachments.mjs";
 import { resolveProfileOptions } from "./model-profiles.mjs";
 import { resolveProviderSelection } from "./provider-selection.mjs";
 import { providerFetch } from "./provider-network.mjs";
 import { trackTurnOutput } from "./turn-output.mjs";
-/** Text-only model transport and persisted conversations. No CLI or dispatch tools. */
+/** Model transport and persisted conversations for direct API sessions. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { addUsage } from "./usage-math.mjs";
@@ -79,7 +79,13 @@ function responseText(protocol, data) {
 
 export async function requestDirect(config, messages, { model, effort, signal, onText = () => {}, onUsage = () => {}, onDelivered = () => {}, maxTokens } = {}) {
   if (!config.apiKey) throw new Error("请先配置 API Key");
-  const request = directRequest(config, messages, { model, effort, maxTokens });
+  const input = await Promise.all(messages.map(async (message) => {
+    const { images, content, ...fields } = message;
+    if (!images?.length) return message;
+    const text = config.protocol === "openai-responses" ? "input_text" : "text";
+    return { ...fields, content: [...(content ? [{ type: text, text: content }] : []), ...await base64ImageBlocks(images, config.protocol)] };
+  }));
+  const request = directRequest(config, input, { model, effort, maxTokens });
   let response;
   try { response = await providerFetch(request.url, { method: "POST", headers: request.headers, body: JSON.stringify(request.body), signal, redirect: "error" }, config.network); }
   catch (error) { if (signal?.aborted) throw error; throw new Error("无法连接模型服务，请检查服务地址与网络"); }
@@ -163,8 +169,9 @@ export function startDirectSession({ sessionId = "", customProviderId, prompt, t
   withDirLock(livePath(id), () => {
     if (active.has(id)) { busy = true; return; }
     history = readJsonSafe(directHistoryPath(id), { messages: [] });
-    const safePrompt = redact(String(prompt).trim(), profile.apiKey);
-    history.messages.push({ role: "user", content: redact(promptWithAttachments(safePrompt, attachments), profile.apiKey) });
+    const safePrompt = redact(String(prompt || "").trim(), profile.apiKey);
+    const images = imageAttachments(attachments).map(({ kind, path, mimeType }) => ({ kind, path, mimeType }));
+    history.messages.push({ role: "user", content: redact(promptWithAttachments(safePrompt, attachments, { imagePrompts: true }), profile.apiKey), ...(images.length ? { images } : {}) });
     atomicWriteJson(directHistoryPath(id), history, { mode: 0o600 });
     const meta = { provider: "direct", providerName: config.name, runMode: "direct", customProviderId: config.id,
       directConfig: { protocol: profile.protocol, baseUrl: profile.baseUrl }, protocol: profile.protocol,

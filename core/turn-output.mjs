@@ -6,7 +6,7 @@ export function trackTurnOutput(state, ev, emit, now = Date.now()) {
     state.reconnecting = true;
     return true;
   }
-  const output = ev.type === "thinking" || ev.type === "action" || ev.type === "message" && Boolean(ev.text) || ev.type === "stream_delta" && Boolean(ev.textDelta || ev.thinkingDelta || ev.activeTool);
+  const output = ev.type === "thinking" || ev.type === "action" || ev.type === "plan" || ev.type === "message" && Boolean(ev.text) || ev.type === "stream_delta" && Boolean(ev.textDelta || ev.thinkingDelta || ev.activeTool);
   if (!output) return false;
   if (state.firstOutputMs === undefined) {
     state.firstOutputMs = Math.max(0, now - state.startedAtMs);

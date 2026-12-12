@@ -11,14 +11,37 @@ import { findCodexRolloutPath } from "../adapters/codex.mjs";
 import { cancelledInteraction, supportsSessionPersistence } from "./session-interactions.mjs";
 import { CONTINUE_PROMPT, persistentTransport } from "./session-runtime.mjs";
 import { reapSnapshot, signalSnapshot, snapshotDescendants } from "./process-tree.mjs";
+import { base64ImageBlocks, imageAttachments, nativeAttachmentPrompt } from "./text-attachments.mjs";
 
-export const nativeCapabilities = (descriptor, transport) => ({ ...descriptor.capabilities, transport, steering: transport === "acp" ? "queue" : "inject", interrupt: "native", resume: transport === "app-server" ? "native" : "replay", approvals: "interactive", fork: transport === "app-server" || transport === "stream-json", compact: transport === "app-server", contextUsage: false });
+export const nativeCapabilities = (descriptor, transport) => ({ ...descriptor.capabilities, transport, steering: transport === "acp" ? "queue" : "inject", interrupt: "native", resume: transport === "app-server" ? "native" : "replay", approvals: "interactive", fork: transport === "app-server" || transport === "stream-json", compact: transport === "app-server", contextUsage: false, imagePrompts: ["app-server", "stream-json"].includes(transport) });
 export const NATIVE_HANDSHAKE_TIMEOUT_MS = 60000;
 export const nativeIncompatible = (message) => Object.assign(Error(message), { nativeIncompatible: true });
 const handshakeRequest = (method) => /^(?:initialize|thread\/(?:start|resume|fork)|_?session\/(?:new|load|resume|fork|set_config_option|set_model|set_mode)|set_model|set_permission_mode|apply_flag_settings)$/.test(method);
 const permission = (job) => ({ approvalPolicy: codexApprovalPolicy(job.permissionMode, job.readOnly), approvalsReviewer: "user",
   sandbox: job.readOnly ? "read-only" : job.permissionMode === "full-access" ? "danger-full-access" : "workspace-write" });
 const claudeMode = (job) => job.readOnly ? "plan" : job.permissionMode === "full-access" ? "bypassPermissions" : "default";
+
+function fileChangeStats({ path, kind, diff }) {
+  // Codex sends file contents for additions/deletions and a unified diff for edits.
+  if (kind?.type === "add" || kind?.type === "delete") {
+    const lines = diff ? diff.replace(/\n$/, "").split("\n").length : 0;
+    return { path, added: kind.type === "add" ? lines : 0, removed: kind.type === "delete" ? lines : 0 };
+  }
+  let added = 0, removed = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
+    if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
+  }
+  return { path, added, removed };
+}
+
+// Older app-servers send textual apply_patch output, including A/M/D path lines.
+function legacyFileChanges(text) {
+  const parts = text.split(/^(?:[AMD] |\*\*\* (?:Add|Update|Delete) File: |\+\+\+ (?:b\/)?)(.+)$/m);
+  const changes = [];
+  for (let i = 1; i < parts.length; i += 2) changes.push(fileChangeStats({ path: parts[i], diff: parts[i + 1] }));
+  return changes;
+}
 
 export function persistentCommand(provider, spec, directory, job = {}) {
   const args = [...spec.args];
@@ -119,6 +142,7 @@ export class NativeTransport extends EventEmitter {
     if (this.provider === "codex") {
       const result = await this.request("initialize", { clientInfo: { name: "clef", version: "1" }, capabilities: { experimentalApi: true } });
       if (!result?.userAgent || !persistentTransport("codex", result.userAgent) || typeof result.platformOs !== "string" || typeof result.codexHome !== "string") throw nativeIncompatible("Codex app-server 握手版本或能力字段不兼容");
+      if (result.commands?.length) this.capabilities = { nativeCommands: result.commands };
       await this.write({ method: "initialized" });
       const params = { cwd: job.cwd, ...(job.model ? { model: job.model } : {}), ...(job.clefInstructions ? { developerInstructions: job.clefInstructions } : {}), ...permission(job), config: { sandbox_workspace_write: { network_access: job.permissionMode === "auto-review" } } };
       const method = job.mode === "fork" && job.nativeSessionId ? "thread/fork" : job.nativeSessionId ? "thread/resume" : "thread/start";
@@ -131,7 +155,8 @@ export class NativeTransport extends EventEmitter {
     const result = await this.request("initialize");
     if (!result || typeof result !== "object") throw nativeIncompatible("Claude stream-json 握手未返回能力");
     if (result.session_state && this.state === "unknown") this.state = result.session_state;
-    this.capabilities = { compact: result.commands?.some((c) => c.name === "compact") === true };
+    const nativeCommands = result.commands || [];
+    this.capabilities = { compact: nativeCommands.some((command) => command.name === "compact"), nativeCommands };
     return result;
   }
   onFrame(frame) {
@@ -172,14 +197,43 @@ export class NativeTransport extends EventEmitter {
     if (frame.id !== undefined && frame.method) { this.emit("approval", { id: frame.id, method: frame.method, params: frame.params || {} }); return; }
     const p = frame.params || {}, method = frame.method;
     if (method === "serverRequest/resolved") { this.emit("interaction-cancelled", p.requestId); return; }
+    if (method === "model/rerouted") this.emit("event", { type: "turn.notice", kind: "model_rerouted", fromModel: p.fromModel, toModel: p.toModel, message: ({ highRiskCyberActivity: "检测到高风险网络安全相关内容" })[p.reason] || p.reason || "" });
+    if (method === "warning" || method === "guardianWarning") this.emit("event", { type: "turn.notice", kind: method === "warning" ? "warning" : "guardian_warning", message: p.message });
+    if (method === "configWarning" || method === "deprecationNotice") this.emit("event", { type: "turn.notice", kind: method === "configWarning" ? "config_warning" : "deprecation", message: [p.summary, p.details].filter(Boolean).join("\n") });
     if (method === "thread/status/changed") { this.state = p.status?.type || "unknown"; this.emit("state", this.state); }
     if (method === "turn/started") { this.turnId = p.turn?.id || this.turnId; this.state = "active"; this.emit("turn", { nativeTurnId: this.turnId }); }
-    if (method === "item/agentMessage/delta") this.emit("event", { type: "stream_delta", textDelta: p.delta });
+    if (method === "turn/plan/updated") this.emit("event", { type: "plan", items: p.plan.map(({ step, status }) => ({ text: step, status: status === "inProgress" ? "in_progress" : status })) });
+    if (method === "item/commandExecution/outputDelta") this.emit("event", { type: "action.output", id: p.itemId, delta: p.delta });
+    if (method === "item/mcpToolCall/progress") this.emit("event", { type: "action.progress", id: p.itemId, message: p.message });
+    if (method === "item/fileChange/patchUpdated" || method === "item/fileChange/outputDelta") {
+      const patches = this.filePatches ||= new Map();
+      const patch = patches.get(p.itemId) || { text: "" };
+      if (p.changes) patch.changes = p.changes.map(fileChangeStats);
+      else patch.text += p.delta;
+      patches.set(p.itemId, patch);
+      this.emit("event", { type: "action.updated", kind: "fileChange", id: p.itemId, status: "running", changes: patch.changes || legacyFileChanges(patch.text) });
+    }
+    if (method === "item/agentMessage/delta") this.emit("event", { type: "stream_delta", textDelta: p.delta, messageId: p.itemId });
     if (/^item\/reasoning\/.*Delta$/.test(method)) this.emit("event", { type: "stream_delta", thinkingDelta: p.delta, thinkingId: p.itemId, sequence: p.sequenceNumber });
     if (method === "item/started" || method === "item/completed") {
       const it = p.item || {}, types = { commandExecution: "command_execution", fileChange: "file_change", agentMessage: "agent_message", mcpToolCall: "mcp_tool_call", webSearch: "web_search", imageView: "image_view" };
+      const startedAtMs = p.startedAtMs ?? it.startedAtMs;
+      if (method === "item/started" && it.type === "agentMessage") {
+        this.emit("event", { type: "stream_delta", messageId: it.id, startedAtMs });
+        return;
+      }
+      if (method === "item/started" && it.type === "mcpToolCall") {
+        this.emit("event", { type: "action", id: it.id, kind: "toolCall", label: `调用工具: ${it.server}.${it.tool}`, detail: JSON.stringify(it.arguments), status: "running", startedAtMs });
+        return;
+      }
+      const fields = { startedAtMs };
+      if (it.type === "fileChange") {
+        if (it.changes?.length) fields.changes = it.changes.map(fileChangeStats);
+        if (method === "item/started") (this.filePatches ||= new Map()).set(it.id, { changes: fields.changes, text: "" });
+        else this.filePatches?.delete(it.id);
+      }
       this.emit("output", { type: method.replace("/", "."), item: { ...it, type: types[it.type] || it.type, text: it.type === "reasoning" ? [...it.summary || [], ...it.content || []].map((part) => typeof part === "string" ? part : part.text || "").join("\n") : it.text,
-        aggregated_output: it.aggregatedOutput, exit_code: it.exitCode } });
+        aggregated_output: it.aggregatedOutput, exit_code: it.exitCode } }, fields);
     }
     if (method === "thread/tokenUsage/updated") {
       const usage = p.tokenUsage?.last || p.tokenUsage?.total;
@@ -188,6 +242,7 @@ export class NativeTransport extends EventEmitter {
     }
     if (method === "thread/compacted" || method === "item/completed" && p.item?.type === "contextCompaction") this.emit("compacted");
     if (method === "turn/completed") {
+      this.filePatches?.clear();
       this.turnId = p.turn?.id || this.turnId;
       this.emit("output", { type: p.turn?.status === "failed" ? "turn.failed" : "turn.completed", error: p.turn?.error, usage: this.usage });
       this.emit("complete", { status: ({ interrupted: "interrupted", failed: "failed" })[p.turn?.status] || "completed" });
@@ -206,15 +261,23 @@ export class NativeTransport extends EventEmitter {
     if (job.effort) await this.optionalRequest("apply_flag_settings", { settings: { effortLevel: job.effort } }, "effort");
     await this.optionalRequest("apply_flag_settings", { settings: { fastMode: !job.customProviderId && job.fast === true } }, "fast");
   }
+  nativeCommandPrompt(job) {
+    const name = /^\/(\S+)/.exec(job.prompt)?.[1];
+    if (name && this.capabilities?.nativeCommands?.some(command => command.name === name)) return job.prompt;
+  }
   async send(job, { inject = false, nativeResume = false } = {}) {
+    const text = nativeResume ? CONTINUE_PROMPT : nativeAttachmentPrompt(job, { imagePrompts: true }, this.nativeCommandPrompt(job));
     if (this.provider === "codex") {
-      const input = nativeResume ? [] : [{ type: "text", text: job.effectivePrompt || job.prompt, text_elements: [] }];
+      const input = nativeResume ? [] : [
+        ...(text ? [{ type: "text", text, text_elements: [] }] : []),
+        ...imageAttachments(job.attachments).map((item) => ({ type: "localImage", path: item.path })),
+      ];
       if (inject) {
         const reply = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input, clientUserMessageId: job.clientMessageId });
         if (reply.turnId !== this.turnId) throw Error("插话轮次已变化，消息未自动重发");
       } else {
         let reply;
-        const params = { threadId: this.threadId, input, clientUserMessageId: nativeResume ? undefined : job.clientMessageId, ...(job.model ? { model: job.model } : {}), ...(job.effort && this.capabilities?.effort !== false ? { effort: job.effort } : {}),
+        const params = { threadId: this.threadId, input, summary: "auto", clientUserMessageId: nativeResume ? undefined : job.clientMessageId, ...(job.model ? { model: job.model } : {}), ...(job.effort && this.capabilities?.effort !== false ? { effort: job.effort } : {}),
           ...(!job.customProviderId && this.capabilities?.fast !== false ? { serviceTier: job.fast ? "fast" : "default" } : {}), approvalPolicy: codexApprovalPolicy(job.permissionMode, job.readOnly), approvalsReviewer: "user", sandboxPolicy: codexSandboxPolicy(job.permissionMode, job.readOnly) };
         try {
           for (;;) {
@@ -240,10 +303,12 @@ export class NativeTransport extends EventEmitter {
       return;
     }
     if (!inject) { this.pendingUsers.clear(); this.result = null; this.interrupting = false; }
+    const images = nativeResume ? [] : await base64ImageBlocks(job.attachments, "anthropic");
+    const content = [...(text || !images.length ? [{ type: "text", text }] : []), ...images];
     const id = job.clientMessageId || randomUUID();
     this.pendingUsers.add(id);
     try { await this.write({ type: "user", uuid: id, session_id: this.threadId || "", parent_tool_use_id: null,
-      message: { role: "user", content: [{ type: "text", text: nativeResume ? CONTINUE_PROMPT : job.effectivePrompt || job.prompt }] } }); }
+      message: { role: "user", content } }); }
     catch (error) { this.pendingUsers.delete(id); throw error; }
   }
   async interrupt() {

@@ -223,6 +223,10 @@ export function parseStreamLine(raw, ctx) {
     return out;
   }
 
+  if (["item.started", "item.updated", "item.completed"].includes(raw.type) && raw.item?.type === "todo_list") {
+    return [{ type: "plan", items: raw.item.items.map(({ text, completed }) => ({ text, status: completed ? "completed" : "pending" })) }];
+  }
+
   if (["item.started", "item.completed"].includes(raw.type) && ["imageGeneration", "ImageGeneration", "image_generation"].includes(raw.item?.type)) {
     const it = raw.item, path = cleanImagePath(it.savedPath || it.saved_path || "");
     const result = it.result && !path ? { dataUrl: it.result.startsWith("data:") ? it.result : `data:image/png;base64,${it.result}` } : undefined;
@@ -270,7 +274,7 @@ export function parseStreamLine(raw, ctx) {
         kind: "commandExecution",
         label: `执行命令: ${truncateText(cmd, 110)}`,
         detail: cmd,
-        output: truncateText(it.aggregated_output || "", 1500),
+        output: it.aggregated_output || "",
         exitCode: it.exit_code ?? null,
         denied,
         durationMs: it.durationMs,
@@ -303,6 +307,7 @@ export function parseStreamLine(raw, ctx) {
         kind: "toolCall",
         label: `调用工具: ${it.server || ""}${it.server && it.tool ? "." : ""}${it.tool || "tool"}`,
         detail: it.arguments ? JSON.stringify(it.arguments) : "",
+        output: extractContentText(it.result?.content || it.content) || (it.result?.structuredContent ? JSON.stringify(it.result.structuredContent) : ""),
         images: contentImages(it.result?.content || it.content || []),
         status: it.error ? "error" : "completed",
       });
@@ -459,6 +464,7 @@ function extractContentImages(content) {
 function applyRolloutRecord(entry, rec) {
   if (rec.payload?.type === "token_count") observeQuota(parseCodexQuota(rec, parseTsMs(rec.timestamp) || Date.now()));
   const recTs = parseTsMs(rec.timestamp);
+  const content = (text, limit) => entry.allTurns ? text : truncateText(text, limit);
 
   if (rec.type === "session_meta") {
     if (rec.payload?.forked_from_id) entry.forkedFromId = rec.payload.forked_from_id;
@@ -488,7 +494,7 @@ function applyRolloutRecord(entry, rec) {
       };
       entry.turns.push(t);
       entry.turnById.set(key, t);
-      if (entry.turns.length > 50) {
+      if (!entry.allTurns && entry.turns.length > 50) {
         const dropped = entry.turns.splice(0, entry.turns.length - 30);
         for (const old of dropped) entry.turnById.delete(old.turnId);
       }
@@ -520,7 +526,7 @@ function applyRolloutRecord(entry, rec) {
       t.lastActivityAtMs = completedMs;
       t.durationMs = p.duration_ms ?? (t.startedAtMs ? Math.max(0, completedMs - t.startedAtMs) : null);
       if (p.last_agent_message) {
-        t.finalMessage = truncateText(p.last_agent_message, 20000);
+        t.finalMessage = content(p.last_agent_message, 20000);
         t.latestMessage = t.finalMessage;
       } else if (!t.finalMessage && t.latestMessage) {
         t.finalMessage = t.latestMessage;
@@ -548,8 +554,8 @@ function applyRolloutRecord(entry, rec) {
           t.userImages = imgs;
         }
         if (text) {
-          if (!t.userMessage) t.userMessage = truncateText(text, 6000);
-          else t.steps.push({ id: item.id || `ur-${t.steps.length}`, kind: "userReply", detail: truncateText(text, 6000), images: imgs.length ? imgs : undefined, completedAtMs: completedMs, status: "completed" });
+          if (!t.userMessage) t.userMessage = content(text, 6000);
+          else t.steps.push({ id: item.id || `ur-${t.steps.length}`, kind: "userReply", detail: content(text, 6000), images: imgs.length ? imgs : undefined, completedAtMs: completedMs, status: "completed" });
         }
       } else if (["imageGeneration", "ImageGeneration", "image_generation"].includes(item.type)) {
         const generated = parseStreamLine({ type: "item.completed", item }, {}).find(event => event.kind === "imageGeneration");
@@ -596,7 +602,7 @@ function applyRolloutRecord(entry, rec) {
           exitCode: item.exit_code ?? item.exitCode ?? null,
           durationMs: item.duration_ms ?? item.durationMs ?? dur,
           completedAtMs: completedMs,
-          outputPreview: truncateText(item.aggregated_output || item.aggregatedOutput || "", 1500),
+          outputPreview: content(item.aggregated_output || item.aggregatedOutput || "", 1500),
           status: item.exit_code && item.exit_code !== 0 ? "error" : "completed",
         });
       } else if (item.type === "FileChange" || item.type === "fileChange" || item.type === "PatchApply") {
@@ -623,6 +629,8 @@ function applyRolloutRecord(entry, rec) {
           id: item.id || `t-${t.steps.length}`,
           kind: "toolCall",
           label: `调用工具: ${toolName}`,
+          ...(entry.allTurns ? { detail: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}),
+            outputPreview: extractContentText(item.result?.content || item.content) || (item.result?.structuredContent ? JSON.stringify(item.result.structuredContent) : "") } : {}),
           durationMs: dur,
           completedAtMs: completedMs,
           status: "completed",
@@ -630,14 +638,14 @@ function applyRolloutRecord(entry, rec) {
       } else if (item.type === "AgentMessage" || item.type === "agentMessage") {
         const text = item.text || extractContentText(item.content);
         if (text) {
-          const truncated = truncateText(text, 20000);
-          t.latestMessage = truncated;
-          if (item.phase === "final_answer" || t.status === "completed") t.finalMessage = truncated;
+          const message = content(text, 20000);
+          t.latestMessage = message;
+          if (item.phase === "final_answer" || t.status === "completed") t.finalMessage = message;
           t.steps.push({
             id: item.id || `m-${t.steps.length}`,
             kind: "agentMessage",
             label: item.phase === "commentary" ? "阶段说明" : "回复内容",
-            detail: truncated,
+            detail: message,
             phase: item.phase || null,
             durationMs: dur,
             completedAtMs: completedMs,
@@ -662,11 +670,14 @@ function applyRolloutRecord(entry, rec) {
           id: callId,
           kind: name === "apply_patch" ? "fileChange" : "toolCall",
           label: name === "apply_patch" ? "应用代码补丁 (apply_patch)" : `调用: ${name}`,
-          detail: typeof p.arguments === "string" ? truncateText(p.arguments, 260) : "",
+          detail: typeof p.arguments === "string" ? content(p.arguments, 260) : "",
           completedAtMs: recTs,
           status: "completed",
         });
       }
+    } else if (entry.allTurns && ["function_call_output", "custom_tool_call_output"].includes(p.type)) {
+      const step = entry.currentTurn.steps.find(s => s.id === p.call_id);
+      if (step) step.outputPreview = extractContentText(p.output) || (p.output ? JSON.stringify(p.output) : "");
     }
   }
 }
@@ -687,18 +698,18 @@ export function findCodexRolloutPaths(nativeSessionId, rolloutPath = null) {
   }
 }
 
-export function parseCodexRolloutIncremental(nativeSessionId) {
-  return parseCodexRolloutsIncremental(nativeSessionId, findCodexRolloutPaths(nativeSessionId));
+export function parseCodexRolloutIncremental(nativeSessionId, options) {
+  return parseCodexRolloutsIncremental(nativeSessionId, findCodexRolloutPaths(nativeSessionId), options);
 }
 
 /** One shared turn state across ordered segments, with byte offsets per file. */
-export function parseCodexRolloutsIncremental(nativeSessionId, rolloutPaths = []) {
+export function parseCodexRolloutsIncremental(nativeSessionId, rolloutPaths = [], { allTurns = false } = {}) {
   const paths = [...new Set(rolloutPaths)].filter((p) => p.endsWith(".jsonl")).sort();
   const empty = { turns: [], totalTurns: 0, totalCommands: 0, totalFilesChanged: 0, fileSize: 0, rolloutPath: null, rolloutPaths: [], usage: null };
   if (!paths.length) return empty;
   let stats;
   try { stats = paths.map((p) => statSync(p)); } catch { return empty; }
-  const key = `${nativeSessionId}\0${paths.join("\0")}`;
+  const key = `${nativeSessionId}\0${allTurns}\0${paths.join("\0")}`;
   let entry = rolloutStateCache.get(key);
   const reset = !entry || stats.some((st, i) => {
     const prev = entry.files[i];
@@ -708,6 +719,7 @@ export function parseCodexRolloutsIncremental(nativeSessionId, rolloutPaths = []
   });
   if (reset) {
     entry = {
+      allTurns,
       files: stats.map((st) => ({ ino: st.ino, offset: 0, mtimeMs: 0, remainder: "", decoder: new StringDecoder("utf8") })),
       turns: [], turnById: new Map(), currentTurn: null, totalTurns: 0,
       forkedFromId: null, totalCommands: 0, totalFilesChanged: 0, referencedImages: new Set(),
@@ -747,7 +759,7 @@ export function parseCodexRolloutsIncremental(nativeSessionId, rolloutPaths = []
   rolloutStateCache.set(key, entry);
   if (rolloutStateCache.size > ROLLOUT_CACHE_MAX) rolloutStateCache.delete(rolloutStateCache.keys().next().value);
   return {
-    turns: entry.turns.slice(-20), totalTurns: entry.totalTurns,
+    turns: allTurns ? entry.turns : entry.turns.slice(-20), totalTurns: entry.totalTurns,
     totalCommands: entry.totalCommands, totalFilesChanged: entry.totalFilesChanged,
     fileSize: entry.files.reduce((n, f) => n + f.offset, 0),
     rolloutPath: paths[0], rolloutPaths: paths, referencedImages: [...entry.referencedImages],
@@ -889,7 +901,7 @@ export const descriptor = {
   residentTransport: "app-server",
   capabilities: { transport: "exec", steering: "queue", interrupt: "signal", resume: "replay", approvals: "launch-flags", rewind: false, compact: false, contextUsage: false, imagePrompts: false, fastMode: true, fork: true, master: true, takeover: "tui", nativeSessions: true, quota: "passive", streaming: "block",
     permissionModes: PERMISSION_MODES },
-  liveTimeline: (nativeSessionId) => ({ ...parseCodexRolloutIncremental(nativeSessionId), source: "codex-rollout" }),
+  liveTimeline: (nativeSessionId, options) => ({ ...parseCodexRolloutIncremental(nativeSessionId, options), source: "codex-rollout" }),
   preflight, prepareEnv,
   normalizeUsage,
   mergeUsage: (previous, raw) => ({ usage: normalizeUsage(raw) || previous?.usage || null }),

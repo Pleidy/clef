@@ -25,7 +25,7 @@ const pendingCompacts = [];
 const interactionSecrets = new Set();
 const sessionAllows = new Set(readSessionCommands(sessionId).turns.flatMap((turn) => turn.approvals || []).filter((a) => a.decision === "session" && a.permissionKey).map((a) => a.permissionKey));
 const adapter = getAdapter(job.provider);
-const capabilities = () => ({ ...nativeCapabilities(adapter.descriptor, job.residentTransport), ...transport?.capabilities, ...(transport?.replayResume ? { resume: "replay" } : {}) });
+const capabilities = () => ({ ...nativeCapabilities(adapter.descriptor, job.residentTransport), ...safe(transport?.capabilities || {}), ...(transport?.replayResume ? { resume: "replay" } : {}) });
 Object.assign(process.env, { CLEF_SESSION_HOST: "1", CLEF_HOST_GENERATION: String(generation), CLEF_SESSION_ID: sessionId, CLEF_ROOT_ID: job.rootSessionId || sessionId });
 const guarded = (fn) => withLease(sessionId, generation, fn);
 const safe = (value) => {
@@ -57,16 +57,44 @@ function sync(status, extra = {}) {
     if (previous?.status !== status || previous.dispatchAllowed !== dispatchAllowed) upsertSessionMeta(sessionId, { status, dispatchAllowed }, { expectedTurnId: current.turnId });
   });
 }
+function flushCommandOutput(id) {
+  const pending = current.commandOutput.get(id);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  current.commandOutput.delete(id);
+  event({ type: "action.output", turnId: current.turnId, id, delta: redactSecrets(pending.delta, interactionSecrets) });
+}
 function output(ev) {
-  if (!nativeReady || !current || finishing) return;
+  if (!current || finishing) return;
+  // Configuration and deprecation notices can arrive during thread/start.
+  if (ev.type === "turn.notice") { event({ ...ev, turnId: current.turnId }); return; }
+  if (!nativeReady) return;
+  if (ev.type === "action.output") {
+    // The adapter omits Codex internal hook commands from the timeline.
+    if (!current.actionIds.has(ev.id)) return;
+    const pending = current.commandOutput.get(ev.id);
+    if (pending) pending.delta += ev.delta;
+    else current.commandOutput.set(ev.id, { delta: ev.delta, timer: setTimeout(() => flushCommandOutput(ev.id), 250) });
+    return;
+  }
+  if (ev.type === "action.progress") { event({ ...ev, turnId: current.turnId }); return; }
+  if (ev.type === "action" && ev.kind === "commandExecution" && ev.status !== "running") flushCommandOutput(ev.id);
   if (trackTurnOutput(current, ev, (data) => event({ ...data, turnId: current.turnId }))) { sync("running"); return; }
   if (ev.type === "message") { context.lastMessage = ev.text; if (ev.phase === "final") context.finalMessage = ev.text; }
   if (ev.type === "error") { context.isError = true; context.errorMessage = ev.message; }
   if (ev.type === "stream_delta") {
-    if ((ev.textDelta || ev.activeTool) && current.stream.thinkingActive) { event({ type: "thinking.end", turnId: current.turnId }); current.stream.thinkingActive = false; }
-    if (ev.thinkingDelta) { current.stream.thinkingActive = true; event({ type: "thinking", turnId: current.turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" }); }
     const stream = current.stream;
     for (const key of ev.reset || []) stream[key] = key === "thinkingTokens" ? 0 : "";
+    if ((ev.messageId || ev.textDelta || ev.activeTool) && stream.thinkingActive) { event({ type: "thinking.end", turnId: current.turnId }); stream.thinkingActive = false; }
+    if (ev.thinkingDelta) {
+      if (!stream.thinkingActive || current.step.id !== ev.thinkingId) current.step = { id: ev.thinkingId, kind: "thinking", label: "思考中", startedAtMs: Date.now() };
+      stream.thinkingActive = true;
+      event({ type: "thinking", turnId: current.turnId, id: ev.thinkingId, delta: ev.thinkingDelta, sequence: ev.sequence, status: "running" });
+    }
+    if ((ev.messageId || ev.textDelta) && (current.step.kind !== "agentMessage" || current.step.id !== ev.messageId)) {
+      current.step = { id: ev.messageId, kind: "agentMessage", label: "正在生成回复…", startedAtMs: ev.startedAtMs ?? Date.now() };
+    }
+    if (ev.activeTool && ev.activeTool !== stream.activeTool) current.step = { kind: "toolCall", label: `正在准备 ${ev.activeTool}…`, startedAtMs: Date.now() };
     if (ev.textDelta) stream.text = (stream.text + ev.textDelta).slice(-20000);
     if (ev.thinkingDelta) stream.thinking = (stream.thinking + ev.thinkingDelta).slice(-3000);
     if (ev.thinkingTokens) stream.thinkingTokens = ev.thinkingTokens;
@@ -76,11 +104,22 @@ function output(ev) {
     return;
   }
   event({ ...ev, type: ev.type === "action" && current.actionIds.has(ev.id) ? "action.updated" : ev.type, turnId: current.turnId });
-  if (ev.type === "action") {
-    current.step = { kind: ev.kind, label: ev.label, startedAtMs: Date.now() };
-    if (!current.actionIds.has(ev.id)) { current.actionIds.add(ev.id); if (ev.kind === "commandExecution") current.commands++; if (ev.kind === "fileChange") current.files++; }
+  if (ev.type === "message") {
+    current.stream.text = "";
+    if (current.step.kind === "agentMessage") current.step = { kind: "thinking", label: "思考中", startedAtMs: Date.now() };
   }
-  if (ev.type === "thinking") current.step = { kind: "thinking", label: "思考中", startedAtMs: Date.now() };
+  if (ev.type === "action" && !current.actionIds.has(ev.id)) {
+    current.step = { id: ev.id, kind: ev.kind, label: ev.label, startedAtMs: ev.startedAtMs ?? Date.now() };
+    current.actionIds.add(ev.id);
+    if (ev.kind === "commandExecution") current.commands++;
+    if (ev.kind === "fileChange") current.files++;
+  }
+  if (ev.type === "thinking") {
+    if (ev.status === "running" && (!current.stream.thinkingActive || current.step.id !== ev.id)) {
+      current.step = { id: ev.id, kind: "thinking", label: "思考中", startedAtMs: ev.startedAtMs ?? Date.now() };
+    }
+    current.stream.thinkingActive = ev.status === "running";
+  }
   sync(current.interrupted ? "interrupting" : "running");
 }
 const keyForApproval = (request) => createHash("sha256").update(JSON.stringify([request.method, request.params.tool_name,
@@ -208,11 +247,12 @@ async function connect(next) {
     if (hosts()[sessionId]?.idle !== idle) host("resident", { idle, capabilities: capabilities() });
   });
   transport.on("context", (contextUsage) => { meta({ contextUsage, capabilities: capabilities() }); const live = readLiveState(sessionId); if (live) guarded(() => writeLiveState(sessionId, { ...live, contextUsage, capabilities: capabilities() })); });
+  transport.on("commands", () => { if (launchKey && !closing) host("resident", { idle: hosts()[sessionId]?.idle, capabilities: capabilities() }); });
   transport.on("compacted", () => { if (!compacting) event({ type: "context.compacted", afterTurnId: current?.turnId || readLiveState(sessionId)?.turnId }); });
   transport.on("resume-replay", () => { transport.replayResume = true; host("resident", { capabilities: capabilities() }); });
-  transport.on("output", (raw) => {
+  transport.on("output", (raw, fields) => {
     if (!nativeReady || !context) return;
-    for (const ev of adapter.parseStreamLine(raw, context)) output(ev);
+    for (const ev of adapter.parseStreamLine(raw, context)) output(fields ? { ...ev, ...fields } : ev);
   });
   transport.on("event", output);
   transport.on("approval", (request) => void approval(request).catch(fatal));
@@ -230,7 +270,7 @@ async function connect(next) {
 }
 function begin(next) {
   job = next; lastUsedAtMs = Date.now();
-  current = { ...next, commands: 0, files: 0, actionIds: new Set(), startedAtMs: Date.now(), step: { kind: "thinking", label: "思考中", startedAtMs: Date.now() }, stream: { text: "", thinking: "", thinkingTokens: 0, activeTool: "", updatedAtMs: Date.now() } };
+  current = { ...next, commands: 0, files: 0, actionIds: new Set(), commandOutput: new Map(), startedAtMs: Date.now(), step: { kind: "thinking", label: "思考中", startedAtMs: Date.now() }, stream: { text: "", thinking: "", thinkingTokens: 0, activeTool: "", updatedAtMs: Date.now() } };
   context = { nativeSessionId: next.nativeSessionId || "", lastMessage: "", finalMessage: "", deniedActions: [], isError: false, usage: null, model: next.model };
   event({ ...Object.fromEntries(["turnId", "clientMessageId", "commandType", "provider", "prompt", "attachments", "model", "effort", "permissionMode", "permissionOverrideOnce", "fast", "modelProfileId", "modelProfileAlias", "runId", "runTitle", "workflowStage", "roleLabel", "taskTitle", "taskIntent", "masterSessionId", "parentSessionId", "rootSessionId"].map((key) => [key, next[key]])), type: "turn_start" });
   const accepted = readSessionCommands(sessionId).commands.find((command) => command.clientMessageId === next.clientMessageId);
@@ -293,6 +333,7 @@ async function finish(status) {
   const finishAtMs = Date.now(), timing = {};
   const previous = current, finalMessage = context.finalMessage || context.lastMessage || "", completedAtMs = Date.now(), durationMs = completedAtMs - previous.startedAtMs;
   clearTimeout(previous.streamTimer);
+  for (const id of previous.commandOutput.keys()) flushCommandOutput(id);
   if (current.interrupted) status = "interrupted";
   if (context.isError && status !== "interrupted") status = "failed";
   const q = status === "completed" ? classifyFinalMessageQuestion(finalMessage, context.deniedActions) : null;

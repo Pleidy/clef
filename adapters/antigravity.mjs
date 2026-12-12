@@ -336,13 +336,14 @@ export function parseStreamLine(raw, ctx) {
               ? "error"
               : "completed";
 
+      const output = su.tool_info?.output || errMsg || "";
       out.push({
         type: "action",
         id: `agy-t-${idx}`,
         kind: isDenied ? "deniedAction" : kind,
         label: isDenied ? `被拒绝的操作: ${detail || label}` : label,
         detail,
-        output: truncateText(su.tool_info?.output || errMsg || "", 1500),
+        output: typeof output === "string" ? output : JSON.stringify(output),
         denied: isDenied,
         durationMs: typeof su.duration_seconds === "number" ? Math.round(su.duration_seconds * 1000) : null,
         status,
