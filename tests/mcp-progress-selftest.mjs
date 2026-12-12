@@ -9,7 +9,7 @@ import vm from "node:vm";
 const home = mkdtempSync(join(tmpdir(), "clef-mcp-progress-"));
 Object.assign(process.env, { HOME: home, CLEF_HOME: join(home, ".clef"), CODEX_HOME: join(home, ".codex"), CLEF_CODEX_HOME: join(home, "codex-home"), BRIDGE_CODEX_HOME: join(home, "codex-home") });
 const { getDescriptor, PROVIDER_IDS } = await import("../adapters/index.mjs");
-const { waitProgressMessage } = await import("../core/wait.mjs");
+const { recordWaitDeliveries, waitProgressMessage } = await import("../core/wait.mjs");
 const { workerSilenceNotice } = await import("../core/store-base.mjs");
 const source = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const output = [], intervals = new Map(), waits = [];
@@ -20,7 +20,8 @@ const context = vm.createContext({
   getDescriptor, PROVIDER_IDS, readSettings: () => ({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true }])) }),
   createInterface: () => ({ on: (_event, fn) => { lineHandler = fn; } }),
   getSessionMeta: () => null, findSessionByNativeId: () => null,
-  waitProgressMessage,
+  appendLog: () => {},
+  recordWaitDeliveries, waitProgressMessage,
   waitForTargets: (options) => new Promise((resolve, reject) => waits.push({ options, resolve, reject })),
   setInterval: (fn, delay) => { const timer = { id: ++clockId, unref() {} }; intervals.set(timer, { fn, delay }); return timer; },
   clearInterval: (timer) => intervals.delete(timer),

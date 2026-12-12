@@ -9,11 +9,13 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getDescriptor } from "../adapters/index.mjs";
+import { isReturnedResult } from "./runs.mjs";
 import {
   eventsPath,
   findSessionByNativeId,
   getSessionMeta,
   isWorkerAlive,
+  isWorkerSession,
   parseBridgeEventsIncremental,
   readLiveState,
   truncateText,
@@ -64,9 +66,9 @@ function loadSessionSteps(inputId) {
   const flat = [];
   for (const t of turns) {
     if (t.userMessage) {
-      flat.push({ kind: "user", detail: t.userMessage });
+      flat.push({ item: { kind: "user", detail: t.userMessage }, turnId: t.turnId });
     }
-    for (const s of t.steps || []) flat.push(s);
+    for (const item of t.steps || []) flat.push({ item, turnId: t.turnId });
   }
 
   let status = live?.status || meta?.status || (turns[turns.length - 1]?.status === "running" ? "running" : "completed");
@@ -78,32 +80,59 @@ function loadSessionSteps(inputId) {
   return { sid, provider, status, flat, live, meta };
 }
 
-export async function viewSession(inputId, cursor = 0, { waitSec = 0, full = false } = {}) {
+export async function viewSession(inputId, cursor = 0, { waitSec = 0, full = false, includeResult = false } = {}) {
   const maxWait = Math.min(Math.max(Number(waitSec) || 0, 0), 110);
   const deadline = Date.now() + maxWait * 1000;
 
   for (;;) {
-    const { sid, status, flat, meta } = loadSessionSteps(inputId);
+    const { sid, status, flat, live, meta } = loadSessionSteps(inputId);
     const start = Math.max(0, Math.min(Number(cursor) || 0, flat.length));
     const slice = flat.slice(start);
-    const lines = [];
+    const captureResults = includeResult && isWorkerSession(meta);
+    const lines = [], replies = new Map(), results = [];
     const notice = userDecisionNotice(meta);
     if (notice) lines.push(`⚠ ${notice}`);
-    for (const item of slice) {
+    for (const { item, turnId } of slice) {
       if (item.kind === "user") {
         lines.push(`**▶ 输入：**\n${full ? item.detail : truncateText(item.detail, 400)}`);
       } else {
         const line = formatStep(item, full);
         if (line) lines.push(line);
+        if (captureResults && line && item.kind === "agentMessage") {
+          if (!replies.has(turnId)) replies.set(turnId, new Set());
+          replies.get(turnId).add(line);
+        }
       }
     }
 
+    if (captureResults) {
+      const turnId = live?.turnId || meta?.activeTurnId;
+      const journal = parseBridgeEventsIncremental(eventsPath(sid), "", { allTurns: true });
+      for (const turn of journal.turns) {
+        if (!turn.completedAtMs || !turn.finalMessage || !isReturnedResult(turn) || journal.resultDeliveries?.has(turn.turnId)) continue;
+        const line = formatStep({ kind: "agentMessage", detail: turn.finalMessage }, full);
+        if ([turn.turnId, turn.nativeTurnId, ...(turn.nativeTurnIds || [])].some((id) => replies.get(id)?.has(line))) {
+          results.push({ sessionId: sid, turnId: turn.turnId, status: turn.status, questionInfo: turn.questionInfo });
+        }
+      }
+      const questionInfo = live?.questionInfo || meta.questionInfo;
+      if (turnId && isReturnedResult({ status, questionInfo }) && !results.some((result) => result.turnId === turnId) &&
+          (!start || !journal.resultDeliveries?.has(turnId))) {
+        const turn = journal.turns.find((item) => item.turnId === turnId);
+        const finalMessage = live?.finalMessage || turn?.finalMessage || live?.error || meta?.error ||
+          (status === "completed" ? meta.lastFinalMessage : "") || "";
+        const line = formatStep({ kind: "agentMessage", detail: finalMessage }, full);
+        if (line && !lines.includes(line)) lines.push(line);
+        results.push({ sessionId: sid, turnId, status, questionInfo });
+      }
+    }
     if (lines.length || status !== "running" || Date.now() >= deadline) {
       return {
         sessionId: sid,
         text: lines.join("\n\n"),
         cursor: flat.length,
         status,
+        results,
       };
     }
 

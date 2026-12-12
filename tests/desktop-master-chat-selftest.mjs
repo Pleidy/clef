@@ -84,7 +84,7 @@ try {
   const repo = join(root, "Clef"), worktree = join(repo, ".clef/worktrees/x"); mkdirSync(repo);
   execFileSync("git", ["init", "-q", repo]); execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
   execFileSync("git", ["-C", repo, "worktree", "add", "-qb", "fixture-worktree", worktree]);
-  assert.deepEqual(store.projectInfo(worktree), { name: "Clef", root: realpathSync(repo), exists: true });
+  assert.deepEqual(store.projectInfo(worktree), { name: "Clef", root: realpathSync(repo), exists: true, git: true });
   const missing = join(root, "deleted-project"); assert.equal(store.projectInfo(missing).exists, false);
   assert.deepEqual(await (await fetch(`${base}/api/project-info?cwd=${encodeURIComponent(worktree)}`)).json(), store.projectInfo(worktree));
   store.upsertSessionMeta("cleaned-worktree", { provider: "codex", cwd: missing, isolation: { repoCwd: repo, cleanedAtMs: Date.now() }, status: "completed" });

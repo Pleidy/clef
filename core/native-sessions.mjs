@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { findCodexRolloutPaths, parseCodexRolloutsIncremental } from "../adapters/codex.mjs";
 import { getAdapter, getDescriptor } from "../adapters/index.mjs";
-import { projectInfo, readHiddenLegacySet, truncateText } from "./store.mjs";
+import { projectInfo, readHiddenLegacySet, sessionProject, truncateText } from "./store.mjs";
 import { addUsage, normalizeUsage } from "./usage.mjs";
 
 let DatabaseSync;
@@ -55,9 +55,9 @@ function parseWindow(buf, skipFirst) {
   return records;
 }
 
-function emptyClaudeState(ino) {
+function emptyClaudeState(ino, allTurns) {
   return {
-    ino, offset: 0, mtimeMs: 0, remainder: Buffer.alloc(0), remainderStart: 0,
+    ino, allTurns, offset: 0, mtimeMs: 0, remainder: Buffer.alloc(0), remainderStart: 0,
     turns: [], current: null, totalTurns: 0, totalCommands: 0, totalFilesChanged: 0,
     assistants: new Map(), tools: new Map(), images: new Map(), seen: new Set(),
     title: "", cwd: "", model: null, bytesRead: 0,
@@ -77,11 +77,11 @@ function sanitizeBlocks(content, rec, entry, location) {
       entry.images.set(`${rec.uuid}:${imageIdx}`, { ...location, ino: entry.ino, mediaType });
       return [meta];
     }
-    if (block.type === "text") return block.text?.trim() ? [{ type: "text", text: truncateText(block.text, 100_000) }] : [];
+    if (block.type === "text") return block.text?.trim() ? [{ type: "text", text: entry.allTurns ? block.text : truncateText(block.text, 100_000) }] : [];
     if (block.type === "thinking") return block.thinking?.trim() ? [{ type: "thinking", thinking: truncateText(block.thinking, 30_000) }] : [];
     if (block.type === "tool_result") return [{
       type: "tool_result", tool_use_id: block.tool_use_id, is_error: Boolean(block.is_error),
-      content: typeof block.content === "string" ? truncateText(block.content, 12_000) : visit(block.content),
+      content: typeof block.content === "string" ? (entry.allTurns ? block.content : truncateText(block.content, 12_000)) : visit(block.content),
     }];
     if (block.type === "tool_use") {
       // Inputs can contain image data too; the UI needs a compact textual description only.
@@ -104,7 +104,7 @@ function newTurn(entry, rec) {
   };
   entry.turns.push(turn);
   entry.current = turn;
-  if (entry.turns.length > 50) {
+  if (!entry.allTurns && entry.turns.length > 50) {
     const dropped = new Set(entry.turns.splice(0, entry.turns.length - 30));
     // Retain the message-id/usage pair after old render content is trimmed, so
     // session totals and deduplication still cover the complete main thread.
@@ -147,7 +147,7 @@ function applyClaudeRecord(entry, rec, location) {
       const tool = entry.tools.get(block.tool_use_id);
       const output = typeof block.content === "string" ? block.content : textContent(block.content);
       if (tool) {
-        tool.step.outputPreview = truncateText(output, 6000);
+        tool.step.outputPreview = entry.allTurns ? output : truncateText(output, 6000);
         tool.step.status = block.is_error ? "error" : "completed";
         tool.step.completedAtMs = time || null;
       }
@@ -294,6 +294,7 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
       totalTurns: 0, totalCommands: 0, totalFilesChanged: 0,
       ...values,
       project: project.name, projectRoot: project.root, projectRootExists: project.exists,
+      ...sessionProject(values, project),
       takeoverCommand: getAdapter(provider).takeoverCommand(id, values.cwd, true),
     };
   }
@@ -339,14 +340,15 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
     return file ? { provider: "claude", file, meta: claudeRecord(file) } : null;
   }
 
-  async function parseClaude(file) {
-    if (pending.has(file.filePath)) return pending.get(file.filePath);
+  async function parseClaude(file, allTurns = false) {
+    const key = allTurns ? `${file.filePath}\0full` : file.filePath;
+    if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       const fh = await open(file.filePath, "r");
       try {
         const st = await fh.stat();
-        let entry = details.get(file.filePath);
-        if (!entry || entry.ino !== st.ino || st.size < entry.offset || (st.size === entry.offset && entry.mtimeMs !== st.mtimeMs)) entry = emptyClaudeState(st.ino);
+        let entry = allTurns ? null : details.get(file.filePath);
+        if (!entry || entry.ino !== st.ino || st.size < entry.offset || (st.size === entry.offset && entry.mtimeMs !== st.mtimeMs)) entry = emptyClaudeState(st.ino, allTurns);
         entry.bytesRead = 0;
         if (entry.offset < st.size) {
           const buf = Buffer.allocUnsafe(CHUNK_BYTES);
@@ -383,30 +385,32 @@ export function createNativeSessions({ home = homedir(), hiddenReader = readHidd
         entry.usage = usage ? { ...usage, mainThreadOnly: true } : null;
         const cachedSummary = summaries.get(file.filePath);
         if (cachedSummary?.signature === stamp(st) && entry.title) cachedSummary.value.title = entry.title;
-        details.delete(file.filePath);
-        details.set(file.filePath, entry);
-        if (details.size > 16) details.delete(details.keys().next().value);
+        if (!allTurns) {
+          details.delete(file.filePath);
+          details.set(file.filePath, entry);
+          if (details.size > 16) details.delete(details.keys().next().value);
+        }
         return entry;
       } finally { await fh.close(); }
     })();
-    pending.set(file.filePath, work);
-    try { return await work; } finally { pending.delete(file.filePath); }
+    pending.set(key, work);
+    try { return await work; } finally { pending.delete(key); }
   }
 
-  async function detail(id) {
+  async function detail(id, { allTurns = false } = {}) {
     const found = find(id);
     if (!found) return null;
     if (found.provider === "codex") {
       const paths = findCodexRolloutPaths(id, found.row.rollout_path);
-      const timeline = parseCodexRolloutsIncremental(id, paths);
+      const timeline = parseCodexRolloutsIncremental(id, paths, { allTurns });
       return { ...found.meta, ...timeline, usage: timeline.usage || found.meta.usage, turns: timeline.turns.map((t) => ({ ...t, status: "completed" })), source: "native", readonlyNative: true, status: "completed", questionInfo: null };
     }
-    const entry = await parseClaude(found.file);
+    const entry = await parseClaude(found.file, allTurns);
     const last = entry.turns.at(-1);
     const cwd = entry.cwd || found.meta.cwd;
     return {
-      ...found.meta, title: entry.title || found.meta.title, cwd, model: entry.model || found.meta.model,
-      takeoverCommand: getAdapter(found.provider).takeoverCommand(id, cwd), turns: entry.turns.slice(-20),
+      ...found.meta, ...sessionProject({ cwd }), title: entry.title || found.meta.title, cwd, model: entry.model || found.meta.model,
+      takeoverCommand: getAdapter(found.provider).takeoverCommand(id, cwd), turns: allTurns ? entry.turns : entry.turns.slice(-20),
       totalTurns: entry.totalTurns, totalCommands: entry.totalCommands, totalFilesChanged: entry.totalFilesChanged,
       fileSize: found.file.st.size, lastPreview: truncateText(last?.finalMessage || found.meta.lastPreview, 160),
       lastTurnStepsCount: last?.steps.length || 0, bytesRead: entry.bytesRead,

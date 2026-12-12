@@ -1,5 +1,5 @@
 import { existsSync, watch, watchFile, unwatchFile } from "node:fs";
-import { atomicWriteJson, ensureDirs, eventsPath, livePath, readSessionsIndex, sessionChanges, SESSIONS_FILE, withDirLock } from "./store.mjs";
+import { atomicWriteJson, ensureDirs, eventsPath, livePath, readSessionsIndex, sessionChanges, RUNS_FILE, SESSIONS_FILE, withDirLock } from "./store.mjs";
 
 /** Files remain the cross-process bus; SSE transports projection deltas, never dispatches commands. */
 export function createSessionStream({ list, detail }) {
@@ -49,7 +49,7 @@ export function createSessionStream({ list, detail }) {
   const reconcileWatchers = () => {
     const ids = new Set([...clients].flatMap((client) => client.ids));
     for (const session of Object.values(readSessionsIndex().sessions)) if (["starting", "running", "interrupting", "queued"].includes(session.status)) ids.add(session.sessionId);
-    const paths = new Set([SESSIONS_FILE, ...[...ids].flatMap((id) => [eventsPath(id), livePath(id)])]);
+    const paths = new Set([SESSIONS_FILE, RUNS_FILE, ...[...ids].flatMap((id) => [eventsPath(id), livePath(id)])]);
     for (const [path, watcher] of watchers) if (!paths.has(path)) { watcher.close(); watchers.delete(path); }
     for (const path of paths) {
       if (watchers.has(path)) continue;
@@ -83,7 +83,7 @@ export function createSessionStream({ list, detail }) {
       res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no" });
       res.write("retry: 1500\n\n");
       const client = { res, sessions: new Map(), ids: [...new Set((params.get("sessionIds") || params.get("sessionId") || "").split(",").filter(Boolean))], options: {
-        masterSessionId: params.get("masterSessionId") || "", scope: params.get("scope") || "all", provider: params.get("provider") || "all", statusFilter: params.get("status") || "all", source: params.get("source") || "bridge",
+        masterSessionId: params.get("masterSessionId") || "", scope: params.get("scope") || "all", provider: params.get("provider") || "all", statusFilter: params.get("status") || "all", source: params.get("source") || "bridge", includeWorkspace: params.get("workspace") === "1",
       } };
       clients.add(client);
       reconcileWatchers();

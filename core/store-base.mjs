@@ -13,6 +13,7 @@ export const DATA_ROOT = process.env.CLEF_HOME || join(homedir(), ".clef");
 export const BRIDGE_ROOT = DATA_ROOT;
 export const STATE_DIR = join(BRIDGE_ROOT, "state");
 export const SESSIONS_FILE = join(STATE_DIR, "sessions.json");
+export const RUNS_FILE = join(STATE_DIR, "runs.json");
 export const LIVE_DIR = join(STATE_DIR, "live");
 export const EVENTS_DIR = join(STATE_DIR, "events");
 export const DIRECT_DIR = join(STATE_DIR, "direct");

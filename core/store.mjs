@@ -9,6 +9,7 @@ import { execGit } from "./git.mjs";
 import { collectTurnImages, finishThinking, projectThinking } from "./session-content.mjs";
 import { addUsage } from "./usage-math.mjs";
 import { deleteCheckpoints } from "./checkpoints.mjs";
+import { deleteSessionAttachments } from "./attachments.mjs";
 import { randomUUID } from "node:crypto";
 import { normalizeSessionPermissions, resolvePermissionMode } from "./permissions.mjs";
 import { EventEmitter } from "node:events";
@@ -16,7 +17,7 @@ export const sessionChanges = new EventEmitter();
 import { normalizeModelProfiles, normalizeProviderModels, validateModelProfiles } from "./model-profiles.mjs";
 import { validateProviderNetwork } from "./provider-network.mjs";
 import {
-  appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync
+  appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
@@ -63,6 +64,8 @@ export const NO_PROJECT = "无";
 
 export const CALLER_PREFIX = {
   claude: "cc",
+  "claude-desktop": "cc",
+  "claude-cli": "cc",
   codex: "cx",
   antigravity: "ag",
   opencode: "oc",
@@ -238,28 +241,40 @@ export function projectInfo(cwd) {
 }
 export function projectName(cwd) { return projectInfo(cwd).name; }
 
+export function sessionProject({ cwd, repoCwd, noProject, projectName: explicitName }, info = projectInfo(repoCwd || cwd)) {
+  const root = info.root;
+  if (noProject || !root || root.split("/").includes(".agent-bridge") || (!explicitName && (!info.git && (!info.exists || info.name === NO_PROJECT) || isScratchProject(root)))) {
+    return { projectKey: "", projectLabel: "" };
+  }
+  return { projectKey: root.toLowerCase(), projectLabel: info.git ? info.name : explicitName || info.name };
+}
+
 function resolveProjectInfo(dir) {
   try {
-    const common = execGit(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    const [top, common] = execGit(["-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
-    }).trim();
+    }).trim().split("\n");
     if (common) {
-      const root = basename(common) === ".git" ? dirname(common) : common;
-      return { name: basename(root), root, exists: true };
+      const root = realpathSync.native(basename(common) === ".git" ? dirname(common) : top);
+      const name = basename(root);
+      const actualName = process.platform === "darwin" ? readdirSync(dirname(root)).find((entry) => entry.toLowerCase() === name.toLowerCase()) : name;
+      return { name: actualName || name, root, exists: true, git: true };
     }
   } catch {}
   return { name: fallbackProjectName(dir), root: dir, exists: true };
 }
-function fallbackProjectName(dir) {
-  const home = homedir();
-  const noProject =
-    dir === home || dir.startsWith(join(DATA_ROOT, "scratch") + "/") ||
-    dir === "/" ||
+function isScratchProject(dir) {
+  const scratch = join(DATA_ROOT, "scratch");
+  return dir === scratch || dir.startsWith(scratch + "/") ||
     dir.includes("/Library/Application Support/Claude/scratch-workspaces/") ||
     dir.includes("/.gemini/antigravity/scratch") ||
-    dir.startsWith(join(home, "Documents", "Codex")) ||
+    dir.startsWith(join(homedir(), "Documents", "Codex"));
+}
+
+function fallbackProjectName(dir) {
+  const noProject = dir === homedir() || dir === "/" || isScratchProject(dir) ||
     /^\/(private\/)?(tmp|var\/folders)(\/|$)/.test(dir);
   return noProject ? NO_PROJECT : basename(dir) || NO_PROJECT;
 }
@@ -304,6 +319,10 @@ export function formatSessionTitle({ caller = "cli", cwd = "", masterTitle = "",
   return `${prefix}${mmdd()}｜${proj}｜${topic}（${n}）`;
 }
 
+export function formatWorkerTitle(label, prompt) {
+  return String(label || "").trim() || [...String(prompt || "").replace(/\s+/g, " ").trim()].slice(0, 20).join("") || "会话";
+}
+
 // ---------------------------------------------------------------------------
 // Sessions Index & Live State
 // ---------------------------------------------------------------------------
@@ -321,13 +340,16 @@ export function getSessionMeta(sessionId) {
 export function findSessionByNativeId(nativeId) {
   if (!nativeId) return null;
   const idx = readSessionsIndex();
+  let external = null;
   for (const s of Object.values(idx.sessions || {})) {
-    if (s.sessionId === nativeId || s.nativeSessionId === nativeId) return s;
+    if (s.sessionId !== nativeId && s.nativeSessionId !== nativeId) continue;
+    if (!s.external) return s;
+    external ||= s;
   }
-  return null;
+  return external;
 }
 
-export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
+export function upsertSessionMeta(sessionId, patch, { expectedTurnId, externalMaster } = {}) {
   ensureDirs();
   return withDirLock(SESSIONS_FILE, () => {
     const idx = readSessionsIndex();
@@ -341,6 +363,9 @@ export function upsertSessionMeta(sessionId, patch, { expectedTurnId } = {}) {
     if (next.manualTitle) next.title = next.manualTitle;
     else if (next.autoTitle) next.title = next.autoTitle;
     if (isPlatformMaster(next) && (next.manualTitle || next.autoTitle)) next.masterTitle = next.title;
+    if (externalMaster && !Object.hasOwn(idx.sessions, externalMaster.sessionId)) {
+      idx.sessions[externalMaster.sessionId] = { ...externalMaster, createdAtMs: next.createdAtMs, updatedAtMs: next.updatedAtMs };
+    }
     idx.sessions[sessionId] = next;
     atomicWriteJson(SESSIONS_FILE, idx);
     return next;
@@ -457,7 +482,8 @@ export function appendEvent(sessionId, evt) {
   const file = eventsPath(sessionId);
   if (evt.type?.startsWith("command.")) commandJournals.add(file);
   const record = { ts: Date.now(), ...evt };
-  const attention = evt.type === "turn_complete" && ["completed", "waiting_input"].includes(evt.status) || evt.type === "approval.requested" && !evt.automatic;
+  const attention = (evt.type === "turn_complete" && ["completed", "waiting_input"].includes(evt.status) || evt.type === "approval.requested" && !evt.automatic) &&
+    !isWorkerSession(getSessionMeta(sessionId));
   const records = attention ? [record, { ts: record.ts, type: "session.attention", turnId: evt.turnId, reason: evt.type === "approval.requested" ? evt.interaction ? "waiting_input" : "approval" : evt.status }] : [record];
   appendRotating(file, records.map((item) => JSON.stringify(sanitizeTerminalValue(item))).join("\n") + "\n", { events: true });
   sessionChanges.emit("change", sessionId);
@@ -467,8 +493,13 @@ export function isPlatformMaster(session) {
   return session?.sessionRole === "master" && session?.masterSessionId === session?.sessionId;
 }
 
+export function isWorkerSession(session) {
+  return Boolean(session && session.sessionRole !== "master" && session.masterSessionId !== session.sessionId &&
+    (session.sessionRole === "worker" || session.masterSessionId));
+}
+
 export function canQueueSession(session) {
-  return Boolean(session && !session.readonlyNative && !session.legacy);
+  return Boolean(session && !session.external && !session.readonlyNative && !session.legacy);
 }
 
 export function readSessionCommands(sessionId) {
@@ -577,28 +608,35 @@ export function deleteBridgeSession(sessionId) {
   const live = readLiveState(sessionId);
   const meta = getSessionMeta(sessionId);
   if (isTurnActive(live, meta).active || hasPendingWorktree(meta)) return false;
-  deleteCheckpoints(sessionId);
-  for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
-    const path = join(WORKSPACES_DIR, file);
-    withDirLock(path, () => {
-      const ledger = readJsonSafe(path, null);
-      if (!ledger) return;
-      ledger.active = (ledger.active || []).filter((item) => item.sessionId !== sessionId);
-      ledger.queue = (ledger.queue || []).filter((item) => item.sessionId !== sessionId);
-      atomicWriteJson(path, ledger, { mode: 0o600 });
-    });
+  if (meta && !meta.external) {
+    try { deleteSessionAttachments(meta); } catch { return false; }
+  }
+  if (!meta?.external) {
+    deleteCheckpoints(sessionId);
+    for (const file of readdirSync(WORKSPACES_DIR).filter((f) => f.endsWith(".json"))) {
+      const path = join(WORKSPACES_DIR, file);
+      withDirLock(path, () => {
+        const ledger = readJsonSafe(path, null);
+        if (!ledger) return;
+        ledger.active = (ledger.active || []).filter((item) => item.sessionId !== sessionId);
+        ledger.queue = (ledger.queue || []).filter((item) => item.sessionId !== sessionId);
+        atomicWriteJson(path, ledger, { mode: 0o600 });
+      });
+    }
   }
   let removed = false;
   withDirLock(SESSIONS_FILE, () => {
     const idx = readSessionsIndex();
     if (idx.sessions && idx.sessions[sessionId]) {
+      if (meta?.external && Object.values(idx.sessions).some((s) => s.sessionId !== sessionId && s.masterSessionId === sessionId)) return;
       delete idx.sessions[sessionId];
       atomicWriteJson(SESSIONS_FILE, idx);
       removed = true;
     }
   });
+  if (meta?.external && !removed) return false;
   const nativeSessionId = meta?.nativeSessionId || live?.nativeSessionId;
-  try { if ((meta?.provider || live?.provider) === "codex" && nativeSessionId) {
+  try { if (!meta?.external && (meta?.provider || live?.provider) === "codex" && nativeSessionId) {
     const home = process.env.CLEF_CODEX_HOME || process.env.BRIDGE_CODEX_HOME || join(BRIDGE_ROOT, "codex-home");
     for (const dir of ["sessions", "archived_sessions", "api-key/sessions", "api-key/archived_sessions"]) {
       const root = join(home, dir);
@@ -770,6 +808,12 @@ function applyBridgeEvent(entry, ev) {
   };
 
   if (ev.type === "session.attention") { entry.attention = { turnId, reason: ev.reason, atMs: ts }; return; }
+  if (ev.type === "turn.result_delivered") {
+    const turn = entry.turnById.get(turnId);
+    if (turn) turn.resultDeliveredAtMs ||= ts;
+    (entry.resultDeliveries ||= new Map()).set(turnId, ts);
+    return;
+  }
   if (ev.type === "project.converted") return;
   if (ev.type === "turn.snapshot") { Object.assign(ensureTurn(turnId), ev.turn); return; }
   if (ev.type === "view.rewound") { for (const id of ev.hiddenTurnIds || []) { const turn = entry.turnById.get(id); if (turn && !turn.hidden) { turn.hidden = true; entry.totalTurns--; } } return; }

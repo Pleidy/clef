@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { STATE_DIR, atomicWriteJson, readJsonSafe, withDirLock, isPidAlive } from "./store-base.mjs";
-import { withEnvProxy } from "./shell.mjs";
+import { withEnvProxy, withoutClaudeSessionEnv } from "./shell.mjs";
 
 export const HOSTS_DIR = join(STATE_DIR, "hosts");
 export const CONTINUE_PROMPT = "请从中断处继续完成上一轮任务。";
@@ -145,7 +145,7 @@ export function readInbox(path, offset = 0) {
 }
 function detached(file, args, log) {
   const fd = openSync(log, "a", 0o600);
-  const child = spawn(process.execPath, [file, ...args], { detached: true, stdio: ["ignore", fd, fd], env: withEnvProxy() });
+  const child = spawn(process.execPath, [file, ...args], { detached: true, stdio: ["ignore", fd, fd], env: withoutClaudeSessionEnv(withEnvProxy()) });
   child.unref(); closeSync(fd); return child.pid;
 }
 export function ensureHostSupervisor() {

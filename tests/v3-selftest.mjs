@@ -534,9 +534,13 @@ console.log("PASS V3 HTTP/runner/chains: auth protected refresh/proxy-test; GET+
 // Exercise MCP routing and link formatting without starting any worker.
 const mcpSource = readFileSync(new URL("../mcp/server.mjs", import.meta.url), "utf8").replace(/^#!.*\n/, "").replace(/^import [\s\S]*?;\n/gm, "");
 const { dispatchTargets, dispatchInstructions } = await import("../core/dispatch-targets.mjs");
+const { resolveMasterIdentity } = await import("../core/master-identity.mjs");
+const { recordTurnDeliveries } = await import("../core/runs.mjs");
+const { recordWaitDeliveries, normalizeTimeoutSec, MAX_WAIT_TIMEOUT_SEC, waitForTargets } = await import("../core/wait.mjs");
 const routed = [], output = [];
 const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: {}, stdin: {}, stdout: { write: (text) => output.push(text) } },
-  dispatchTargets, dispatchInstructions,
+  dispatchTargets, dispatchInstructions, resolveMasterIdentity,
+  recordTurnDeliveries, recordWaitDeliveries,
   createInterface: () => ({ on() {} }), getSessionMeta: () => null, findSessionByNativeId: () => null,
   updater: {
     getStatus: () => ({ repo: "Pleidy/clef", currentVersion: "1.0.0", latestVersion: "1.1.0", hasUpdate: true, installMode: "bundle", arch: "arm64", canSelfUpdate: true, releaseUrl: "https://github.com/Pleidy/clef/releases", releaseNotes: "Fix streaming" }),
@@ -547,7 +551,7 @@ const mcpContext = vm.createContext({ loginShellEnv: async () => ({}), getDescri
   startWorkerSession: async (options) => { routed.push(options); return { ok: true, sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", turnId: "fixture-turn", provider: "codex", title: "fixture", cwd: root, status: "completed", monitorUrl: "http://127.0.0.1:43917/?sessionId=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", waitCommand: "wait" }; },
 });
 vm.runInContext(mcpSource + "\nglobalThis.invoke = callTool; globalThis.schemas = visibleTools();", mcpContext);
-assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_resolve_waiting", "agent_review", "agent_batch", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
+assert.deepEqual(Array.from(mcpContext.schemas, (tool) => tool.name), ["agent_start", "agent_run", "agent_reply", "agent_resolve_waiting", "agent_review", "agent_batch", "agent_finish_run", "agent_wait", "agent_view", "agent_list_sessions", "agent_name_session", "agent_interrupt", "agent_merge_worktree", "agent_discard_worktree", "agent_check_update"]);
 for (const tool of mcpContext.schemas) {
   const enumeration = tool.inputSchema.properties.provider?.enum;
   if (enumeration) assert.deepEqual([...enumeration].slice(0, 3), ["codex", "claude", "antigravity"]);
@@ -587,7 +591,6 @@ assert(JSON.parse(output.at(-1)).result.content[0].text.includes("v1.1.0"));
 await mcpContext.invoke(6, "agent_check_update", { apply: true });
 assert.equal(routed.at(-1).updateApply.relaunchApp, true);
 assert(JSON.parse(output.at(-1)).result.content[0].text.includes("已启动 Clef 更新"));
-const { normalizeTimeoutSec, MAX_WAIT_TIMEOUT_SEC, waitForTargets } = await import("../core/wait.mjs");
 assert.equal(normalizeTimeoutSec(0), MAX_WAIT_TIMEOUT_SEC);
 assert.equal(normalizeTimeoutSec(NaN), MAX_WAIT_TIMEOUT_SEC);
 assert.equal(normalizeTimeoutSec(7000), 7000);
@@ -828,7 +831,7 @@ const pinnedCalls = [];
 let releaseWaitSlot;
 const waitSlot = new Promise((resolve) => { releaseWaitSlot = resolve; });
 const pinned = vm.createContext({ loginShellEnv: async () => ({}), getDescriptor, PROVIDER_IDS, normalizeProvider, readSettings, process: { env: { CLEF_SESSION_ID: "owned-master", AGENT_BRIDGE_ROLE: "master", AGENT_BRIDGE_MASTER_SESSION: "owned-master", AGENT_BRIDGE_CALLER: "claude" }, stdin: {}, stdout: { write: (value) => pinnedCalls.push(JSON.parse(value)) } },
-  dispatchTargets, dispatchInstructions,
+  dispatchTargets, dispatchInstructions, resolveMasterIdentity, recordWaitDeliveries,
   createInterface: () => ({ on() {} }), getSessionMeta: () => ({ sessionId: "owned-master", rootSessionId: "owned-master", sessionRole: "master", activeTurnId: "owned-turn" }), findSessionByNativeId: () => null,
   checkDispatchActor: () => ({ ok: true }), checkDispatchTarget: () => null, setDispatchWaiting: async (_actor, waiting) => { if (!waiting) await waitSlot; },
   waitForTargets: async (opts) => { pinnedCalls.push(opts); return { ok: true, text: "done" }; },

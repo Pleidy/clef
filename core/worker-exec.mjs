@@ -208,6 +208,7 @@ function applyStreamDelta(ev) {
 }
 
 const rootSessionId = job.rootSessionId || sessionId;
+const dispatchRootSessionId = job.dispatchRootSessionId || rootSessionId;
 const parentSessionId = job.parentSessionId ?? (role === "master" ? null : job.masterSessionId || null);
 const depth = job.depth ?? (role === "master" ? 0 : 1);
 const launchState = readLiveState(sessionId);
@@ -223,7 +224,7 @@ function syncLive(status, extra = {}) {
   writeLiveState(sessionId, {
     sessionId, clientMessageId: job.clientMessageId,
     provider,
-    sessionRole: effectiveRole, rootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && job.allowMasterOrchestration !== false && !interrupted,
+    sessionRole: effectiveRole, rootSessionId, dispatchRootSessionId: job.dispatchRootSessionId, parentSessionId, depth, promptHash: job.promptHash, dispatchAllowed: status === "running" && job.allowMasterOrchestration !== false && !interrupted,
     permissionMode: effectivePermission, sessionPermissionMode: job.sessionPermissionMode,
     modelTier, modelProfileId, modelProfileAlias, fast, requestedModel: model, requestedEffort: effort,
     taskIntent, worktreeRoot, roleLabel, runId, runTitle, workflowStage, isolation,
@@ -346,7 +347,7 @@ try {
   syncLive("failed", { stopCause, completedAtMs: Date.now() });
   writeMeta({ status: "failed", dispatchAllowed: false, stopCause, error: ctx.errorMessage });
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
-  if (job.rootSessionId) await drainDispatchTree(rootSessionId);
+  if (job.rootSessionId) await drainDispatchTree(dispatchRootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
   if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
@@ -406,7 +407,7 @@ try {
   syncLive("failed", { stopCause, completedAtMs: Date.now() });
   writeMeta({ status: "failed", dispatchAllowed: false, stopCause, error: ctx.errorMessage });
   updateBatchTask({ state: "failed", error: ctx.errorMessage, finishedAtMs: Date.now() });
-  if (job.rootSessionId) await drainDispatchTree(rootSessionId);
+  if (job.rootSessionId) await drainDispatchTree(dispatchRootSessionId);
   if (batchId) await launchNextBatchTasks(batchId);
   if (worktreeRoot && taskIntent !== "analysis") await drainWorkspaceQueue(worktreeRoot);
   process.exit(1);
@@ -697,7 +698,7 @@ async function finishTurn(code, signal) {
   const exitCode = status === "failed" ? 1 : 0;
   return Promise.resolve(cleanupPromise)
     .then(() => drainSessionQueue(sessionId, turnId))
-    .then(() => { if (job.rootSessionId) return drainDispatchTree(rootSessionId); })
+    .then(() => { if (job.rootSessionId) return drainDispatchTree(dispatchRootSessionId); })
     .then(() => { if (batchId) return launchNextBatchTasks(batchId); })
     .then(() => { if (worktreeRoot && !resolvedReadOnly && taskIntent !== "analysis") return drainWorkspaceQueue(worktreeRoot); })
     .catch((e) => console.error(`[worker-exec] next task failed: ${e.message}`))

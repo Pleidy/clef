@@ -18,10 +18,13 @@ export function normalizeTaskPrompt(prompt) {
 export const hashTaskPrompt = (prompt) => createHash("sha256").update(normalizeTaskPrompt(prompt)).digest("hex");
 
 export const isDispatchMaster = (session) => Boolean(session && (session.sessionRole === "master" || session.masterSessionId === session.sessionId));
+// External groups can contain several independent Worker subtrees.
+export const dispatchRootId = (session) => session?.dispatchRootSessionId || session?.rootSessionId;
 
 export function migrateLineage(session, sessions = {}) {
   const promptHash = session.promptHash || (session.prompt ? hashTaskPrompt(session.prompt) : null);
   if (isDispatchMaster(session)) return { ...session, rootSessionId: session.sessionId, parentSessionId: null, depth: 0, promptHash };
+  if (session.dispatchRootSessionId) return { ...session, promptHash };
   // Pre-P1e records are independent top-level Workers. Rebase existing P1e
   // descendants through their explicit parents, including old depth-0 Workers.
   let root = session, depth = 1;
@@ -72,12 +75,12 @@ export function withDispatchTree(rootId, sessions, config, fn) {
   return withDirLock(treePath(rootId), () => {
     let tree = readDispatchTree(rootId);
     if (tree?.schemaVersion !== 2) {
-      const records = Object.values(sessions).map((s) => migrateLineage(s, sessions)).filter((s) => !isDispatchMaster(s) && s.rootSessionId === rootId);
+      const records = Object.values(sessions).map((s) => migrateLineage(s, sessions)).filter((s) => !isDispatchMaster(s) && dispatchRootId(s) === rootId);
       const masterId = records.find((s) => s.sessionId === rootId)?.masterSessionId;
       const legacy = masterId && masterId !== rootId ? readDispatchTree(masterId) : null;
       const members = Object.fromEntries(records.map((s) => {
         const previous = tree?.members?.[s.sessionId] || legacy?.members?.[s.sessionId];
-        const lineage = { rootSessionId: rootId, parentSessionId: s.parentSessionId, depth: s.depth, promptHash: s.promptHash };
+        const lineage = { rootSessionId: s.rootSessionId, dispatchRootSessionId: s.dispatchRootSessionId, parentSessionId: s.parentSessionId, depth: s.depth, promptHash: s.promptHash };
         return [s.sessionId, { ...previous, ...lineage, sessionId: s.sessionId, sessionRole: s.sessionRole, turnId: s.activeTurnId, waiting: previous?.waiting || false,
           ...(previous?.job ? { job: { ...previous.job, ...lineage } } : {}) }];
       }));

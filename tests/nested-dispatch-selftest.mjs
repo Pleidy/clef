@@ -13,7 +13,8 @@ import { mcpClient, toolText } from "./fixtures/mcp-client.mjs";
 const root = mkdtempSync(join(os.tmpdir(), "clef-nested-"));
 os.homedir = () => root; syncBuiltinESMExports();
 Object.assign(process.env, { HOME: root, CLEF_HOME: join(root, ".clef"), CODEX_HOME: join(root, ".codex"),
-  CLAUDE_CONFIG_DIR: join(root, ".claude"), CLEF_CODEX_HOME: join(root, "codex-home"), BRIDGE_CODEX_HOME: join(root, "codex-home"), CLEF_UPDATER_DISABLED: "1" });
+  CLAUDE_CONFIG_DIR: join(root, ".claude"), CLEF_CODEX_HOME: join(root, "codex-home"), BRIDGE_CODEX_HOME: join(root, "codex-home"), CLEF_UPDATER_DISABLED: "1",
+  CLEF_SESSION_HOST: "", CLEF_HOST_GENERATION: "" });
 installFakeClis(root);
 const reservation = createServer();
 await new Promise((resolve) => reservation.listen(0, "127.0.0.1", resolve));
@@ -104,7 +105,8 @@ try {
     assert(!result.isError, toolText(result)); assert(!toolText(result).includes("额度已用完"));
     const id = toolText(result).match(/^session_id: ([^\s]+)/m)?.[1]; assert(id); topIds.push(id); started.push(id);
     const meta = store.getSessionMeta(id);
-    assert.equal(meta.rootSessionId, id); assert.equal(meta.parentSessionId, "external-master"); assert.equal(meta.depth, 1);
+    assert.equal(meta.rootSessionId, "external-master"); assert.equal(meta.parentSessionId, "external-master"); assert.equal(meta.depth, 1);
+    assert.equal(tree.dispatchRootId(meta), id);
     assert.equal(tree.readDispatchTree(id).used, 0);
   }
   await until(() => topIds.every((id) => store.readLiveState(id)?.status === "completed"), "20 unrestricted top-level dispatches");
@@ -147,13 +149,14 @@ try {
   assert.equal(batchIds.filter((id) => store.readLiveState(id)?.status === "queued").length, 3);
   assert(batchIds.every((id) => tree.readDispatchTree(id).used === 0));
   batchIds.forEach(release); await until(() => batchIds.every((id) => store.readLiveState(id)?.status === "completed"), "top-level batch completion");
-  const masterless = await external.call("agent_batch", { provider: "codex", cwd: root, task_intent: "analysis", tasks: [{ prompt: "unowned top-level A" }, { prompt: "unowned top-level B" }] });
-  assert(!masterless.isError, toolText(masterless));
-  const masterlessBatch = store.readJsonSafe(store.batchPath(toolText(masterless).match(/Agent batch ([^:]+):/)[1]));
-  assert.equal(masterlessBatch.masterSessionId, "", "unidentified batches retain the original empty master ID");
-  const masterlessIds = masterlessBatch.tasks.map((task) => task.sessionId); started.push(...masterlessIds);
-  assert(masterlessIds.every((id) => { const meta = store.getSessionMeta(id); return meta.masterSessionId === "" && meta.parentSessionId === null && meta.rootSessionId === id; }));
-  await until(() => masterlessIds.every((id) => store.readLiveState(id)?.status === "completed"), "masterless batch complete");
+  const automatic = await external.call("agent_batch", { provider: "codex", cwd: root, task_intent: "analysis", tasks: [{ prompt: "automatic top-level A" }, { prompt: "automatic top-level B" }] });
+  assert(!automatic.isError, toolText(automatic));
+  const automaticBatch = store.readJsonSafe(store.batchPath(toolText(automatic).match(/Agent batch ([^:]+):/)[1]));
+  const automaticMaster = automaticBatch.masterSessionId;
+  assert(store.getSessionMeta(automaticMaster)?.external);
+  const automaticIds = automaticBatch.tasks.map((task) => task.sessionId); started.push(...automaticIds);
+  assert(automaticIds.every((id) => { const meta = store.getSessionMeta(id); return meta.masterSessionId === automaticMaster && meta.parentSessionId === automaticMaster && meta.rootSessionId === automaticMaster && tree.dispatchRootId(meta) === id; }));
+  await until(() => automaticIds.every((id) => store.readLiveState(id)?.status === "completed"), "automatic batch complete");
 
   const platformId = await start("FIXTURE_GATE platform master task", { role: "master", taskIntent: "analysis" });
   const platformClient = clientFor(platformId);
@@ -237,7 +240,7 @@ try {
   const rootId = await start("FIXTURE_GATE root task"), rootClient = clientFor(rootId);
   const child = await spawnChild(rootClient, "FIXTURE_GATE indexing");
   await until(() => store.readLiveState(child)?.status === "running", "child shares root workspace");
-  const currentTree = await (await fetch(`${base}/api/sessions?scope=current&source=bridge&masterSessionId=${rootId}`)).json();
+  const currentTree = await (await fetch(`${base}/api/sessions?scope=current&source=bridge&masterSessionId=${store.getSessionMeta(rootId).masterSessionId}`)).json();
   assert(currentTree.sessions.some((s) => s.sessionId === rootId) && currentTree.sessions.some((s) => s.sessionId === child), "a standalone Worker's monitor link includes both the root and descendants");
   const childClient = clientFor(child);
   const upward = await childClient.call("agent_reply", { session_id: rootId, prompt: "wrong direction", master_session_id: rootId });
@@ -315,8 +318,11 @@ try {
   for (const provider of ["claude", "antigravity"]) {
     const id = await start(`NESTED_FIXTURE ${JSON.stringify({ path: provider })}`, { provider });
     await until(() => store.readLiveState(id)?.status === "completed", `${provider} nested tree`);
-    const providerRecords = readFileSync(join(process.env.CLEF_FIXTURE_DIR, "nested.jsonl"), "utf8").trim().split("\n").map(JSON.parse).filter((r) => r.identity?.root === id);
-    assert(providerRecords.length); assert(providerRecords.every((r) => r.blocking));
+    const sessions = store.readSessionsIndex().sessions;
+    const providerRecords = readFileSync(join(process.env.CLEF_FIXTURE_DIR, "nested.jsonl"), "utf8").trim().split("\n").map(JSON.parse)
+      .filter((r) => r.type === "tools" && tree.dispatchRootId(sessions[r.sessionId]) === id);
+    assert(providerRecords.some((r) => r.sessionId === id));
+    assert(providerRecords.every((r) => r.blocking && r.identity.root === sessions[id].rootSessionId));
     if (provider === "claude") assert(providerRecords.every((r) => r.timeout === "43200000"));
   }
   for (const provider of ["codex", "antigravity"]) {

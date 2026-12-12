@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Unified Multi-CLI MCP Server (`clef`).
- * Dispatch identities come from the executing session, never tool arguments.
+ * Dispatch identity is inferred from the caller and connection.
  *  - All spawned workers run detached via `core/worker-exec.mjs` so tasks survive
  *    MCP restarts or host disconnects.
  */
@@ -20,9 +20,11 @@ import {
   resolveWaitingSession,
 } from "../core/runner.mjs";
 import { getDescriptor, PROVIDER_IDS, normalizeProvider } from "../adapters/index.mjs";
-import { renameSession, readSettings, getSessionMeta, findSessionByNativeId, upsertSessionMeta, batchPath, readJsonSafe, appendEvent } from "../core/store.mjs";
+import { renameSession, readSettings, getSessionMeta, findSessionByNativeId, batchPath, readJsonSafe, appendEvent, appendLog } from "../core/store.mjs";
+import { resolveMasterIdentity } from "../core/master-identity.mjs";
+import { changeRun, recordTurnDeliveries } from "../core/runs.mjs";
 import { viewSession } from "../core/view.mjs";
-import { waitForTargets, waitProgressMessage } from "../core/wait.mjs";
+import { recordWaitDeliveries, waitForTargets, waitProgressMessage } from "../core/wait.mjs";
 import { updater, readCurrentVersion } from "../core/updater.mjs";
 import { loginShellEnv } from "../core/shell.mjs";
 import { readLease } from "../core/session-runtime.mjs";
@@ -30,8 +32,6 @@ import { dispatchTargets, dispatchInstructions } from "../core/dispatch-targets.
 
 void loginShellEnv().catch(() => {});
 const CALLER = process.env.AGENT_BRIDGE_CALLER || "cli";
-const PINNED_MASTER_SESSION =
-  process.env.AGENT_BRIDGE_ROLE === "master" ? String(process.env.AGENT_BRIDGE_MASTER_SESSION || "").trim() : "";
 const ACTOR_ID = process.env.CLEF_SESSION_ID || "";
 let ACTOR_META = ACTOR_ID ? getSessionMeta(ACTOR_ID) : null;
 let ACTOR = ACTOR_ID ? { sessionId: ACTOR_ID, rootSessionId: process.env.CLEF_ROOT_ID || ACTOR_META?.rootSessionId,
@@ -54,11 +54,26 @@ function refreshHostActor() {
   }
   lastHostDiagnostic = reason;
 }
-let externalMasterSessionId = "";
-const resolveMasterSessionId = (raw) => ACTOR_META?.masterSessionId || ACTOR?.sessionId || PINNED_MASTER_SESSION || raw || "";
+const overrideMasterIds = new Set();
+function dispatchMasterOptions(a) {
+  const identity = resolveMasterIdentity({ env: process.env, actor: ACTOR_META, caller: CALLER,
+    masterSessionId: a.master_session_id, masterTitle: a.master_title, masterCwd: a.master_cwd, runTitle: a.run_title });
+  if (!ACTOR && a.master_session_id) overrideMasterIds.add(identity.masterSessionId);
+  return identity;
+}
 
 function checkPinnedOwnership(targetSessionId) {
   return ACTOR && targetSessionId ? checkDispatchTarget(ACTOR, targetSessionId) : null;
+}
+
+function ownsRun(masterSessionId) {
+  return ACTOR ? ACTOR.sessionId === masterSessionId : overrideMasterIds.has(masterSessionId) ||
+    resolveMasterIdentity({ env: process.env, caller: CALLER }).masterSessionId === masterSessionId;
+}
+
+function receivesResult(meta, turn) {
+  const owner = turn?.masterSessionId || meta.masterSessionId;
+  return ownsRun(owner) || Boolean(ACTOR && ACTOR.sessionId === (turn?.parentSessionId || meta.parentSessionId));
 }
 
 const ONE_SESSION_HELP =
@@ -72,10 +87,7 @@ const WAIT_HELP =
       ? "0-token 等待（后台 Bash）：用 Bash 工具加 run_in_background: true 与 timeout: 7200000 执行返回的 wait.mjs 命令（附带 --timeout 7000），然后结束当前轮次；完成或到达 7000s 分段窗口时系统自动唤醒（若仍在运行再重挂一次），严禁循环调 agent_view 轮询。"
       : "0-token 等待：后台运行返回的 wait.mjs 命令并结束当前轮次；任务完成时系统自动唤醒，等待期间 0 token。不要循环调 agent_view 轮询（每次都会耗 token），除非用户明确要求在对话中展示步骤。";
 
-const MASTER_IDENTITY_HELP =
-  ACTOR_ID ? "Clef 已提供主会话身份，直接派发，不另查身份。" : "外部会话可传 master_session_id/master_title/master_cwd；不知道时省略，不为委派另查环境。";
-
-const RUN_HELP = "同一用户需求的派发与续接始终传同一个 run_id，新需求传新 ID；同一子会话可跨需求复用，每次 turn 独立归轮。";
+const RUN_HELP = "同一用户需求的派发与续接始终传同一个 run_id，新需求传新 ID；同一子会话可跨需求复用，每次 turn 独立归轮。任务结束时，主会话调用一次 agent_finish_run。";
 
 const CONFIRM_HELP =
   "两级询问处理：若返回 status=waiting_input，用 agent_reply 续接；若已自行处理请调用 agent_resolve_waiting 结案。riskLevel=normal 时由主会话直接代答，最终汇报时逐条列出「已代答确认：…」；riskLevel=high（或未知风险/被拒绝操作）时必须先向用户确认。用户已在 Clef 中选择时以用户选择为准，不重复续接该问题。";
@@ -88,8 +100,8 @@ const DISPATCH_ENUM = [...PROVIDER_IDS];
 const DISPATCH_PROVIDER = { type: "string", enum: DISPATCH_ENUM, description: "执行端 id 或代理端名称（走其默认驱动）" };
 const enabledProviderIds = (settings = readSettings()) => PROVIDER_IDS.filter((id) => settings.providers[id].enabled);
 const CODEX_SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
-const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, MASTER_IDENTITY_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
-  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，三档与单次只读任务均可委派。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；master_* 指当前主会话身份，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].filter(Boolean).join("\n");
+const INSTRUCTIONS = [ONE_SESSION_HELP, WAIT_HELP, RUN_HELP, CONFIRM_HELP, CALLER_SUB_HELP, "高风险操作停下问用户。",
+  "权限默认继承用户设置；分析任务不自动降为只读，analysis 不改业务代码且不占写锁。model_profile 按配置别名或 id 选择；model_tier 保持兼容，新建默认配置、续接继承实际参数；isolation=auto 冲突时隔离，worktree 强制隔离，shared 共享；conflict_policy 默认跟随设置。省略 model/effort 使用预设，空字符串跟随 CLI 默认。Worker 继承用户 MCP，三档与单次只读任务均可委派。无可继承 run_id 时，run_title 与主会话生成固定轮次 ID；所有目录用绝对路径；Clef 自动识别主会话，master_* 仅用于可选覆盖，project/title 可覆盖自动命名。同步超时默认 1800 秒；agent_wait 默认 43200 秒、上限 86400 秒，since_ms 过滤旧 turn；view 的 cursor 默认为 0，wait_seconds 上限 110。"].join("\n");
 
 const masterProps = {
   master_session_id: { type: "string" },
@@ -99,15 +111,16 @@ const masterProps = {
   title: { type: "string" },
 };
 
+const taskLabel = { type: "string", description: "步骤标题，用 8–20 个中文字说明任务。" };
 const execProps = {
-  model_profile: { type: "string", description: "模型配置的内部 id 或别名（支持中文）；优先于 model_tier，显式模型/强度/权限/fast 再覆盖配置。" },
-  fast: { type: "boolean", description: "仅官方 Codex/Claude 支持快速模式；代理端不生效；false 可覆盖配置中的 true。" },
+  model_profile: { type: "string", description: "模型配置 id 或别名；优先于 model_tier，显式参数再覆盖。" },
+  fast: { type: "boolean", description: "仅官方 Codex/Claude 支持；false 可覆盖配置。" },
   model_tier: { type: "string", enum: ["deep", "standard"] },
   isolation: { type: "string", enum: ["auto", "worktree", "shared"] },
   conflict_policy: { type: "string", enum: ["auto", "queue", "worktree", "shared"] },
   task_intent: { type: "string", enum: ["write", "analysis"] },
-  label: { type: "string", description: "步骤卡片标题：中文 8–20 字，说明这一步做什么（如『审核桌面主会话方案』），不要用英文 slug" },
-  run_id: { type: "string", description: "同一需求的所有派发、审查、续接传同一个 run_id。" },
+  label: taskLabel,
+  run_id: { type: "string", description: "同一需求的派发、审查、续接传同一 run_id。" },
   run_title: { type: "string" },
   workflow_stage: { type: "string", enum: ["design", "review", "execute", "verify"] },
   permission_mode: { type: "string", enum: ["ask", "auto-review", "full-access"], description: "默认继承设置；仅用户明确要求时传。" },
@@ -168,6 +181,9 @@ const TOOLS = [
         wait_lock_sec: { type: "number" },
         timeout_sec: { type: "number" },
         ...execProps,
+        master_session_id: masterProps.master_session_id,
+        master_title: masterProps.master_title,
+        master_cwd: masterProps.master_cwd,
       },
       required: ["session_id", "prompt"],
     },
@@ -216,7 +232,7 @@ const TOOLS = [
               ...Object.fromEntries(Object.entries(execProps).map(([key, { description, ...schema }]) => [key, schema])),
               session_id: { type: "string" },
               prompt: { type: "string" },
-              label: { type: "string", description: "步骤卡片标题：中文 8–20 字，说明这一步做什么（如『审核桌面主会话方案』），不要用英文 slug" },
+              label: taskLabel,
               provider: DISPATCH_PROVIDER,
               custom_provider_id: execProps.custom_provider_id,
               cwd: { type: "string" },
@@ -233,6 +249,11 @@ const TOOLS = [
       },
       required: ["tasks"],
     },
+  },
+  {
+    name: "agent_finish_run",
+    description: "结束当前主会话下的任务，可附结果摘要。",
+    inputSchema: { type: "object", properties: { run_id: { type: "string" }, summary: { type: "string" } }, required: ["run_id"] },
   },
   {
     name: "agent_wait",
@@ -361,6 +382,7 @@ function formatSyncResult(r) {
   if (r.error) lines.push(`错误: ${r.error}`);
   if (r.images?.some(image => image.path)) lines.push(`图片：\n${r.images.filter(image => image.path).map(image => image.path).join("\n")}`);
   if (r.finalMessage) lines.push(`\n${r.finalMessage}`);
+  recordTurnDeliveries([r], receivesResult);
   return lines.join("\n");
 }
 
@@ -407,16 +429,24 @@ function executionOptions(a) {
 
 async function callTool(id, name, a = {}, meta = {}) {
   if (READ_ONLY) return textResult(id, "会话 lease 已失效，不能调用 Clef 工具。", true);
-  if (["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch"].includes(name)) {
+  if (["agent_start", "agent_run", "agent_reply", "agent_review", "agent_batch", "agent_finish_run"].includes(name)) {
     const identity = ACTOR ? checkDispatchActor(ACTOR) : null;
     if (identity && !identity.ok) return textResult(id, identity.error, true);
-    if (!ACTOR && !PINNED_MASTER_SESSION && !externalMasterSessionId && a.master_session_id) externalMasterSessionId = a.master_session_id;
   }
 
   switch (name) {
+    case "agent_finish_run": {
+      if (typeof a.run_id !== "string" || !a.run_id.trim()) return textResult(id, "缺少 run_id。", true);
+      if (a.summary !== undefined && typeof a.summary !== "string") return textResult(id, "summary 必须是文本。", true);
+      const result = changeRun(a.run_id, { by: "master", summary: a.summary, canFinish: ownsRun });
+      return textResult(id, result.ok ? JSON.stringify(result.run) : result.error, !result.ok);
+    }
     case "agent_resolve_waiting": {
       if (!a.session_id) return textResult(id, "缺少 session_id。", true);
-      const r = await resolveWaitingSession(a.session_id, { reason: "master", masterSessionId: ACTOR?.sessionId || PINNED_MASTER_SESSION || externalMasterSessionId,
+      const target = getSessionMeta(a.session_id) || findSessionByNativeId(a.session_id);
+      const owner = target?.parentSessionId || target?.masterSessionId;
+      const masterSessionId = ACTOR?.sessionId || (overrideMasterIds.has(owner) ? owner : resolveMasterIdentity({ env: process.env, caller: CALLER }).masterSessionId);
+      const r = await resolveWaitingSession(a.session_id, { reason: "master", masterSessionId,
         decision: a.decision || "", note: a.note || "" });
       return textResult(id, r.noOp ? `${r.notice}\n${r.message}` : [r.notice, r.ok ? `已结案 ${r.sessionId}（reason=master）${a.decision ? `\n决定：${a.decision}` : ""}${a.note ? `\n说明：${a.note}` : ""}` : r.error].filter(Boolean).join("\n"), !r.ok);
     }
@@ -453,10 +483,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         role: "worker",
         fork: Boolean(a.fork),
         waitLockSec: Number(a.wait_lock_sec) || 0,
-        masterCaller: CALLER,
-        masterSessionId: resolveMasterSessionId(a.master_session_id),
-        masterTitle: a.master_title || "",
-        masterCwd: a.master_cwd || "",
+        ...dispatchMasterOptions(a),
         waitForCompletion: false,
       });
       return textResult(id, r.exhausted ? r.message : r.ok ? formatBgResult(r) : r.error, !r.ok);
@@ -484,10 +511,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         role: "worker",
         fork: Boolean(a.fork),
         waitLockSec: Number(a.wait_lock_sec) || 0,
-        masterCaller: CALLER,
-        masterSessionId: resolveMasterSessionId(a.master_session_id),
-        masterTitle: a.master_title || "",
-        masterCwd: a.master_cwd || "",
+        ...dispatchMasterOptions(a),
         waitForCompletion: true,
         syncTimeoutSec: Number(a.timeout_sec) || 1800,
       });
@@ -514,8 +538,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         role: "worker",
         fork: Boolean(a.fork),
         waitLockSec: Number(a.wait_lock_sec) || 0,
-        masterCaller: CALLER,
-        masterSessionId: resolveMasterSessionId(a.master_session_id),
+        ...dispatchMasterOptions(a),
         waitForCompletion: !bg,
         syncTimeoutSec: Number(a.timeout_sec) || 1800,
       });
@@ -547,10 +570,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         customProviderId: a.custom_provider_id,
         permissionMode: a.permission_mode,
         role: "worker",
-        masterCaller: CALLER,
-        masterSessionId: resolveMasterSessionId(a.master_session_id),
-        masterTitle: a.master_title || "",
-        masterCwd: a.master_cwd || "",
+        ...dispatchMasterOptions(a),
         waitForCompletion: !bg,
         syncTimeoutSec: 1800,
       });
@@ -583,10 +603,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         customProviderId: a.custom_provider_id,
         permissionMode: a.permission_mode,
         maxParallel: a.max_parallel || 3,
-        masterCaller: CALLER,
-        masterSessionId: resolveMasterSessionId(a.master_session_id),
-        masterTitle: a.master_title || "",
-        masterCwd: a.master_cwd || "",
+        ...dispatchMasterOptions(a),
         project: a.project || "",
       });
       if (!r.ok) return textResult(id, r.error, true);
@@ -659,6 +676,7 @@ async function callTool(id, name, a = {}, meta = {}) {
         if (timer !== null) clearInterval(timer);
         if (ACTOR) await setDispatchWaiting(ACTOR, false);
       }
+      recordWaitDeliveries(result.entries, receivesResult);
       return textResult(id, result.text || "(无返回内容)", !result.ok);
     }
 
@@ -667,7 +685,9 @@ async function callTool(id, name, a = {}, meta = {}) {
       const r = await viewSession(a.session_id, Number(a.cursor) || 0, {
         waitSec: Number(a.wait_seconds) || 0,
         full: Boolean(a.full),
+        includeResult: true,
       });
+      recordTurnDeliveries(r.results, receivesResult);
       return textResult(id, `${r.text || "(无新步骤)"}\n\n=== cursor=${r.cursor} status=${r.status}`);
     }
 
@@ -746,6 +766,7 @@ async function handle(msg) {
   if (id === undefined) return;
   switch (method) {
     case "initialize":
+      logMetadataFields("clientInfo", params?.clientInfo);
       return send({
         jsonrpc: "2.0",
         id,
@@ -761,10 +782,15 @@ async function handle(msg) {
     case "tools/list":
       return send({ jsonrpc: "2.0", id, result: { tools: READ_ONLY ? [] : visibleTools() } });
     case "tools/call":
+      logMetadataFields("_meta", params?._meta);
       return callTool(id, params?.name, params?.arguments || {}, params?._meta || {});
     default:
       return send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
   }
+}
+
+function logMetadataFields(name, fields) {
+  if (!READ_ONLY && fields && typeof fields === "object") appendLog("_mcp", `${JSON.stringify({ [name]: Object.keys(fields) })}\n`);
 }
 
 createInterface({ input: process.stdin }).on("line", (line) => {

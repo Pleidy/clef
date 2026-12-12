@@ -193,9 +193,9 @@ try {
 
   store.writeSettings({ providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, { enabled: true }])) });
   const list = await client.request("tools/list"); const chars = JSON.stringify(list).length;
-  assert.equal(list.tools.length, 14); assert(chars < 12000, String(chars));
+  assert.equal(list.tools.length, 15); assert(chars < 12000, String(chars));
   for (const name of ["agent_start", "agent_wait"]) assert(list.tools.find((t) => t.name === name).description.includes("高风险") && list.tools.find((t) => t.name === name).description.includes("轮询"));
-  for (const tool of list.tools) if (tool.inputSchema.properties.run_id) assert(tool.inputSchema.properties.run_id.description.includes("派发、审查、续接"));
+  for (const tool of list.tools) if (tool.inputSchema.properties.run_id && tool.name !== "agent_finish_run") assert(tool.inputSchema.properties.run_id.description.includes("派发、审查、续接"));
   assert(!JSON.stringify(list).includes("allow_mcp"));
   for (const tool of list.tools) for (const field of ["read_only", "permission_mode"]) {
     if (tool.inputSchema.properties[field]) assert(tool.inputSchema.properties[field].description.includes("用户明确要求"));

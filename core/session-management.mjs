@@ -21,7 +21,9 @@ function scheduleDelete(meta) {
     deletions.delete(meta.sessionId);
     const current = getSessionMeta(meta.sessionId);
     if (current?.deleteCommandId !== meta.deleteCommandId || !current.deletedUntil) return;
-    if (await shutdownSessionHost(meta.sessionId) && deleteBridgeSession(meta.sessionId)) forgetSessionHost(meta.sessionId);
+    if ((meta.external || await shutdownSessionHost(meta.sessionId)) && deleteBridgeSession(meta.sessionId)) {
+      if (!meta.external) forgetSessionHost(meta.sessionId);
+    }
     else if (getSessionMeta(meta.sessionId)?.deleteCommandId === meta.deleteCommandId) upsertSessionMeta(meta.sessionId, { deletedUntil: null, deleteCommandId: null });
   }, Math.max(0, meta.deletedUntil - Date.now()));
   timer.unref(); deletions.set(meta.sessionId, timer);
@@ -81,8 +83,9 @@ export async function manageSession(meta, command) {
   else if (type === "session-pin") { before = pick(meta, ["pinned"]); upsertSessionMeta(sessionId, { pinned: command.value === true }); }
   else if (type === "session-archive") { before = pick(meta, ["archived"]); upsertSessionMeta(sessionId, { archived: command.value === true }); }
   else if (type === "session-delete") {
+    if (meta.external && Object.values(readSessionsIndex().sessions || {}).some((s) => s.sessionId !== sessionId && s.masterSessionId === sessionId)) return { ok: false, error: "请先删除该来源下的子会话记录" };
     if (hasPendingWorktree(meta) || isTurnActive(readLiveState(sessionId), meta).active || Object.values(readSessionsIndex().sessions || {}).some((s) => s.sessionId !== sessionId && (s.masterSessionId === sessionId || s.parentSessionId === sessionId) && isTurnActive(readLiveState(s.sessionId), s).active)) return { ok: false, error: "请先结束运行中的会话与子会话，并处理工作树" };
-    if (!await shutdownSessionHost(sessionId)) return { ok: false, error: "请先结束终端接管，再删除会话记录" };
+    if (!meta.external && !await shutdownSessionHost(sessionId)) return { ok: false, error: "请先结束终端接管，再删除会话记录" };
     before = pick(meta, ["deletedUntil", "deleteCommandId"]);
     scheduleDelete(upsertSessionMeta(sessionId, { deletedUntil: Date.now() + SESSION_UNDO_MS, deleteCommandId: clientMessageId }));
   } else return { ok: false, error: "未知会话操作" };

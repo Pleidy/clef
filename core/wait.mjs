@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectWorkspaceBlockers } from "./runner.mjs";
+import { recordTurnDeliveries } from "./runs.mjs";
 import { getDescriptor } from "../adapters/index.mjs";
 import {
   APP_ROOT,
@@ -91,9 +92,9 @@ async function inspectSession(token, minStartMs, started) {
   }
 
   if (expectedTurnId && live?.turnId !== expectedTurnId) {
-    const parsed = parseBridgeEventsIncremental(eventsPath(sid));
+    const parsed = parseBridgeEventsIncremental(eventsPath(sid), "", { allTurns: true });
     let turn = parsed.turns.find((item) => item.turnId === expectedTurnId && item.completedAtMs);
-    if (!turn && existsSync(`${eventsPath(sid)}.old`)) turn = parseBridgeEventsIncremental(`${eventsPath(sid)}.old`).turns.find((item) => item.turnId === expectedTurnId && item.completedAtMs);
+    if (!turn && existsSync(`${eventsPath(sid)}.old`)) turn = parseBridgeEventsIncremental(`${eventsPath(sid)}.old`, "", { allTurns: true }).turns.find((item) => item.turnId === expectedTurnId && item.completedAtMs);
     if (!turn) return { id: sid, expectedTurnId, state: "waiting", meta, live: null };
     return { id: sid, expectedTurnId, state: turn.status === "completed" ? "done" : turn.status, meta,
       live: { ...turn, finalMessage: turn.finalMessage, turnId: expectedTurnId }, completedTurn: turn };
@@ -337,6 +338,12 @@ export async function waitForTargets({
   }
 }
 
+export function recordWaitDeliveries(entries = [], canReceive) {
+  recordTurnDeliveries(entries.map(({ id, state, live }) => ({
+    sessionId: id, turnId: live?.turnId, status: state === "done" ? "completed" : state, questionInfo: live?.questionInfo,
+  })), canReceive);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const opt = (name, dflt) => {
@@ -365,6 +372,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     timeoutSec,
     checkParent: true,
   });
+  recordWaitDeliveries(res.entries);
   if (res.text) console.log(res.text);
-  process.exit(res.ok ? 0 : 1);
+  process.exitCode = res.ok ? 0 : 1;
 }

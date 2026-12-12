@@ -75,7 +75,15 @@ export function cliExecutionEnv(parent = process.env) {
   // Give user CLI wrappers their runtime directories. A caller supplying a
   // self-contained environment without HOME owns its entire search path.
   if (env.HOME || parent === process.env) env.PATH = cliSearchDirs({ env, home: env.HOME || homedir() }).join(":");
-  return { ...withEnvProxy(env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+  return { ...withoutClaudeSessionEnv(withEnvProxy(env)), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+}
+
+const claudeSessionEnvKeys = new Set(["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+  "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_REMOTE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_HOST_SHORT_SCRATCHPAD", "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS", "CLAUDE_CODE_DESKTOP_APP_VERSION",
+  "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_ACCOUNT_UUID", "CLAUDE_CODE_ORGANIZATION_UUID", "CLAUDE_CODE_USER_EMAIL"]);
+export function withoutClaudeSessionEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !claudeSessionEnvKeys.has(key) && !key.startsWith("CLAUDE_CODE_MESSAGING_")));
 }
 
 /** The monitor starts immediately; concurrent callers share the same environment probe. */

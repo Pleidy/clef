@@ -82,6 +82,14 @@ export function redactSecrets(value, secrets) {
   return value;
 }
 
+export function redactCredentialText(value, secrets) {
+  return redactSecrets(String(value), secrets)
+    .replace(/(\b(?:proxy[-_])?authorization["']?\s*[:=][ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n"',;}]+)/gi, "$1[REDACTED]")
+    .replace(/\b((?:[\w-]*(?:key|token|secret|password))["']?\s*[:=][ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s&，。；,}]+)/gi, "$1[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[^\s"'<>]+/gi, "$1 [REDACTED]")
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_.-]+/g, "[REDACTED]");
+}
+
 // Secret answers redact human content, not routing IDs, enum values or cwd.
 // A one-character answer must not corrupt the session's UUID or permission mode.
 export function redactInteractionOutput(value, secrets) {

@@ -369,7 +369,7 @@ async function finish(status) {
   const drainAtMs = Date.now();
   const { drainDispatchTree, drainSessionQueue, drainWorkspaceQueue, launchNextBatchTasks } = await import("./runner.mjs");
   await drainSessionQueue(sessionId, previous.turnId);
-  if (previous.rootSessionId) await drainDispatchTree(previous.rootSessionId);
+  if (previous.rootSessionId) await drainDispatchTree(previous.dispatchRootSessionId || previous.rootSessionId);
   if (previous.batchId) await launchNextBatchTasks(previous.batchId);
   if (previous.worktreeRoot && !previous.readOnly && previous.taskIntent !== "analysis") await drainWorkspaceQueue(previous.worktreeRoot);
   timing.drainMs = Date.now() - drainAtMs;
