@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real mobile shell and session handoff. Only the monitor responses are fixtures.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +10,11 @@ import { startPipeChrome } from "./fixtures/chrome-pipe.mjs";
 const output = mkdtempSync(join(tmpdir(), "clef-mobile-home-"));
 const monitor = new URL("../monitor/", import.meta.url);
 const design = new URL("../docs/design/mobile/home/", import.meta.url);
-const panels = readdirSync(design).filter(name => /^home-\d\d-.*\.png$/.test(name)).sort();
-const reference = readFileSync(new URL("../_archive/v1/_render/approval-reference.png", design));
+const approvalImage = new URL("../_archive/v1/_render/approval-reference.png", design);
+const panels = existsSync(design) && existsSync(approvalImage)
+  ? readdirSync(design).filter(name => /^home-\d\d-.*\.png$/.test(name)).sort() : [];
+if (!panels.length) console.log("SKIP mobile home design references unavailable, using the bundled icon for upload checks");
+const reference = readFileSync(panels.length ? approvalImage : new URL("favicon.png", monitor));
 const now = new Date().setHours(15, 42, 24, 0);
 const model = "gpt-6.2-sol", project = "Clef", title = "整理发布前检查";
 const question = "发布说明要加入设置迁移步骤吗？";
@@ -145,7 +148,7 @@ try {
   const visible = text => waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`);
   const input = (selector, value) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   const shot = async n => {
-    const name = typeof n === "number" ? panels[n - 1] : n + ".png";
+    const name = typeof n === "number" ? panels[n - 1] ?? `home-${n}.png` : n + ".png";
     await evaluate("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))");
     const bounds = await evaluate(`[innerWidth,innerHeight,document.documentElement.scrollWidth,document.querySelector(".page").scrollWidth]`);
     assert.deepEqual(bounds, [390, 844, 390, 390], name);

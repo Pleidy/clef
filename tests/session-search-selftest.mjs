@@ -53,15 +53,21 @@ try {
   await waitFor('document.querySelectorAll(".conversation-hit-group").length === 2');
   assert.equal(await evaluate('document.querySelectorAll(".conversation-hit").length'), 2, "multiple matches in one turn produce one row");
   assert.equal(await evaluate('document.querySelectorAll(".conversation-hit mark").length'), 2);
+  // Node 22.13 ships node:sqlite without FTS5 on macOS arm64.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const { fts5 } = db.prepare("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS fts5").get();
+  db.close();
   const index = join(store.STATE_DIR, "conversation-search.sqlite");
-  assert.equal(statSync(index).mode & 0o777, 0o600);
+  if (fts5) assert.equal(statSync(index).mode & 0o777, 0o600);
+  else assert(!existsSync(index), "journal search should not create an unusable SQLite index");
   const oldTurn = `[data-search-session="${oldId}"][data-search-turn="t1"]`;
   await click(oldTurn);
   await waitFor('document.querySelector(\'.conversation-located-turn[data-block-key="turn:t1"] mark\')?.textContent === "关键线索"');
   assert(await evaluate('document.querySelector(".conversation-location").textContent.includes("第 1 轮 · 已定位")'));
   assert.equal(await evaluate('document.querySelector("#input-search").value'), "关键线索");
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(oldTurn)}).getAttribute("aria-current")`), "true");
-  console.log("PASS search builds a private FTS5 index, groups by session and jumps to a highlighted turn outside the recent window");
+  console.log(`PASS ${fts5 ? "private FTS5 index" : "journal search without FTS5"} groups by session and jumps to a highlighted turn outside the recent window`);
 
   await type("完整工具回执");
   await waitFor('document.querySelector(".conversation-hit-meta")?.textContent.includes("工具输出")');

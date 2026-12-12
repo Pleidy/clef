@@ -27,6 +27,7 @@ async function runTest(name, index) {
   const code = await new Promise((resolve) => { child.on("error", (error) => { output += error.stack; resolve(1); }); child.on("exit", (value) => resolve(value ?? 1)); });
   writeFileSync(join(root, `${name}.log`), output);
   const blocked = (code === 0 || code === 2) && /^blocked:/m.test(output);
+  if (code === 0) for (const line of output.match(/^SKIP .+/gm) || []) console.log(line);
   console.log(`${blocked ? "BLOCKED" : code === 0 ? "PASS" : "FAIL"} ${name}${code ? `\n${output.slice(-6000)}` : ""}`);
   return { name, code, blocked, groups: (output.match(/^PASS /gm) || []).length };
 }
