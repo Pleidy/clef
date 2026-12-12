@@ -54,7 +54,11 @@ try {
   await evaluate(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:150,clientY:180}))`); await click('#session-record-menu [data-record-action="pin"]'); await waitFor("[...document.querySelectorAll('.list-section-head')][0].textContent.includes('置顶')");
   await click(`${row} [data-action="record-menu"]`); await click('#session-record-menu [data-record-action="archive"]'); await until(() => store.getSessionMeta(id).archived, "archive");
   await click('[data-status="archived"]'); await waitFor(`document.querySelector(${JSON.stringify(row)})`); await click(`${row} [data-action="record-menu"]`); await click('#session-record-menu [data-record-action="archive"]'); await until(() => !store.getSessionMeta(id).archived, "unarchive"); await click('[data-status="all"]');
-  await waitFor(`document.querySelector(${JSON.stringify(row)})`); await click(`${row} [data-action="delete-session"]`); await click(`${row} [data-action="delete-session"]`); await until(() => store.getSessionMeta(id)?.deletedUntil, "soft delete");
+  // The all view includes the archived row until the unarchive repaint resets its delete confirmation.
+  await waitFor(`document.querySelector('${row} [data-task-status="done"]')`);
+  await click(`${row} [data-action="delete-session"]`);
+  await click(`${row} [data-action="delete-session"].confirming`);
+  await until(() => store.getSessionMeta(id)?.deletedUntil, "soft delete");
   await waitFor("[...document.querySelectorAll('.session-undo-toast')].some(n=>n.textContent.includes('已删除'))"); await evaluate("[...document.querySelectorAll('.session-undo-toast')].find(n=>n.textContent.includes('已删除')).querySelector('button').click()"); await until(() => !store.getSessionMeta(id).deletedUntil, "delete undo");
   await navigate(id); await waitFor("!document.getElementById('detail-composer').classList.contains('hidden')");
   console.log("PASS double-click rename/undo, context-menu pin, archived view/unarchive and soft-delete undo");
