@@ -154,7 +154,7 @@ const modelFetch = async (url, options) => {
   if (modelFailure === "throw") throw new Error(secret);
   return Response.json({ data: modelFailure ? [] : [{ id: "custom-discovered" }] });
 };
-const catalog = createModelCatalog({ home: root, now: () => clock, fetchImpl: modelFetch,
+const catalog = createModelCatalog({ home: root, env: { HOME: root }, now: () => clock, fetchImpl: modelFetch,
   run: async (_bin, args, options) => { agyCalls++; assert.deepEqual(args, ["models"]); assert.equal(options.timeout, 8000); if (agyFails) throw new Error("failed"); return { stdout: "ID\tName\nfixture-agy\tFixture Agy\nfixture-space    Space Label\n" }; } });
 assert.deepEqual((await catalog.refresh({ provider: "claude" })).catalog.claude.models.map(m => m.id), [""]);
 assert.deepEqual((await catalog.refresh({ provider: "codex" })).catalog.codex.models.map(m => m.id), [""]);
