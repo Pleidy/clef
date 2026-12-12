@@ -2,8 +2,15 @@
 import { collectTurnImages } from "../core/session-content.mjs";
 import { appendEvent } from "../core/store.mjs";
 import { resumePendingDeletes } from "../core/session-management.mjs";
+import { defaultEditor, detectEditors, EDITOR_IDS, openInEditor } from "../core/editors.mjs";
 import { redactCredentialText } from "../core/session-interactions.mjs";
+import { exportDirectory, revealExport } from "./export-files.mjs";
+import { exportDiagnostics } from "./diagnostics.mjs";
+import { exportSession } from "./session-export.mjs";
+import { createSessionSearch } from "./session-search.mjs";
 import { attachmentImage, uploadAttachment } from "../core/attachments.mjs";
+import { closeSessionTerminals, connectTerminalPanel, terminalPanelCommand } from "../core/terminal-panel.mjs";
+import { turnGitCommand } from "../core/turn-git.mjs";
 /**
  * Unified 0-token Live Monitor HTTP server for Clef.
  *
@@ -43,6 +50,7 @@ import { recoverDirectSession } from "../core/direct-api.mjs";
 import { ensureHostSupervisor, forgetSessionHost, hostControl, hosts, persistentTransport, prepareTerminalTakeover, shutdownSessionHost } from "../core/session-runtime.mjs";
 import { nativeCapabilities } from "../core/session-protocols.mjs";
 import { featurePreview, sessionCheckpoint } from "../core/session-features.mjs";
+import { projectFiles } from "./project-files.mjs";
 import { checkpointAvailability } from "../core/checkpoints.mjs";
 import { quoteShell } from "../core/shell.mjs";
 import { testProviderConnection } from "../core/provider-test.mjs";
@@ -912,8 +920,12 @@ function settingsPayload(settings) {
 }
 
 export function validateSettingsUpdate(body, settings = readSettings()) {
-  objectFields(body, ["notificationsEnabled", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater", "residentSessions", "onboarding"], "设置");
+  objectFields(body, ["notificationsEnabled", "workspaceConflictPolicy", "dispatch", "providers", "customProviders", "updater", "residentSessions", "onboarding", "defaultEditor"], "设置");
   const out = {};
+  if (body.defaultEditor !== undefined) {
+    if (!EDITOR_IDS.includes(body.defaultEditor)) throw new Error("无效的默认编辑器");
+    out.defaultEditor = body.defaultEditor;
+  }
   if (body.onboarding !== undefined) {
     objectFields(body.onboarding, ["completedAt", "integrationSkippedAt", "promptedTargets"], "首次接入");
     for (const key of ["completedAt", "integrationSkippedAt"]) if (body.onboarding[key] != null && (!Number.isFinite(body.onboarding[key]) || body.onboarding[key] < 0)) throw Error(`onboarding.${key} 无效`);
@@ -1280,6 +1292,7 @@ function verifyMutationAuth(req, res, { requireJson = false } = {}) {
 import { submitNewSessionCommand, submitSessionCommand } from "../core/session-commands.mjs";
 import { createSessionStream } from "../core/session-stream.mjs";
 const sessionStream = createSessionStream({ list: buildSessionsList, detail: buildSingleDetail });
+const sessionSearch = createSessionSearch();
 resumePendingDeletes();
 for (const meta of Object.values(readSessionsIndex().sessions || {})) {
   if (canQueueSession(meta) && readQueuedMessages(meta.sessionId).length && !readSessionCommands(meta.sessionId).queuePaused) appendEvent(meta.sessionId, { type: "queue.paused", reason: "monitor-restarted" });
@@ -1301,15 +1314,16 @@ export const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && (p === "/" || p === "/index.html")) {
+    sessionSearch.start();
     return sendStatic(res, "index.html", "text/html; charset=utf-8", (html) =>
       html.replace("</head>", `  <meta name="bridge-token" content="${BRIDGE_TOKEN}" />\n</head>`)
     );
   }
-  if (req.method === "GET" && p === "/styles.css") {
-    return sendStatic(res, "styles.css", "text/css; charset=utf-8");
+  if (req.method === "GET" && ["/styles.css", "/composer-menus.css", "/turn-content.css", "/attachments.css", "/standalone.css", "/session-tools.css", "/vendor/xterm/xterm-6.0.0.css"].includes(p)) {
+    return sendStatic(res, p.slice(1), "text/css; charset=utf-8");
   }
-  if (req.method === "GET" && p === "/app.js") {
-    return sendStatic(res, "app.js", "application/javascript; charset=utf-8");
+  if (req.method === "GET" && ["/app.js", "/composer-menus.js", "/turn-content.js", "/vendor/prism.min.js", "/attachments.js", "/standalone-files.js", "/search-ui.js", "/turn-git.js", "/terminal-panel.js", "/vendor/xterm/xterm-6.0.0.js", "/vendor/xterm/addon-fit-0.11.0.js"].includes(p)) {
+    return sendStatic(res, p.slice(1), "application/javascript; charset=utf-8");
   }
   if (req.method === "GET" && (p === "/favicon.png" || p === "/favicon.ico")) {
     try {
@@ -1323,6 +1337,50 @@ export const server = createServer(async (req, res) => {
   }
   if (req.method === "GET" && p === "/api/health") {
     return sendJson(res, { ok: true, pid: process.pid, port: PORT, ...MONITOR_IDENTITY });
+  }
+  if (req.method === "POST" && p === "/api/turn-git") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    const result = await turnGitCommand(await readJsonBody(req));
+    return sendJson(res, result, result.ok ? 200 : 400);
+  }
+  if (req.method === "POST" && p === "/api/terminal-panel") {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    const body = await readJsonBody(req);
+    if (body.action === "connect") return connectTerminalPanel(res, SECURITY_HEADERS);
+    const result = await terminalPanelCommand(body, (sessionId) => {
+      const meta = getSessionMeta(sessionId);
+      if (meta) return meta.deletedUntil ? "" : meta.cwd || readLiveState(sessionId)?.cwd;
+      return loadLegacyCodexMetas().find((item) => item.sessionId === sessionId)?.cwd || nativeSessions.find(sessionId)?.meta.cwd;
+    });
+    return sendJson(res, result);
+  }
+  if (req.method === "GET" && p === "/api/export-location") return sendJson(res, { ok: true, directory: exportDirectory() });
+  if (req.method === "GET" && p === "/api/editors") {
+    await loginShellEnv({ refresh: url.searchParams.get("refresh") === "1" }).catch(() => {});
+    const installed = detectEditors();
+    return sendJson(res, { ok: true, editors: installed.map(({ id, name }) => ({ id, name })), selected: defaultEditor(installed, readSettings().defaultEditor)?.id || "" });
+  }
+  if (req.method === "POST" && ["/api/diagnostics/export", "/api/session/export", "/api/export/reveal", "/api/editor/open", "/api/session-search"].includes(p)) {
+    if (!verifyMutationAuth(req, res, { requireJson: true })) return;
+    const body = await readJsonBody(req);
+    if (p === "/api/session-search") return sendJson(res, { ok: true, ...await sessionSearch.search(String(body.query || "").trim()) });
+    if (p === "/api/diagnostics/export") return sendJson(res, { ok: true, ...await exportDiagnostics(body, MONITOR_IDENTITY.version) });
+    if (p === "/api/export/reveal") {
+      if (typeof body.path !== "string" || !isAbsolute(body.path)) throw new Error("需要本地绝对路径");
+      await revealExport(body.path);
+      return sendJson(res, { ok: true });
+    }
+    const meta = getSessionMeta(body.sessionId) || findSessionByNativeId(body.sessionId);
+    if (p === "/api/editor/open") {
+      const cwd = meta?.cwd || readLiveState(meta?.sessionId || body.sessionId)?.cwd || loadLegacyCodexMetas().find(item => item.sessionId === body.sessionId)?.cwd || nativeSessions.find(body.sessionId)?.meta.cwd;
+      const editor = defaultEditor(detectEditors(), readSettings().defaultEditor);
+      if (!editor) return sendJson(res, { ok: false, code: "no_editor" }, 404);
+      await openInEditor(editor, validateDirectoryPath(cwd), { file: body.file, line: body.line });
+      return sendJson(res, { ok: true });
+    }
+    const detail = await buildSingleDetail(body.sessionId, { allTurns: true });
+    if (!detail) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+    return sendJson(res, { ok: true, ...await exportSession({ ...detail.session, attachmentCwds: meta?.attachmentCwds }, body, body) });
   }
   if (req.method === "GET" && p === "/api/quota") return sendJson(res, { ok: true, quotas: quotaReader.inspect() });
   if (p === "/api/attachments" && ["GET", "POST"].includes(req.method)) {
@@ -1353,6 +1411,17 @@ export const server = createServer(async (req, res) => {
       const result = cleanupBatchWorktree(body);
       return sendJson(res, result, result.ok ? 200 : 400);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
+  }
+  if (req.method === "GET" && p === "/api/project-files") {
+    try {
+      const sessionId = url.searchParams.get("sessionId");
+      const meta = sessionId ? getSessionMeta(sessionId) : null;
+      if (sessionId && !meta) return sendJson(res, { ok: false, error: "找不到会话" }, 404);
+      const cwd = meta ? meta.cwd || readLiveState(sessionId)?.cwd : validateDirectoryPath(url.searchParams.get("cwd"));
+      return sendJson(res, { ok: true, files: await projectFiles(cwd, url.searchParams.get("q") || "") });
+    } catch {
+      return sendJson(res, { ok: false, error: "无法列出项目文件与文件夹" }, 400);
+    }
   }
   if (req.method === "GET" && ["/api/sessions/checkpoint", "/api/sessions/restore-preview"].includes(p)) {
     try {
@@ -1388,6 +1457,7 @@ export const server = createServer(async (req, res) => {
         return sendJson(res, result, result.ok ? 202 : 400);
       }
       const result = await submitSessionCommand({ ...body, sessionId, type, targetId: body.targetId || (p === "/api/queue/remove" ? body.id : undefined) }, { waitForDispatch: p !== "/api/sessions/command" || type.startsWith("session-") || ["notification-claim", "project-convert"].includes(type) });
+      if (result.ok && type === "session-delete") await closeSessionTerminals(result.sessionId || sessionId);
       return sendJson(res, result, result.ok ? p === "/api/sessions/command" ? 202 : 200 : result.conflict ? 409 : 400);
     } catch (error) { return sendJson(res, { ok: false, error: error.message }, 400); }
   }
@@ -1721,11 +1791,12 @@ export const server = createServer(async (req, res) => {
     for (const rec of bridge.sort((a, b) => Number(Boolean(a.external)) - Number(Boolean(b.external)))) {
       if (isActiveRow(rec) || activeDescendants(rec.sessionId).length) continue;
       if (!rec.external && !await shutdownSessionHost(rec.sessionId)) continue;
-      if (deleteBridgeSession(rec.sessionId)) { if (hosts()[rec.sessionId]) forgetSessionHost(rec.sessionId); clearedCount += 1; }
+      if (deleteBridgeSession(rec.sessionId)) { if (!rec.external) await closeSessionTerminals(rec.sessionId); if (hosts()[rec.sessionId]) forgetSessionHost(rec.sessionId); clearedCount += 1; }
     }
     for (const rec of legacy) {
       if (isActiveRow(rec)) continue;
       hideLegacySession(rec.sessionId);
+      await closeSessionTerminals(rec.sessionId);
       clearedCount += 1;
     }
     return sendJson(res, { ok: true, clearedCount });
@@ -1756,6 +1827,7 @@ export const server = createServer(async (req, res) => {
       }
       if (activeDescendants(meta.sessionId).length) return sendJson(res, { ok: false, error: "会话仍有活动子会话，请先结束子树再删除。" }, 409);
       const result = await submitSessionCommand({ sessionId: meta.sessionId, type: "session-delete" }, { waitForDispatch: true });
+      if (result.ok) await closeSessionTerminals(meta.sessionId);
       return sendJson(res, { ...result, deleted: meta.sessionId, legacy: false }, result.ok ? 200 : 409);
     }
     const legacyMeta = loadLegacyCodexMetas().find((m) => m.sessionId === id);
@@ -1768,6 +1840,7 @@ export const server = createServer(async (req, res) => {
     const nativeMeta = legacyMeta ? null : nativeSessions.find(id)?.meta;
     if (!legacyMeta && !nativeMeta) return sendJson(res, { ok: false, error: "会话不存在" }, 404);
     hideLegacySession(id);
+    await closeSessionTerminals(id);
     return sendJson(res, { ok: true, deleted: id, legacy: Boolean(legacyMeta), readonlyNative: Boolean(nativeMeta) });
   }
 
@@ -1779,12 +1852,13 @@ export const server = createServer(async (req, res) => {
   }
 });
 
+server.on("close", () => { void sessionSearch.close(); });
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
     // Another monitor instance is already serving this port; exit cleanly.
     process.exit(0);
   }
-  console.error(`[clef monitor] server error: ${err.message}`);
+  console.error(`[${new Date().toISOString()}] [clef monitor] server error: ${err.message}`);
   process.exit(1);
 });
 
@@ -1808,5 +1882,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.on("SIGTERM", () => { cleanupPidFile(); process.exit(0); });
   process.on("SIGINT", () => { cleanupPidFile(); process.exit(0); });
   updater.startBackgroundChecks();
-  console.log(`[clef monitor] listening on http://${HOST}:${PORT} (pid=${process.pid})`);
+  console.log(`[${new Date().toISOString()}] [clef monitor] listening on http://${HOST}:${PORT} (pid=${process.pid})`);
 });

@@ -191,7 +191,7 @@ export async function checkpointDiff(sessionId, turnId) {
   const cp = { sessionId, cwd: manifest.cwd, options: { deadline: performance.now() + 5000 } }; let remaining = 2 * 1024 * 1024;
   const files = [];
   for (const file of result.files) {
-    const raw = await git(cp, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", manifest.beforeCommit, manifest.afterCommit, "--", file.path]);
+    const raw = await git(cp, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", manifest.beforeCommit, manifest.afterCommit, "--", file.path]);
     const diff = raw.subarray(0, Math.max(0, Math.min(remaining, 120000))).toString(); remaining -= Buffer.byteLength(diff);
     files.push({ ...file, diff });
   }

@@ -5,6 +5,7 @@ import ServiceManagement
 import Carbon
 import Darwin
 import CryptoKit
+import UniformTypeIdentifiers
 
 private let serviceURL = URL(string: "http://127.0.0.1:43917")!
 private let projectRoot: URL = {
@@ -452,9 +453,47 @@ private func hotKeyCallback(_ next: EventHandlerCallRef?, _ event: EventRef?, _ 
     return noErr
 }
 
+private func attachmentFileURLs(_ pasteboard: NSPasteboard) -> [URL] {
+    pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+}
+
+private final class AttachmentWebView: WKWebView {
+    var droppedAttachmentURLs: [URL] = []
+    var pickedAttachmentURLs: [URL] = []
+
+    private func fileDrag(_ sender: NSDraggingInfo) -> Bool {
+        trustedURL(url) && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingEntered(sender)
+        return operation.isEmpty && fileDrag(sender) ? .copy : operation
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        return operation.isEmpty && fileDrag(sender) ? .copy : operation
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        super.prepareForDragOperation(sender) || fileDrag(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        droppedAttachmentURLs = fileDrag(sender) ? attachmentFileURLs(sender.draggingPasteboard) : []
+        if super.performDragOperation(sender) { return true }
+        guard !droppedAttachmentURLs.isEmpty else { return false }
+        let point = convert(sender.draggingLocation, from: nil)
+        callAsyncJavaScript("window.ClefAttachments?.nativeDrop(x, y)", arguments: [
+            "x": point.x, "y": isFlipped ? point.y : bounds.height - point.y,
+        ], in: nil, in: .page, completionHandler: nil)
+        return true
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
-    private var webView: WKWebView!
+    private var webView: AttachmentWebView!
     private var statusItem: NSStatusItem!
     private var runtime: NodeRuntime?
     private var serviceStarting = false
@@ -543,6 +582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let view = NSMenuItem(title: "显示", action: nil, keyEquivalent: "")
         view.submenu = NSMenu(title: "显示")
         view.submenu?.addItem(item("切换侧边栏", #selector(toggleSidebar), "b"))
+        view.submenu?.addItem(item("命令面板", #selector(composerShortcut(_:)), "k"))
+        view.submenu?.addItem(item("快捷键一览", #selector(composerShortcut(_:)), "/"))
         view.submenu?.addItem(item("重新加载", #selector(reload), "r"))
         view.submenu?.addItem(item("显示主窗口", #selector(showWindow)))
         menu.addItem(view)
@@ -554,7 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "agentBridge")
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = AttachmentWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
@@ -632,6 +673,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     @objc private func toggleSidebar() {
         showWindow()
         if pageReady { webView.evaluateJavaScript("window.__clefToggleSidebar?.()", completionHandler: nil) }
+    }
+    @objc private func composerShortcut(_ sender: NSMenuItem) {
+        showWindow()
+        if pageReady {
+            webView.callAsyncJavaScript("window.__clefComposerShortcut?.(key)", arguments: ["key": sender.keyEquivalent], in: nil, in: .page, completionHandler: nil)
+        }
     }
     @objc private func checkUpdates() {
         showWindow()
@@ -798,6 +845,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return nil
     }
 
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard frame.isMainFrame, trustedURL(frame.request.url) else { completionHandler(nil); return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = !parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            let urls = response == .OK ? panel.urls : nil
+            self.webView.pickedAttachmentURLs = urls ?? []
+            completionHandler(urls)
+        }
+    }
+
+    private func attachmentGrant(_ url: URL, temporary: Bool = false) throws -> [String: Any] {
+        let fm = FileManager.default
+        let directory = dataRoot.appendingPathComponent("state/attachments/.desktop", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let source = url.resolvingSymlinksInPath()
+        let info = try source.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentTypeKey])
+        let isDirectory = info.isDirectory == true
+        let id = UUID().uuidString.lowercased()
+        let name = temporary ? "粘贴图片.png" : url.lastPathComponent
+        let mimeType = isDirectory ? "application/x-clef-folder" : info.contentType?.preferredMIMEType ?? "application/octet-stream"
+        let grant = try JSONSerialization.data(withJSONObject: ["name": name, "path": source.path, "mimeType": mimeType, "temporary": temporary])
+        guard fm.createFile(atPath: directory.appendingPathComponent(id).path, contents: grant, attributes: [.posixPermissions: 0o600]) else {
+            throw DesktopError.message("无法转交附件")
+        }
+        var result: [String: Any] = ["desktop": id, "name": name, "mimeType": mimeType]
+        if !isDirectory { result["size"] = info.fileSize }
+        return result
+    }
+
+    private func pastedAttachmentGrants() throws -> [[String: Any]] {
+        let pasteboard = NSPasteboard.general
+        let urls = attachmentFileURLs(pasteboard)
+        if !urls.isEmpty { return try urls.map { try attachmentGrant($0) } }
+        let png = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+            .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        guard let png else { return [] }
+        let directory = dataRoot.appendingPathComponent("state/attachments/.desktop", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = directory.appendingPathComponent(UUID().uuidString + ".png")
+        guard fm.createFile(atPath: url.path, contents: png, attributes: [.posixPermissions: 0o600]) else {
+            throw DesktopError.message("无法转交粘贴图片")
+        }
+        return [try attachmentGrant(url, temporary: true)]
+    }
+
     // Without these, WKWebView silently returns false from confirm() and drops alert().
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let alert = NSAlert()
@@ -865,8 +961,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         guard let body = message.body as? [String: Any], let action = body["action"] as? String else { replyHandler(nil, "无效的桌面调用"); return }
         let fields: [String: Set<String>] = [
-            "getWindowState": ["action"], "pickDirectory": ["action"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
+            "getWindowState": ["action"], "pickDirectory": ["action"], "pickExportPath": ["action", "filename"], "getLaunchAtLogin": ["action"], "setLaunchAtLogin": ["action", "enabled"],
             "updateBadge": ["action", "running", "waitingHigh"], "notify": ["action", "sessionId", "title", "body"],
+            "droppedAttachments": ["action"], "pickedAttachments": ["action"], "pastedAttachments": ["action"],
             "openTerminal": ["action", "sessionId"], "launchCliAuth": ["action", "provider"], "revealInFinder": ["action", "path"], "openWithPreview": ["action", "path"]
         ]
         guard let allowed = fields[action], Set(body.keys).isSubset(of: allowed) else { replyHandler(nil, "未知操作或包含不允许的字段"); return }
@@ -878,6 +975,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             panel.canChooseFiles = false
             panel.allowsMultipleSelection = false
             panel.prompt = "选择工作目录"
+            panel.beginSheetModal(for: window) { response in replyHandler(response == .OK ? panel.url?.path : nil, nil) }
+        case "droppedAttachments", "pickedAttachments", "pastedAttachments":
+            do {
+                if action == "pastedAttachments" { replyHandler(try pastedAttachmentGrants(), nil) }
+                else {
+                    let urls: [URL]
+                    if action == "droppedAttachments" {
+                        urls = webView.droppedAttachmentURLs
+                        webView.droppedAttachmentURLs = []
+                    } else {
+                        urls = webView.pickedAttachmentURLs
+                        webView.pickedAttachmentURLs = []
+                    }
+                    replyHandler(try urls.map { try attachmentGrant($0) }, nil)
+                }
+            } catch { replyHandler(nil, error.localizedDescription) }
+        case "pickExportPath":
+            guard let filename = body["filename"] as? String, !filename.isEmpty, !filename.contains("/"), !filename.utf8.contains(0) else { replyHandler(nil, "无效的文件名"); return }
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = filename
+            panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            panel.canCreateDirectories = true
+            panel.prompt = "保存"
+            if let type = UTType(filenameExtension: (filename as NSString).pathExtension) { panel.allowedContentTypes = [type] }
             panel.beginSheetModal(for: window) { response in replyHandler(response == .OK ? panel.url?.path : nil, nil) }
         case "getLaunchAtLogin": replyHandler(loginState(), nil)
         case "setLaunchAtLogin":

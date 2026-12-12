@@ -8,6 +8,7 @@ import { subscriptionProviders } from "./native-profile.mjs";
 import { execGit } from "./git.mjs";
 import { collectTurnImages, finishThinking, projectThinking } from "./session-content.mjs";
 import { addUsage } from "./usage-math.mjs";
+import { EDITOR_IDS } from "./editors.mjs";
 import { deleteCheckpoints } from "./checkpoints.mjs";
 import { deleteSessionAttachments } from "./attachments.mjs";
 import { randomUUID } from "node:crypto";
@@ -136,6 +137,7 @@ export function normalizeSettings(raw) {
   const onboarding = raw?.onboarding ? { completedAt: raw.onboarding.completedAt ?? null, integrationSkippedAt: raw.onboarding.integrationSkippedAt ?? null,
     promptedTargets: raw.onboarding.promptedTargets || [] } : raw ? undefined : { completedAt: null, integrationSkippedAt: null, promptedTargets: [] };
   const settings = { permissionVersion: 3, onboarding, workspaceConflictPolicy: raw?.workspaceConflictPolicy === "worktree" ? "worktree" : "queue", dispatch: { ...DISPATCH_DEFAULTS, ...raw?.dispatch }, providers, customProviders, updater, residentSessions, notificationsEnabled: raw?.notificationsEnabled !== false };
+  if (EDITOR_IDS.includes(raw?.defaultEditor)) settings.defaultEditor = raw.defaultEditor;
   return settings;
 }
 
@@ -172,6 +174,7 @@ function mergeProfile(previous, patch) {
 export function writeSettings(next, settingsPath = SETTINGS_FILE) {
   const merged = readSettings(settingsPath);
   if (next?.onboarding) merged.onboarding = { ...merged.onboarding, ...next.onboarding };
+  if (EDITOR_IDS.includes(next?.defaultEditor)) merged.defaultEditor = next.defaultEditor;
   if (typeof next?.notificationsEnabled === "boolean") merged.notificationsEnabled = next.notificationsEnabled;
   if (next?.residentSessions) merged.residentSessions = { ...merged.residentSessions, ...next.residentSessions };
   if (["queue", "worktree"].includes(next?.workspaceConflictPolicy)) merged.workspaceConflictPolicy = next.workspaceConflictPolicy;
@@ -473,8 +476,12 @@ function appendRotating(file, text, { events = false } = {}) {
 export function appendLog(sessionId, text) {
   ensureDirs();
   const safe = stripTerminalOsc(text);
+  const timestamp = new Date().toISOString();
   // Split abnormally long output so a single write cannot bypass the size cap.
-  for (let i = 0; i < safe.length; i += ROTATE_BYTES / 4) appendRotating(logPath(sessionId), safe.slice(i, i + ROTATE_BYTES / 4));
+  for (let i = 0; i < safe.length; i += ROTATE_BYTES / 4) {
+    const chunk = safe.slice(i, i + ROTATE_BYTES / 4);
+    appendRotating(logPath(sessionId), `[${timestamp}] ${chunk}${chunk.endsWith("\n") ? "" : "\n"}`);
+  }
 }
 
 export function appendEvent(sessionId, evt) {
@@ -816,6 +823,7 @@ function applyBridgeEvent(entry, ev) {
   }
   if (ev.type === "project.converted") return;
   if (ev.type === "turn.snapshot") { Object.assign(ensureTurn(turnId), ev.turn); return; }
+  if (ev.type === "turn.git") { const turn = entry.turnById.get(turnId); if (turn) turn.gitReceipt = ev.receipt; return; }
   if (ev.type === "view.rewound") { for (const id of ev.hiddenTurnIds || []) { const turn = entry.turnById.get(id); if (turn && !turn.hidden) { turn.hidden = true; entry.totalTurns--; } } return; }
   if (ev.type === "checkpoint.restored") { for (const id of ev.turnIds || []) { const turn = entry.turnById.get(id); if (turn) turn.changesRestored = true; } return; }
   if (ev.type === "context.compacted") { entry.compactions ||= []; entry.compactions.push({ afterTurnId: ev.afterTurnId, ts }); return; }

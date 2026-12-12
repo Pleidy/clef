@@ -14,9 +14,13 @@ export function featurePreview(sessionId, type, turnId) {
   return preview.ok ? { ok: true, turnIds: preview.turnIds, files: preview.files.map((f) => f.path) } : preview;
 }
 export async function executeSessionFeature(meta, command) {
-  const { sessionId } = meta, { type, targetTurnId, clientMessageId } = command;
+  const { sessionId } = meta, { type, clientMessageId } = command;
   if (["rewind", "undo"].includes(type) && (isTurnActive(readLiveState(sessionId), meta).active || meta.compacting)) return { ok: false, error: "请先停止当前轮次" };
-  const turns = visibleTurns(sessionId), index = turns.findIndex((t) => t.turnId === targetTurnId);
+  const turns = visibleTurns(sessionId);
+  const targetTurnId = type === "fork" && command.targetTurnId === undefined
+    ? turns.findLast((turn) => turn.status === "completed")?.turnId
+    : command.targetTurnId;
+  const index = turns.findIndex((turn) => turn.turnId === targetTurnId);
   if (type === "compact") {
     if (!meta.capabilities?.compact) return { ok: true, unavailable: true };
     const live = readLiveState(sessionId);
